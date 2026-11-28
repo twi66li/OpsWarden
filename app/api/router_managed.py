@@ -11,9 +11,10 @@ from fastapi.responses import StreamingResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.api.router_node import online_key
-from app.auth.deps import AuthUser, require_workspace_user
+from app.auth.deps import AuthUser, authenticated_user, get_current_user, require_workspace_user, workspace_viewer
 from app.config import get_settings
 from app.db.base import get_db
 from app.db.models import ApprovalTicket, EncryptedCredential, Incident, SiteTopology, SupportCase, WebsiteProfile
@@ -102,9 +103,7 @@ def remove_credential(name: Literal["model", "smtp"], user: AuthUser = Depends(r
     return {"configured": False}
 
 
-@router.post("/sites/{site_id}/agent-token")
-def provision(site_id: str, request: Request, response: Response, user: AuthUser = Depends(require_workspace_user),
-              db: Session = Depends(get_db)):
+def _rotate_agent(db, site_id, user):
     site = lock_site(db, site_id)
     if site is None or site.deleted_at or site.tenant_id != user.tenant_id or site.user_id != user.user_id:
         raise HTTPException(404, "站点不存在")
@@ -113,14 +112,27 @@ def provision(site_id: str, request: Request, response: Response, user: AuthUser
     site.agent_status = "offline"
     site.last_heartbeat_at = None
     save_credential(db, site.tenant_id, SITE_CREDENTIAL, {"secret": secret}, scope=site.id)
+    get_cache().set(online_key(site.id), "", ttl=0)
     db.commit()
-    agent_url = request.url_for("node_socket", site_id=site.id)
+    return token, secret
+
+
+@router.post("/sites/{site_id}/agent-token")
+async def provision(site_id: str, request: Request, response: Response, user: AuthUser = Depends(require_workspace_user),
+                    db: Session = Depends(get_db)):
+    settings = get_settings()
+    agent_url = str(request.url_for("node_socket", site_id=site_id))
+    if settings.app_env == "production" and settings.managed_console_url:
+        agent_url = "wss://" + settings.managed_console_url.removeprefix("https://").rstrip("/") + f"/ws/agent/{site_id}"
+    async with executor.registration_lock:
+        token, secret = await run_in_threadpool(_rotate_agent, db, site_id, user)
+        await executor.disconnect((user.tenant_id, site_id))
     response.headers["Cache-Control"] = "no-store"
-    return {"site_id": site.id, "control_plane_url": str(agent_url), "site_token": token, "site_secret": secret}
+    return {"site_id": site_id, "control_plane_url": agent_url, "site_token": token, "site_secret": secret}
 
 
 @router.get("/sites/{site_id}/agent")
-def agent_state(site_id: str, user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)):
+def agent_state(site_id: str, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
     site = owned_site(db, user, site_id)
     snapshot = get_cache().get(online_key(site_id)) if site.agent_token_hash and site.last_heartbeat_at else None
     return {"online": bool(snapshot), "provisioned": bool(site.agent_token_hash),
@@ -141,7 +153,7 @@ async def remote_logs(site_id: str, source_id: str = Query(pattern=r"^[a-zA-Z0-9
 
 
 @router.get("/sites/{site_id}/topology")
-def topology(site_id: str, user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)):
+def topology(site_id: str, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
     owned_site(db, user, site_id)
     row = db.get(SiteTopology, site_id)
     return {"data": row.data, "updated_at": row.updated_at} if row and row.tenant_id == user.tenant_id else {}
@@ -166,7 +178,7 @@ def _incident_dict(incident, site):
 
 
 @router.get("/incidents")
-def incidents(site_id: str | None = None, user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)):
+def incidents(site_id: str | None = None, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
     query = _owned_incidents(db, user)
     if site_id:
         owned_site(db, user, site_id)
@@ -175,7 +187,7 @@ def incidents(site_id: str | None = None, user: AuthUser = Depends(require_works
 
 
 @router.get("/incidents/{incident_id}")
-def incident_detail(incident_id: str, user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)):
+def incident_detail(incident_id: str, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
     from app.services.managed_approval import ticket_dict
 
     row = _owned_incidents(db, user).filter(Incident.id == incident_id).first()
@@ -234,12 +246,12 @@ class AssistIn(BaseModel):
 
 
 @router.post("/sites/{site_id}/assist")
-async def assist(site_id: str, body: AssistIn, user: AuthUser = Depends(require_workspace_user),
+async def assist(site_id: str, body: AssistIn, user: AuthUser = Depends(authenticated_user),
                  db: Session = Depends(get_db)):
     from app.container import get_container
     from app.services.managed_assist import stream
 
-    owned_site(db, user, site_id)
+    owned_site(db, workspace_viewer(user), site_id)
     db.rollback()
 
     async def events():

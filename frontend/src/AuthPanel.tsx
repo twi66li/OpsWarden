@@ -11,13 +11,12 @@ export default function AuthPanel({signedIn}: {signedIn: (auth: Auth) => void}) 
   const [mode, setMode] = useState('login'), [busy, setBusy] = useState(false);
   const registering = mode === 'register';
   const [registration, setRegistration] = useState(false);
-  const [visitor,setVisitor]=useState<{username:string;password:string}|null>(null);
-  useEffect(()=>{api<{registration_enabled:boolean;visitor?:{username:string;password:string}|null}>('/auth/options').then(v=>{setRegistration(v.registration_enabled);setVisitor(v.visitor||null);}).catch(()=>setRegistration(false));},[]);
-  async function submit(values: {username: string; password: string}) {
+  const [visitor,setVisitor]=useState(false);
+  useEffect(()=>{api<{registration_enabled:boolean;guest_enabled:boolean}>('/auth/options').then(v=>{setRegistration(v.registration_enabled);setVisitor(v.guest_enabled);}).catch(()=>setRegistration(false));},[]);
+  async function submit(values?: {username: string; password: string}) {
     setBusy(true);
     try {
-      const guest=visitor&&values.username===visitor.username;
-      const auth = await post<Auth>(`/auth/${guest?'login':mode}`, {username: values.username, password: values.password});
+      const auth = await post<Auth>(`/auth/${values?mode:'guest'}`, values);
       saveAuth(auth); signedIn(auth); message.success(auth.is_guest?'已进入访客工作区':registering ? '注册成功，已进入你的私人工作区' : '登录成功');
     } catch (error) {message.error((error as Error).message);} finally {setBusy(false);}
   }
@@ -85,7 +84,7 @@ export default function AuthPanel({signedIn}: {signedIn: (auth: Auth) => void}) 
             {registering && <Form.Item label="确认密码" name="confirmation" dependencies={['password']} rules={[{required:true,message:'请再次输入密码'}, ({getFieldValue}) => ({validator:(_,value) => !value || getFieldValue('password') === value ? Promise.resolve() : Promise.reject(new Error('两次密码不一致'))})]}><Input.Password autoComplete="new-password" placeholder="请再次输入密码" size="large" maxLength={64} /></Form.Item>}
           </div>
           <Button type="primary" size="large" htmlType="submit" loading={busy} block>{registering ? '注册' : '登录'}</Button>
-          {!registering&&visitor&&<section className="visitor-login" aria-label="访客体验账号"><Divider plain>或</Divider><Button className="visitor-enter-btn" block size="large" loading={busy} onClick={()=>void submit(visitor)}>访客直接进入</Button></section>}
+          {!registering&&visitor&&<section className="visitor-login" aria-label="访客体验账号"><Divider plain>或</Divider><Button className="visitor-enter-btn" block size="large" loading={busy} onClick={()=>void submit()}>访客直接进入</Button></section>}
         </Form>
       </Card>
     </div>

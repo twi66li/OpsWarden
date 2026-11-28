@@ -26,7 +26,7 @@ const Websites = lazy(() => import('./Websites'));
 const Issues = lazy(() => import('./Issues'));
 const ManagedConsole = lazy(() => import('./ManagedConsole'));
 
-const pages = {home:'维护工作台',websites:'我的网站',managed:'站点运维',issues:'问题中心',support:'智能维护助手',knowledge:'维护资料库',investigation:'故障演练',operations:'审批与工单',evaluation:'评测记录'};
+const pages = {home:'运维工作台',websites:'我的网站',managed:'站点运维',issues:'问题中心',support:'智能维护助手',knowledge:'维护资料库',investigation:'故障演练',operations:'审批与工单',evaluation:'评测记录'};
 type Page = keyof typeof pages;
 
 export default function App() {
@@ -63,10 +63,14 @@ export default function App() {
   useEffect(()=>{try{localStorage.setItem('opspilot.nav-collapsed',String(navCollapsed));}catch{/* 浏览器禁用存储时仍可在本次使用中折叠。 */}},[navCollapsed]);
   useEffect(()=>{if(mobile)setDrawer(false);},[mobile]);
   useEffect(()=>{const key=(event:KeyboardEvent)=>{if(auth&&(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){event.preventDefault();setSearchOpen(value=>!value);}};window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key);},[auth]);
-  const allowed = (key:Page) => (key !== 'evaluation' || canReadEvaluation) && (key !== 'operations' || canReadOperations) && (key !== 'investigation' || drillEnabled === true) && (key !== 'managed' || canWrite);
+  const allowed = (key:Page) => (key !== 'evaluation' || canReadEvaluation) && (key !== 'operations' || canReadOperations) && (key !== 'investigation' || drillEnabled === true);
   const icons={home:<DashboardOutlined/>,websites:<GlobalOutlined/>,managed:<SafetyCertificateOutlined/>,issues:<UnorderedListOutlined/>,support:<CommentOutlined/>,knowledge:<BookOutlined/>,investigation:<ExperimentOutlined/>,operations:<SafetyCertificateOutlined/>,evaluation:<FileSearchOutlined/>};
   const group = (key:string,label:string,keys:Page[]) => ({key,type:'group' as const,className:`nav-group nav-${key}`,label:<span className="nav-group-label">{label}</span>,children:keys.filter(key=>allowed(key)||(auth?.is_guest&&key!=='investigation')).map(key=>({key,label:pages[key],icon:allowed(key)?icons[key]:<LockOutlined/>}))});
-  const menuItems = [group('overview','概览',['home']),group('maintenance','网站维护',canWrite?['websites','managed','issues']:['websites','issues']),group('resources',drillEnabled?'资料与演练':'资料',['knowledge','investigation']),group('management','管理与质量',['operations','evaluation'])].filter(item=>item.children.length);
+  const menuItems = [
+    group('overview','总览',['home']),
+    group('maintenance','站点与告警',['managed','websites','issues']),
+    group('resources','知识与记录',drillEnabled?['knowledge','operations','investigation','evaluation']:['knowledge','operations','evaluation']),
+  ].filter(item=>item.children.length);
   function setPage(target:Page) {navigate('/'+target);setDrawer(false);}
   function assist(entry:SupportEntry) {
     const params = new URLSearchParams();if(entry.siteId)params.set('site',entry.siteId);if(entry.workflow)params.set('workflow',entry.workflow);if(entry.question)params.set('question',entry.question);if(!entry.caseId&&!params.size)params.set('mode','diagnose');
@@ -122,9 +126,9 @@ export default function App() {
       </Space>
     </Layout.Header><Layout.Content className={`app-content ${page==='investigation'?'chat-content':''} ${page==='support'||(page==='issues'&&resourceId)?'support-content':''}`}>
       <ErrorBoundary resetKey={location.pathname}><Suspense fallback={<div className="page-loading"><Spin tip="正在加载工作区" /></div>}>
-        {page==='home'&&<Home navigate={path=>navigate(path)} canWrite={canWrite} drillEnabled={drillEnabled===true}/>}
+        {page==='home'&&<Home navigate={path=>navigate(path)} canWrite={canWrite} drillEnabled={drillEnabled===true} onSource={setSource}/>}
         {page==='websites'&&<Websites onTitle={siteTitle} assist={assist} ask={askHere} knowledge={()=>setPage('knowledge')} initialId={resourceId} opened={id=>navigate('/websites/'+id)}/>}
-        {page==='managed'&&(canWrite?<ManagedConsole/>:<Navigate to="/home" replace/>)}
+        {page==='managed'&&<ManagedConsole readOnly={!canWrite}/>}
         {page==='issues'&&(resourceId?<PersonalSupport issueDetail entry={supportEntry} onSource={setSource} onKnowledge={()=>setPage('knowledge')} onIssues={()=>setPage('issues')} opened={id=>{if(id!==resourceId)navigate('/issues/'+id);}}/>:<Issues assist={entry=>navigate('/issues/'+entry.caseId)}/>)}
         {plainChat&&<AssistantChat id={parts[2]} open={id=>navigate(id?'/support/chat/'+id:'/support')}
           model={model} configure={()=>setModelOpen(true)} onSource={setSource} onIssues={id=>navigate('/issues/'+id)}/>}

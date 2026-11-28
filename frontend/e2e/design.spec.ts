@@ -689,7 +689,7 @@ test('阅读指南时在旁边提问保留原页面且不自动发送',async({pa
 
 for(const width of [1280,390])test(`v3 ${width}px 紧凑等高登录和可聚焦说明`,async({page},info)=>{
   await page.setViewportSize({width,height:844});await fixture(page,{signedIn:false});
-  await page.route('**/auth/options',route=>route.fulfill({json:{registration_enabled:true,visitor:{username:'visitor',password:'public-example'}}}));
+  await page.route('**/auth/options',route=>route.fulfill({json:{registration_enabled:true,guest_enabled:true}}));
   await page.goto('/home');await expect(page.getByRole('button',{name:'访客直接进入',exact:true})).toBeVisible();
   await expect(page.locator('.auth-confirmation-space')).toHaveCount(0);await expect(page.locator('.visitor-login code')).toHaveCount(0);
   const card=page.locator('.login-card');const login=await card.boundingBox();expect(login!.height).toBeLessThan(450);

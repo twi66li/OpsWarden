@@ -1,3 +1,4 @@
+import errno
 import os
 import subprocess
 import tempfile
@@ -87,7 +88,15 @@ class NodeTests(unittest.TestCase):
         action, params = "cleanup_temp_logs", {}
         token = sign_approval(config.site_secret, self.ticket, config.site_id, action, params,
                               remediation.state(config, action, params)["state_hash"])
-        result = remediation.execute(config, action, params, token)
+        rename = Path.rename
+
+        def same_mount(source, destination):
+            if source.is_relative_to(logs) != Path(destination).is_relative_to(logs):
+                raise OSError(errno.EXDEV, "跨文件系统移动")
+            return rename(source, destination)
+
+        with patch.object(Path, "rename", same_mount):
+            result = remediation.execute(config, action, params, token)
         self.assertTrue(active.exists())
         self.assertFalse(archive.exists())
         rollback = {"snapshot_id": result["snapshot_id"]}

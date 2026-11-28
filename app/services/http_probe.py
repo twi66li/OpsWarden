@@ -16,12 +16,15 @@ _DNS_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="opspilot-dns")
 _SANDBOX_NETWORKS = tuple(ipaddress.ip_network(value) for value in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
 
+def _sandbox_target(host):
+    settings = get_settings()
+    return settings.app_env == "development" and host in settings.sandbox_probe_allowlist
+
+
 def _allowed_ip(host, address):
     if address.is_global and not address.is_multicast:
         return True
-    settings = get_settings()
-    return (settings.app_env == "development" and host in settings.sandbox_probe_allowlist
-            and any(address in network for network in _SANDBOX_NETWORKS))
+    return _sandbox_target(host) and any(address in network for network in _SANDBOX_NETWORKS)
 
 
 def _resolve_host(host: str, port: int, timeout: float = 3.0) -> set[str]:
@@ -46,9 +49,9 @@ def validate_probe_url(url):
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
     except ValueError as exc:
         raise ValueError("网址端口无效") from exc
-    if port not in (80, 443):
-        raise ValueError("当前只支持80和443端口")
     host = parsed.hostname.encode("idna").decode("ascii")
+    if port not in (80, 443) and not _sandbox_target(host):
+        raise ValueError("当前只支持80和443端口")
     try:
         literal = ipaddress.ip_address(host)
     except ValueError:

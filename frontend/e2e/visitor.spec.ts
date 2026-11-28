@@ -2,15 +2,10 @@ import {test,expect} from '@playwright/test';
 
 test.beforeAll(()=>expect(process.env.OPSPILOT_E2E_ISOLATED,'访客浏览器检查必须使用独立测试数据库').toBe('1'));
 for(const width of [1440,1024,390]){
-  test(`${width}px 访客直接登录、查看示例和只读操作`,async({page,request},info)=>{
+  test(`${width}px 访客直接登录、查看示例和只读操作`,async({page},info)=>{
     await page.setViewportSize({width,height:900});await page.goto('/home');
     const panel=page.getByLabel('访客体验账号');await expect(panel.getByRole('button',{name:'访客直接进入',exact:true})).toBeVisible();
-    if(width===1024){
-      const account=(await (await request.get('/auth/options')).json()).visitor;
-      await page.getByLabel('用户名',{exact:true}).fill(account.username);
-      await page.getByLabel('密码',{exact:true}).fill(account.password);
-      await page.getByRole('button',{name:'登录',exact:true}).click();
-    }else await page.getByRole('button',{name:'访客直接进入',exact:true}).click();
+    await page.getByRole('button',{name:'访客直接进入',exact:true}).click();
     await expect(page.locator('.home-next')).toContainText('示例：结算接口返回 502');
     await expect(page.getByText('访客只读体验 · 当前是独立教学示例，不是你的真实网站数据',{exact:true})).toHaveCount(0);
     await expect(page.locator('.home-next .ant-btn')).toHaveText('查看记录');

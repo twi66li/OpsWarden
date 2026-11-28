@@ -53,7 +53,8 @@ def get_ticket(ticket_id: str, user: AuthUser = Depends(require_workspace_user))
         }
 
 
-@router.post("/api/admin/faults")
+@router.post("/api/admin/faults", include_in_schema=False)
+@router.post("/api/faults")
 def create_fault(body: FaultIn, user: AuthUser = Depends(require_workspace_user)):
     with SessionLocal() as db:
         record = FaultRecord(
@@ -71,7 +72,8 @@ def create_fault(body: FaultIn, user: AuthUser = Depends(require_workspace_user)
         return {"id": record.id, "service": record.service, "title": record.title}
 
 
-@router.get("/api/admin/faults")
+@router.get("/api/admin/faults", include_in_schema=False)
+@router.get("/api/faults")
 def list_faults(
     service: str = Query(default=""),
     error_code: str = Query(default=""),

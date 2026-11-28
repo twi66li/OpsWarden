@@ -5,6 +5,7 @@ import re
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -113,6 +114,7 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60
     opspilot_master_key: SecretStr = SecretStr("")
+    demo_source_password: SecretStr = SecretStr("")
     sandbox_probe_allowlist: list[str] = Field(default_factory=list)
     managed_console_url: str = ""
     managed_retest_wait_seconds: int = Field(default=5, ge=5, le=15)
@@ -242,6 +244,13 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_v2_config(self):
         key = self.opspilot_master_key.get_secret_value()
+        console = self.managed_console_url.rstrip("/")
+        if console or (self.app_env == "production" and key):
+            origin = urlsplit(console)
+            schemes = ("https",) if self.app_env == "production" else ("http", "https")
+            if (origin.scheme not in schemes or not origin.hostname or origin.username or origin.password
+                    or origin.path or origin.query or origin.fragment):
+                raise ValueError("MANAGED_CONSOLE_URL 必须为有效的控制台地址，生产环境仅支持 HTTPS")
         if key:
             try:
                 if len(base64.b64decode(key, altchars=b"-_", validate=True)) != 32:

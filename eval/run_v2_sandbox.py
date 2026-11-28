@@ -1,4 +1,4 @@
-"""用隔离的本地 Docker 沙箱复现实测，不调用外部模型或 SMTP。"""
+"""用隔离的本地 Docker 沙箱复现实测，记录当前模型的实际账本。"""
 
 import argparse
 import hashlib
@@ -68,10 +68,23 @@ def health_status(code):
     compose("exec", "-T", "target-app", "sh", "-ec", 'printf "%s\n" "$1" > /app/data/health-status', "fixture", str(code))
 
 
-def metrics_count():
-    return json.loads(compose("exec", "-T", "fixture-model", "python", "-c",
-                              "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/requests').read().decode())",
-                              capture=True))["total"]
+def model_usage():
+    query = """
+import json
+from sqlalchemy import func, select
+from app.config import get_settings
+from app.db.base import SessionLocal
+from app.db.budget_models import BudgetReservation
+
+settings = get_settings()
+with SessionLocal() as db:
+    calls, tokens, unknown = db.execute(select(func.count(), func.coalesce(func.sum(BudgetReservation.actual), 0),
+        func.count().filter(BudgetReservation.status == 'committed_unknown')).where(
+            BudgetReservation.scope == settings.budget_ledger_scope, BudgetReservation.model == settings.chat_model)).one()
+print(json.dumps({'model': settings.chat_model, 'calls': calls, 'reported_tokens': int(tokens),
+                  'unknown_calls': unknown, 'limit': settings.budget_token_limit}))
+"""
+    return json.loads(compose("exec", "-T", "api", "python", "-c", query, capture=True))
 
 
 class Sandbox:
@@ -144,6 +157,7 @@ class Sandbox:
 
 
 def run():
+    start_usage = model_usage()
     with httpx.Client(base_url=BASE, timeout=25, trust_env=False) as client:
         assert checked(client.get("/ready"))["status"] in ("ok", "ready")
         sandbox = Sandbox(client)
@@ -179,7 +193,8 @@ def run():
             wait_for(target_alive)
 
         fault("inject_slow_api")
-        slow = client.post(f"/api/managed/sites/{sandbox.site}/assist", json={"question": "哪个接口慢，耗时在上游吗？"})
+        slow = client.post(f"/api/managed/sites/{sandbox.site}/assist",
+                           json={"question": "哪个接口慢，耗时在上游吗？"}, timeout=90)
         slow.raise_for_status()
         frames = [json.loads(line[6:]) for line in slow.text.splitlines() if line.startswith("data: ")]
         stats = next(row["data"]["http"] for row in frames if row["type"] == "evidence")
@@ -189,12 +204,12 @@ def run():
 
         sandbox.reset_cooldown("unreachable")
         before = {row["id"] for row in sandbox.incidents()}
-        before_calls = metrics_count()
+        before_calls = model_usage()["calls"]
         try:
             compose("stop", "node-agent", "target-app")
             offline = wait_for(lambda: sandbox.new_incident(before, kind="unreachable", ticket=False))
             assert offline["severity"] == "P0" and offline["case_id"] is None
-            assert metrics_count() == before_calls
+            assert model_usage()["calls"] == before_calls
         finally:
             compose("start", "target-app", "node-agent")
             wait_for(target_alive)
@@ -202,6 +217,9 @@ def run():
 
         mail = checked(httpx.get("http://127.0.0.1:8025/api/v1/messages", trust_env=False, timeout=5))
         assert any("待审批" in entry["Subject"] for entry in mail["messages"])
+        usage = model_usage()
+        for key in ("calls", "reported_tokens", "unknown_calls"):
+            usage[key] -= start_usage[key]
         return {
             "measured_at": datetime.now(timezone.utc).isoformat(),
             "metrics": {"incident_consolidation": {"passed": 4, "total": 4},
@@ -212,6 +230,7 @@ def run():
             "fault_seconds": {"crash": crash_seconds, "nginx": nginx_seconds, "drift": drift_seconds, "rollback": rollback_seconds},
             "tickets": [crash_result["status"], nginx_result["status"], drift_result["status"], rollback_result["status"]],
             "slow_route": stats["slow_routes"][0], "offline_model_calls": 0,
+            "model_usage": usage,
         }
 
 

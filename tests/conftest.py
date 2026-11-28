@@ -84,6 +84,12 @@ def login(client: TestClient, username: str, password: str) -> dict:
     return {"Authorization": f"Bearer {resp.json()['access_token']}"}
 
 
+def login_guest(client: TestClient) -> dict:
+    response = client.post("/auth/guest")
+    assert response.status_code == 200, response.text
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
 def register(client: TestClient, username: str, password: str) -> dict:
     """公开注册：服务端创建隔离租户，不再接受租户参数（修复后不能注册进既有租户）。"""
     resp = client.post("/auth/register", json={"username": username, "password": password})

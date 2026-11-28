@@ -124,7 +124,7 @@ def _compose_image(config, target, image, snapshot_id):
     override = config.state_dir / (snapshot_id + ".compose.json")
     write_json(override, {"services": {service: {"image": image}}})
     actions.command("docker", "compose", "--project-name", project, "-f", str(compose), "-f", str(override),
-                    "up", "-d", "--no-deps", "--no-build", "--pull", "never", service)
+                    "up", "-d", "--no-deps", "--no-build", "--pull", "never", service, timeout=45)
 
 
 def execute(config, action, params, approval):
@@ -156,9 +156,10 @@ def execute(config, action, params, approval):
             _compose_image(config, target, image, ticket)
         elif action == "cleanup_temp_logs":
             files = archived_logs(config)
-            quarantine = config.state_dir / ticket
-            quarantine.mkdir(mode=0o700)
-            snapshot["before"] = [(str(path), str(quarantine / str(index))) for index, path in enumerate(files)]
+            quarantine = {folder: folder / (".opspilot-quarantine-" + ticket) for folder in {path.parent for path in files}}
+            for directory in quarantine.values():
+                config.checked_path(directory).mkdir(mode=0o700)
+            snapshot["before"] = [(str(path), str(quarantine[path.parent] / path.name)) for path in files]
             write_json(saved_path(config, ticket), snapshot)
             moved = []
             try:

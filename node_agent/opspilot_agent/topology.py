@@ -10,7 +10,7 @@ import yaml
 from .actions import containers, tail
 from .remediation import digest, read_nginx, remember_nginx
 
-_RECORD = re.compile(r"(\S+) \S+ (/\S*) HTTP/1\.1 (\d{3}) elapsed=([\d.]+)s upstream=(.+)")
+_RECORD = re.compile(r"(\S+) \S+ (/\S*) HTTP/(?:1\.[01]|2(?:\.0)?) (\d{3}) elapsed=([\d.]+)s upstream=(.+)")
 
 
 def topology(config, capture_healthy=False):

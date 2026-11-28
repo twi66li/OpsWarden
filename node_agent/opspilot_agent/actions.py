@@ -8,8 +8,8 @@ import psutil
 from .security import redact
 
 
-def command(*args):
-    return subprocess.run(args, shell=False, check=True, capture_output=True, text=True, timeout=8).stdout
+def command(*args, timeout=8):
+    return subprocess.run(args, shell=False, check=True, capture_output=True, text=True, timeout=timeout).stdout
 
 
 def host_metrics():

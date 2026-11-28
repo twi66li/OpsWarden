@@ -3,6 +3,7 @@
 import asyncio
 import json
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass, field
 
 from fastapi import WebSocket
@@ -21,6 +22,7 @@ class NodeConnection:
     socket: WebSocket
     pending: dict[str, asyncio.Future] = field(default_factory=dict)
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    loop: asyncio.AbstractEventLoop = field(default_factory=asyncio.get_running_loop)
 
     def received(self, frame):
         request_id = frame.get("req_id")
@@ -38,6 +40,7 @@ class WSSAgentExecutor(NodeExecutor):
     def __init__(self, timeout=15):
         self.timeout = timeout
         self.nodes: dict[tuple[str, str], NodeConnection] = {}
+        self.registration_lock = asyncio.Lock()
 
     def attach(self, key, connection):
         old = self.nodes.get(key)
@@ -50,6 +53,29 @@ class WSSAgentExecutor(NodeExecutor):
             self.nodes.pop(key)
             return True
         return False
+
+    async def disconnect(self, key, code=1008):
+        connection = self.nodes.pop(key, None)
+        if connection:
+            connection.disconnected()
+            with suppress(RuntimeError, OSError):
+                await connection.socket.close(code=code)
+
+    def read_from_thread(self, tenant_id, site_id, action, params):
+        connection = self.nodes.get((tenant_id, site_id))
+        if connection is None:
+            raise NodeUnavailable("站点 Agent 未连接到当前控制面")
+        request = self.execute_readonly(tenant_id, site_id, action, params)
+        try:
+            future = asyncio.run_coroutine_threadsafe(request, connection.loop)
+        except RuntimeError:
+            request.close()
+            raise NodeUnavailable("控制面连接已关闭") from None
+        try:
+            return future.result(timeout=self.timeout + 1)
+        except TimeoutError:
+            future.cancel()
+            raise NodeUnavailable("站点 Agent 调用超时") from None
 
     async def _request(self, tenant_id, site_id, action, params, approval=None):
         node = self.nodes.get((tenant_id, site_id))
@@ -64,7 +90,8 @@ class WSSAgentExecutor(NodeExecutor):
             frame["approval"] = approval
         node.pending[request_id] = future
         try:
-            async with asyncio.timeout(self.timeout):
+            timeout = max(self.timeout, 50) if action in ("rollback_container", "restore_snapshot") else self.timeout
+            async with asyncio.timeout(timeout):
                 async with node.send_lock:
                     await node.socket.send_text(json.dumps(frame))
                 frame = await future

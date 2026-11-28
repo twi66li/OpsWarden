@@ -35,15 +35,17 @@ services:
       EMBEDDING_PROVIDER: mock
       EMBEDDING_DIM: 256
       LLM_PROVIDER: openai
-      OPENAI_BASE_URL: http://fixture-model:8000/v1
-      OPENAI_API_KEY: sandbox-fixture
-      CHAT_MODEL: sandbox-evidence
+      OPENAI_BASE_URL: ${OPSPILOT_SANDBOX_MODEL_URL:-http://fixture-model:8000/v1}
+      OPENAI_API_KEY: ${OPSPILOT_SANDBOX_MODEL_KEY:-sandbox-fixture}
+      CHAT_MODEL: ${OPSPILOT_SANDBOX_MODEL_ID:-sandbox-evidence}
       BUDGET_LEDGER_BACKEND: db
-      BUDGET_TOKEN_LIMIT: '10000000'
-      BUDGET_MODEL_LIMITS: '{"sandbox-evidence":10000000}'
+      BUDGET_LEDGER_SCOPE: ${OPSPILOT_SANDBOX_BUDGET_SCOPE:-default}
+      BUDGET_TOKEN_LIMIT: ${OPSPILOT_SANDBOX_BUDGET_LIMIT:-10000000}
+      BUDGET_MODEL_LIMITS: '${OPSPILOT_SANDBOX_MODEL_LIMITS:-{"sandbox-evidence":10000000}}'
       JWT_SECRET: ${OPSPILOT_SANDBOX_JWT_SECRET:?请通过沙箱环境提供独立签名密钥}
       OPSPILOT_MASTER_KEY: ${OPSPILOT_SANDBOX_MASTER_KEY:?请通过沙箱环境提供随机主密钥}
-      SANDBOX_PROBE_ALLOWLIST: '["target-nginx"]'
+      DEMO_SOURCE_PASSWORD: ${OPSPILOT_SANDBOX_DEMO_PASSWORD:-}
+      SANDBOX_PROBE_ALLOWLIST: '${OPSPILOT_SANDBOX_PROBE_ALLOWLIST:-["target-nginx"]}'
       MANAGED_CONSOLE_URL: http://127.0.0.1:8002
     volumes: [api_data:/app/data]
     ports: ['127.0.0.1:8002:8000']

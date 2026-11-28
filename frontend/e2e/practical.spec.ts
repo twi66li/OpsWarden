@@ -63,8 +63,7 @@ for(const width of [1440,1024,390]){
 }
 
 test('访客可查看新示例且不能记录变更，页面切换会清掉侧边上下文',async({page,request})=>{
- const options=await (await request.get('/auth/options')).json();
- const auth=await (await request.post('/auth/login',{data:options.visitor})).json();
+ const auth=await (await request.post('/auth/guest')).json();
  await page.addInitScript(value=>sessionStorage.setItem('opspilot.auth',JSON.stringify(value)),auth);
  await page.goto('/websites/visitor-example-site');await expect(page.getByLabel('网站依赖关系图')).toContainText('PostgreSQL');
  await page.getByRole('tab',{name:'维护历史',exact:true}).click();

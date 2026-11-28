@@ -8,8 +8,8 @@ from app.config import get_settings
 from app.container import get_container
 from app.services.budget import BudgetExceededError
 from app.services.ingestion_service import process_version
-from app.services.visitor_service import VISITOR_COOKIE, VISITOR_PASSWORD, VISITOR_USERNAME
-from tests.conftest import admin_create_user, login, register
+from app.services.visitor_service import VISITOR_COOKIE
+from tests.conftest import admin_create_user, login_guest, register
 
 ROOT = "/api/assistant/conversations"
 
@@ -96,7 +96,7 @@ def test_guest_assistant_can_replay_but_cannot_write(client):
     from app.services.chat_service import create_session
     from app.services.visitor_service import VISITOR_TENANT
 
-    guest = login(client, VISITOR_USERNAME, VISITOR_PASSWORD)
+    guest = login_guest(client)
     assert client.get("/auth/me", headers=guest).json()["role"] == "guest"
     browser_user_id = decode_token(guest["Authorization"].removeprefix("Bearer "))["sub"]
     with SessionLocal() as db:
@@ -226,8 +226,8 @@ def test_in_chat_evidence_diagnosis_and_review_loop(client):
     assert case_id in hist["cases"]
     assert len(hist["cases"][case_id]["evidence"]) == 2
 
-    client.cookies.delete(VISITOR_COOKIE, path="/auth/login")
-    guest = login(client, VISITOR_USERNAME, VISITOR_PASSWORD)
+    client.cookies.delete(VISITOR_COOKIE, path="/auth")
+    guest = login_guest(client)
     guest_conv = client.get(ROOT, headers=guest).json()[0]["id"]
     assert client.post(
         f"{ROOT}/{guest_conv}/diagnose", headers=guest, json={"request_id": str(uuid.uuid4()), "text": "ERROR 500"}

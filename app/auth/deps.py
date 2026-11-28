@@ -45,9 +45,13 @@ def authenticated_user(
         if not session or session.user_id != user.id or session.revoked_at or session.expires_at <= _now():
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "登录已失效，请重新登录")
         from app.config import get_settings
-        from app.services.visitor_service import VISITOR_USERNAME, is_visitor
+        from app.services.visitor_service import VISITOR_TENANT, VISITOR_USERNAME
 
-        guest = is_visitor(user)
+        mode = payload.get("session_mode")
+        browser_identity = user.tenant_id == VISITOR_TENANT and user.username.startswith("~guest-")
+        guest = browser_identity and mode in ("guest", None)
+        if (mode == "guest" or browser_identity) and not guest:
+            raise HTTPException(401, "会话模式无效，请重新登录")
         user_id = user.id
         username = VISITOR_USERNAME if guest else user.username
         tenant_id = user.tenant_id
@@ -68,12 +72,16 @@ def authenticated_user(
 
 def get_current_user(request: Request, user: AuthUser = Depends(authenticated_user)) -> AuthUser:
     if user.is_guest:
-        from app.services.visitor_service import VISITOR_ID
-
         if request.method not in ("GET", "HEAD") and request.url.path != "/auth/logout":
             raise HTTPException(403, "教学区为只读体验，请使用个人账号修改或发起排查")
-        return replace(user, user_id=VISITOR_ID)
+        return workspace_viewer(user)
     return user
+
+
+def workspace_viewer(user: AuthUser) -> AuthUser:
+    from app.services.visitor_service import VISITOR_ID
+
+    return replace(user, user_id=VISITOR_ID) if user.is_guest else user
 
 
 def require_workspace_user(user: AuthUser = Depends(get_current_user)) -> AuthUser:

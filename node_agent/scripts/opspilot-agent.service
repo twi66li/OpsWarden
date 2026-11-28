@@ -7,6 +7,7 @@ Wants=network-online.target
 Type=simple
 User=opspilot-agent
 SupplementaryGroups=docker
+ExecStartPre=/opt/opspilot-agent/venv/bin/opspilot-agent --config /etc/opspilot-agent/agent.yaml --check-config
 ExecStart=/opt/opspilot-agent/venv/bin/opspilot-agent --config /etc/opspilot-agent/agent.yaml
 Restart=always
 RestartSec=3

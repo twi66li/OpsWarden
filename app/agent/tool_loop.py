@@ -49,6 +49,14 @@ class EvidenceLineArgs(_Args):
     line_end: int = Field(ge=1)
 
 
+class NodeLogArgs(_Args):
+    source_id: str = Field(pattern=r"^[a-zA-Z0-9_.-]{1,64}$")
+    lines: int = Field(default=50, ge=1, le=100)
+
+
+NODE_TOOLS = ("get_host_metrics", "list_containers", "tail_log", "inspect_site_topology", "query_nginx_slow_summary")
+
+
 ARGUMENTS = {
     "search_runbook": SearchArgs,
     "query_service_metrics": MetricsArgs,
@@ -58,8 +66,18 @@ ARGUMENTS = {
     "search_saved_cases": SearchArgs,
     "get_site_overview": _Args,
     "read_evidence_lines": EvidenceLineArgs,
+    "get_host_metrics": _Args,
+    "list_containers": _Args,
+    "tail_log": NodeLogArgs,
+    "inspect_site_topology": _Args,
+    "query_nginx_slow_summary": _Args,
 }
 DESCRIPTIONS = {
+    "get_host_metrics": "只读取得当前纳管站点主机 CPU、内存及磁盘使用率。",
+    "list_containers": "只读取得当前纳管站点白名单容器状态、重启和 OOM 信息。",
+    "tail_log": "只读取得当前纳管站点已脱敏日志片段。网关错误和访问分别使用 nginx_error、nginx_access。",
+    "inspect_site_topology": "只读取得当前纳管站点 Nginx 路由、容器和 Compose 依赖。",
+    "query_nginx_slow_summary": "只读统计当前纳管站点 Nginx 请求状态、P95/P99 和上游耗时。",
     "read_evidence_lines": "只读查看本次已提交证据的原文。传入证据编号和实际起止行号，每次最多12行。",
     "get_site_overview": "只读查询当前选中网站的实际背景、关联资料和本人问题概况；没有关联网站时返回no_data，不代表实时运行状态。",
     "search_saved_cases": "只读查询本人在同一网站确认保存的处理案例，作为历史参考，不代表本次根因。",

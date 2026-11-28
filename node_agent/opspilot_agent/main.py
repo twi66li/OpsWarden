@@ -13,7 +13,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
 
 from .actions import containers, execute, host_metrics
-from .config import load_config
+from .config import check_permissions, load_config
 
 logger = logging.getLogger(__name__)
 
@@ -92,9 +92,17 @@ async def run(config):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=Path, default=Path("/etc/opspilot-agent/agent.yaml"))
+    parser.add_argument("--check-config", action="store_true")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
-    asyncio.run(run(load_config(args.config)))
+    config = load_config(args.config)
+    if args.check_config:
+        try:
+            check_permissions(config)
+        except PermissionError as exc:
+            parser.exit(1, str(exc) + "\n")
+        return
+    asyncio.run(run(config))
 
 
 if __name__ == "__main__":

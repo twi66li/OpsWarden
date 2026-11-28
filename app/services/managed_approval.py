@@ -128,6 +128,8 @@ def decide(container, db, ticket_id, user, approved):
         raise HTTPException(404, "审批单不存在")
     ticket, incident = result
     if ticket.status != "pending":
+        if ticket.decided_by and approved != (ticket.status != "rejected"):
+            raise HTTPException(409, "已有审批决定，请刷新工单")
         return ticket_dict(ticket)
     if ticket.expires_at <= _now():
         ticket.status = "expired"

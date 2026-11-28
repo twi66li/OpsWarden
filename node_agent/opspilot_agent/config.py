@@ -1,6 +1,7 @@
 """目标与路径只从本机配置读取。"""
 
 import fnmatch
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -89,3 +90,14 @@ def load_config(path: Path):
     if config.compose_file:
         config.checked_path(config.compose_file)
     return config
+
+
+def check_permissions(config):
+    paths = [(path, os.R_OK, "读取") for path in config.logs.values()]
+    paths += [(path, os.R_OK | os.W_OK, "读写") for path in config.nginx_configs]
+    paths += [(path, os.R_OK | os.W_OK | os.X_OK, "列出和移动归档") for path in config.cleanup_dirs]
+    if config.compose_file:
+        paths.append((config.compose_file, os.R_OK, "读取"))
+    missing = [f"{operation} {path}" for path, access, operation in paths if not os.access(path, access)]
+    if missing:
+        raise PermissionError("请为 opspilot-agent 授予已审核路径的属组或 ACL 权限（含父目录遍历）：" + "；".join(missing))

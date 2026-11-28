@@ -11,6 +11,7 @@ venv=/opt/opspilot-agent/venv
 command -v python3 >/dev/null
 command -v systemctl >/dev/null
 command -v docker >/dev/null
+command -v runuser >/dev/null
 getent group docker >/dev/null
 id opspilot-agent >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin opspilot-agent
 install -d -m 0700 -o opspilot-agent -g "$(id -gn opspilot-agent)" /etc/opspilot-agent
@@ -47,7 +48,8 @@ chown opspilot-agent "$config"
 printf '请核对 %s，填入控制面签发的站点凭据并确认白名单。输入 yes 后启动：' "$config"
 read -r confirmed
 [ "$confirmed" = yes ] || exit 0
-"$venv/bin/python" -c 'from pathlib import Path; import sys; from opspilot_agent.config import load_config; load_config(Path(sys.argv[1]))' "$config"
+runuser -u opspilot-agent -g "$(id -gn opspilot-agent)" -G docker -- \
+  "$venv/bin/opspilot-agent" --config "$config" --check-config
 install -m 0644 "$agent_source/scripts/opspilot-agent.service" /etc/systemd/system/opspilot-agent.service
 systemctl daemon-reload
 systemctl enable --now opspilot-agent.service

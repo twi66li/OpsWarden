@@ -62,9 +62,9 @@ def _heartbeat(site_id, digest, heartbeat):
                 WebsiteProfile.id == site_id, WebsiteProfile.agent_token_hash == digest, WebsiteProfile.deleted_at.is_(None),
             ).values(last_heartbeat_at=current, agent_status="online")
         ).rowcount
+        if updated:
+            get_cache().set(online_key(site_id), heartbeat.model_dump_json(), ttl=ONLINE_TTL)
         db.commit()
-    if updated:
-        get_cache().set(online_key(site_id), heartbeat.model_dump_json(), ttl=ONLINE_TTL)
     return bool(updated)
 
 
@@ -74,9 +74,9 @@ def _offline(site_id, digest):
             update(WebsiteProfile).where(WebsiteProfile.id == site_id, WebsiteProfile.agent_token_hash == digest)
             .values(agent_status="offline")
         ).rowcount
+        if updated:
+            get_cache().set(online_key(site_id), "", ttl=0)
         db.commit()
-    if updated:
-        get_cache().set(online_key(site_id), "", ttl=0)
 
 
 @router.websocket("/ws/agent/{site_id}", name="node_socket")
@@ -86,17 +86,16 @@ async def node_socket(websocket: WebSocket, site_id: str):
         await websocket.close(code=1008)
         return
     digest = hashlib.sha256(token.encode()).hexdigest()
-    tenant_id = await asyncio.to_thread(_authenticate, site_id, digest)
-    if not tenant_id:
-        await websocket.close(code=1008)
-        return
-    await websocket.accept()
-    key = (tenant_id, site_id)
-    node = NodeConnection(websocket)
-    old = executor.attach(key, node)
-    if old:
-        old.disconnected()
-        await old.socket.close(code=1012)
+    async with executor.registration_lock:
+        tenant_id = await asyncio.to_thread(_authenticate, site_id, digest)
+        if not tenant_id:
+            await websocket.close(code=1008)
+            return
+        key = (tenant_id, site_id)
+        await executor.disconnect(key, code=1012)
+        await websocket.accept()
+        node = NodeConnection(websocket)
+        executor.attach(key, node)
     last_heartbeat = asyncio.get_running_loop().time()
     try:
         while True:
@@ -126,7 +125,7 @@ async def node_socket(websocket: WebSocket, site_id: str):
                     return
                 event = NodeEvent.model_validate(frame).model_dump()
                 node_events.put_nowait((tenant_id, site_id, event))
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, RuntimeError):
         pass
     except (TimeoutError, ValueError, ValidationError):
         await websocket.close(code=1008)

@@ -12,7 +12,7 @@ from app.db.budget_models import BudgetLedgerState
 from app.db.models import ChatSession, DocumentVersion, Message, User, _now
 from app.services import chat_service
 from app.services.knowledge_access import personal_namespace
-from app.services.visitor_service import VISITOR_TENANT
+from app.services.visitor_service import VISITOR_ID, VISITOR_TENANT
 
 _CST = timezone(timedelta(hours=8))
 _model_subject = ContextVar("assistant_model_subject", default=None)
@@ -34,8 +34,8 @@ def _chat_limit(user):
     return 3 if user.is_guest else 20
 
 
-def _token_limit(tenant_id):
-    return VISITOR_TOKEN_LIMIT if tenant_id == VISITOR_TENANT else 10_000_000
+def _token_limit(tenant_id, user_id):
+    return VISITOR_TOKEN_LIMIT if tenant_id == VISITOR_TENANT and user_id != VISITOR_ID else 10_000_000
 
 
 def _new_chats(db, user_id, since):
@@ -54,7 +54,7 @@ def usage(db, user):
     ledger = db.get(BudgetLedgerState, _day_scope(user.user_id, until))
     spent = ledger.actual_tokens + ledger.unknown_tokens + ledger.in_flight_tokens if ledger else 0
     data["chats"] = {"used": _new_chats(db, user.user_id, since), "limit": _chat_limit(user)}
-    data["tokens"] = {"used": spent, "limit": _token_limit(user.tenant_id)}
+    data["tokens"] = {"used": spent, "limit": _token_limit(user.tenant_id, user.user_id)}
     if not user.is_guest:
         data["uploads"] = {"used": _uploads(db, personal_namespace(user.user_id), since), "limit": UPLOAD_LIMIT}
     return data
@@ -110,8 +110,8 @@ def model_ledgers(global_ledger):
 
     user_id, tenant_id = subject
     _, until = day_window()
-    scopes = [(user_id, _token_limit(tenant_id))]
-    if tenant_id == VISITOR_TENANT:
+    scopes = [(user_id, _token_limit(tenant_id, user_id))]
+    if tenant_id == VISITOR_TENANT and user_id != VISITOR_ID:
         scopes.append(("all-visitors", PUBLIC_TOKEN_LIMIT))
     return [
         DatabaseBudgetLedger(scope=_day_scope(identity, until), limit=limit, model_limits=global_ledger.model_limits)

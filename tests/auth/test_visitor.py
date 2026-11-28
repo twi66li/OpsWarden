@@ -4,21 +4,22 @@ import pytest
 
 from app.config import get_settings
 from app.db.base import SessionLocal
-from app.db.models import ApprovalRequest, ChatSession, SupportCase
-from app.services.visitor_service import VISITOR_ID, VISITOR_PASSWORD, VISITOR_TENANT, VISITOR_USERNAME, ensure_visitor
+from app.db.models import ApprovalRequest, ApprovalTicket, ChatSession, Incident, SupportCase
+from app.services.visitor_service import VISITOR_ID, VISITOR_TENANT, VISITOR_USERNAME, ensure_visitor
 from tests.conftest import register
 
 
 def visitor_login(client):
-    response = client.post('/auth/login', json={'username': VISITOR_USERNAME, 'password': VISITOR_PASSWORD})
+    response = client.post('/auth/guest')
     assert response.status_code == 200, response.text
     auth = response.json()
-    assert auth['is_guest'] and auth['role'] == 'guest'
+    assert auth['is_guest'] and auth['session_mode'] == 'guest'
     return {'Authorization': 'Bearer ' + auth['access_token']}
 
 
 def test_visitor_has_examples_and_seeding_is_idempotent(client):
-    assert client.get('/auth/options').json()['visitor'] == {'username': VISITOR_USERNAME, 'password': VISITOR_PASSWORD}
+    options = client.get('/auth/options').json()
+    assert options['guest_enabled'] is True and 'visitor' not in options and 'password' not in options
     headers = visitor_login(client)
     assert client.get('/auth/me', headers=headers).json()['is_guest'] is True
     sites = client.get('/api/support/sites', headers=headers).json()
@@ -46,12 +47,51 @@ def test_visitor_has_examples_and_seeding_is_idempotent(client):
         assert db.query(ApprovalRequest).filter_by(tenant_id=VISITOR_TENANT).count() == approval_count
 
 
+def test_demo_source_password_and_guest_share_workspace_without_write_access(client, monkeypatch):
+    from pydantic import SecretStr
+
+    secret = "demo-test-private-credential"
+    monkeypatch.setattr(get_settings(), "demo_source_password", SecretStr(secret))
+    with SessionLocal() as db:
+        ensure_visitor(db)
+    logged = client.post('/auth/login', json={'username': VISITOR_USERNAME, 'password': secret})
+    assert logged.status_code == 200 and logged.json()['session_mode'] == 'full'
+    full = {'Authorization': 'Bearer ' + logged.json()['access_token']}
+    guest = visitor_login(client)
+    assert logged.json()['tenant_id'] == client.get('/auth/me', headers=guest).json()['tenant_id']
+    site = client.post('/api/support/sites', headers=full, json={'name': '同源站点'}).json()
+    managed = '/api/managed/sites/' + site['id']
+    assert client.get(managed + '/topology', headers=guest).status_code == 200
+    for method, path, body in (
+        ('GET', '/api/managed/credentials', None),
+        ('POST', managed + '/agent-token', None),
+        ('POST', '/api/managed/approvals/bogus/decision', {'approved': True}),
+    ):
+        assert client.request(method, path, headers=guest, json=body).status_code == 403
+
+    with SessionLocal() as db:
+        incident = Incident(tenant_id=VISITOR_TENANT, site_id=site['id'], fingerprint='demo-mode-test',
+                            kind='application', severity='P1')
+        db.add(incident)
+        db.flush()
+        ticket = ApprovalTicket(tenant_id=VISITOR_TENANT, incident_id=incident.id, action='restart_container',
+                                status='rejected', decided_by=VISITOR_ID, expected_state_hash='state',
+                                thread_id='demo-mode-test', expires_at=incident.opened_at)
+        db.add(ticket)
+        db.commit()
+        incident_id, ticket_id = incident.id, ticket.id
+    outcome = '/api/managed/approvals/' + ticket_id + '/decision'
+    assert client.get('/api/managed/incidents/' + incident_id, headers=guest).json()['ticket']['status'] == 'rejected'
+    assert client.post(outcome, headers=full, json={'approved': False}).status_code == 200
+    assert client.post(outcome, headers=full, json={'approved': True}).status_code == 409
+
+
 @pytest.mark.parametrize('method,path,body', [
     ('POST', '/api/support/sites', {'name': '不能新增'}),
     ('POST', '/api/support/cases', {'title': '不能新增'}),
     ('DELETE', '/api/support/cases/visitor-example-502', None),
     ('POST', '/api/agent/chat', {'session_id': 'visitor-example-502', 'message': '不能调用模型'}),
-    ('POST', '/auth/password', {'current_password': VISITOR_PASSWORD, 'new_password': 'changed-pass-123'}),
+    ('POST', '/auth/password', {'current_password': 'invalid-password', 'new_password': 'changed-pass-123'}),
     ('POST', '/api/maintenance/retrieval-test', {'query': '不能消耗模型额度', 'doc_ids': [], 'include_official': True}),
     ('POST', '/api/sessions/delete', {'ids': ['visitor-example-502']}),
     ('PUT', '/api/maintenance/cases/visitor-example-502/metadata', {'severity': 'P0', 'labels': []}),
@@ -151,7 +191,7 @@ def test_visitor_logout_only_revokes_current_session(client):
 def test_disabled_visitor_hides_entry_and_rejects_existing_token(client, monkeypatch):
     visitor = visitor_login(client)
     monkeypatch.setattr(get_settings(), 'visitor_enabled', False)
-    assert client.get('/auth/options').json()['visitor'] is None
-    assert client.post('/auth/login', json={'username': VISITOR_USERNAME, 'password': VISITOR_PASSWORD}).status_code == 403
+    assert client.get('/auth/options').json()['guest_enabled'] is False
+    assert client.post('/auth/guest').status_code == 403
     assert client.get('/auth/me', headers=visitor).status_code == 403
     assert client.post('/auth/logout', headers=visitor).status_code == 200

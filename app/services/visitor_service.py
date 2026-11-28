@@ -13,14 +13,6 @@ VISITOR_USERNAME = "visitor"
 VISITOR_COOKIE = "opspilot_visitor"
 DEMO_RECORD_PREFIX = "visitor-demo-"
 DEMO_DRILL_PREFIX = DEMO_RECORD_PREFIX + "drill-"
-# 公开体验口令，不用于任何真实账号或外部服务。
-VISITOR_PASSWORD = "OpsPilotDemo2026!"
-
-
-def is_visitor(user):
-    return user.tenant_id == VISITOR_TENANT
-
-
 def ensure_visitor_context(db, site):
     # 只给专用教学网站补充新示例，不更新普通用户的网站或历史问题快照。
     defaults = {"environment": "test", "group": "示例业务", "owner": "示例维护人",
@@ -41,15 +33,22 @@ def ensure_visitor(db):
     from app.services.visitor_history import ensure_visitor_history
 
     existing = db.query(User).filter_by(username=VISITOR_USERNAME).first()
-    if existing and not is_visitor(existing):
-        raise RuntimeError("visitor 名称已被普通账号使用，不能覆盖为公开访客账号")
+    if existing and existing.id != VISITOR_ID:
+        raise RuntimeError("visitor 名称已被普通账号使用，不能覆盖为演示源账号")
     if not db.get(Tenant, VISITOR_TENANT):
         db.add(Tenant(id=VISITOR_TENANT, name="公开教学示例"))
         db.flush()
     if not existing:
-        db.add(User(id=VISITOR_ID, tenant_id=VISITOR_TENANT, username=VISITOR_USERNAME,
-                    password_hash=hash_password(VISITOR_PASSWORD), role="guest"))
+        existing = User(id=VISITOR_ID, tenant_id=VISITOR_TENANT, username=VISITOR_USERNAME,
+                        password_hash="", role="user")
+        db.add(existing)
         db.flush()
+    if existing.role == "guest":
+        existing.role = "user"
+        existing.password_hash = ""
+    password = get_settings().demo_source_password.get_secret_value()
+    if password and not existing.password_hash:
+        existing.password_hash = hash_password(password)
     previous = db.get(WebsiteProfile, "visitor-example-site")
     if previous:
         ensure_visitor_context(db, previous)
