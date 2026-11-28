@@ -1,6 +1,7 @@
 """问题状态与归档分开；旧版saved只表示归档，不推断已解决。"""
 
 from fastapi import HTTPException
+from sqlalchemy import update
 
 from app.db.models import ChatSession, SupportCase
 
@@ -32,6 +33,14 @@ def assert_editable(case):
         raise HTTPException(409, "记录已归档，请在问题中心重新打开后继续")
     if case_status(case) == "user_resolved":
         raise HTTPException(409, "问题已由用户确认解决，请重新打开后继续排查")
+
+
+def lock_case(db, session_id, tenant_id, user_id):
+    conditions = (SupportCase.session_id == session_id, SupportCase.tenant_id == tenant_id,
+                  SupportCase.user_id == user_id)
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(update(SupportCase).where(*conditions).values(updated_at=SupportCase.updated_at))
+    return db.query(SupportCase).filter(*conditions).populate_existing().with_for_update().first()
 
 
 def create_case_record(db, tenant_id, user_id, title, problem, *, actor, site=None, kind="problem", evidence=()):

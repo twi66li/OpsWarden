@@ -8,13 +8,18 @@
 
 import hashlib
 import hmac
+import json
+import re
 import secrets
 from datetime import datetime, timezone
 
-from app.db.models import ChatSession, SupportCase, WebsiteProfile, _now, _uuid
-from app.services.case_service import create_case_record
+from app.db.models import WebsiteProfile, _now
+from app.services.incident_service import alert_endpoint, record_incident
 from app.services.maintenance_service import record_event
-from app.services.support_service import is_archived, redact
+from app.services.support_evidence import redact
+
+_HTTP_CODE = re.compile(r"(?<![A-Za-z0-9.])([45]\d\d)(?![A-Za-z0-9.])")
+_HTTP_TIMEOUT = re.compile(r"\btimeout\b|timed out|超时", re.IGNORECASE)
 
 
 def _hash_token(token: str) -> str:
@@ -108,6 +113,7 @@ def parse_alert_payload(payload: dict) -> dict:
             "title": title,
             "severity": severity,
             "endpoint": str(labels.get("endpoint") or labels.get("instance") or "")[:120],
+            "subject": str(labels.get("alertname") or title)[:120],
             "occurred_at": str(first.get("startsAt") or now_iso),
             "lines": "\n".join(lines)[:8000] or f"{now_iso} Alertmanager 告警",
         }
@@ -126,6 +132,7 @@ def parse_alert_payload(payload: dict) -> dict:
             "title": f"{name} · {'恢复通知' if status == 'resolved' else '可用性告警'}"[:120],
             "severity": "P2" if status == "resolved" else "P1",
             "endpoint": str(mon.get("url") or "")[:120],
+            "subject": name,
             "occurred_at": at,
             "lines": f"{at} [{status.upper()}] {name} {msg}"[:8000],
         }
@@ -142,6 +149,7 @@ def parse_alert_payload(payload: dict) -> dict:
         "title": title,
         "severity": severity,
         "endpoint": endpoint,
+        "subject": str(payload.get("alert") or payload.get("name") or title)[:120],
         "occurred_at": at,
         "lines": f"{at} [{status.upper()}] {title}\n{summary}"[:8000],
     }
@@ -162,93 +170,50 @@ def ingest_webhook_alert(db, site: WebsiteProfile, payload: dict) -> dict:
     parsed = parse_alert_payload(payload)
     redacted_lines = redact(parsed["lines"])["text"]
     redacted_title = redact(parsed["title"])["text"]
+    endpoint = redact(alert_endpoint(parsed["endpoint"], site.data.get("url") or ""))["text"]
+    signal = f"webhook:{redact(parsed['subject'])['text'].casefold()}"
+    if endpoint.startswith("/"):
+        codes = set(_HTTP_CODE.findall(redacted_lines))
+        if len(codes) == 1:
+            signal = f"http:{codes.pop()}"
+        elif not codes and _HTTP_TIMEOUT.search(redacted_lines):
+            signal = "http:timeout"
+    event_key = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
     now_iso = _now().isoformat() + "Z"
     evidence_item = {
-        "id": _uuid(),
+        "id": "whk_" + event_key[:32],
         "kind": "initial",
         "label": f"Webhook 告警（{parsed['format']}）",
         "source_kind": "webhook_alert",
-        "endpoint": parsed["endpoint"],
+        "endpoint": endpoint,
         "text": redacted_lines,
         "collected_at": parsed["occurred_at"],
         "submitted_at": now_iso,
     }
 
-    # 聚合到该站点最近一条未归档的 Webhook 问题，避免告警风暴产生大量重复工单/问题
-    existing = (
-        db.query(SupportCase)
-        .join(ChatSession, ChatSession.id == SupportCase.session_id)
-        .filter(
-            SupportCase.site_id == site.id,
-            SupportCase.tenant_id == site.tenant_id,
-            SupportCase.user_id == site.user_id,
-            ChatSession.deleted_at.is_(None),
-        )
-        .order_by(SupportCase.updated_at.desc())
-        .limit(10)
-        .all()
+    case, created, added = record_incident(
+        db, site, signal, evidence_item, title=f"{site.data.get('name', '网站')} · {redacted_title}"[:120],
+        symptom=redacted_title, actor="Webhook 告警", severity=parsed["severity"],
+        recovered=parsed["status"].strip().lower() == "resolved",
     )
-    target_case = next(
-        (
-            row
-            for row in existing
-            if not is_archived(row)
-            and row.status != "user_resolved"
-            and row.data.get("origin") == "webhook_alert"
-        ),
-        None,
-    )
-    if target_case is not None:
-        evidence_list = [*target_case.data.get("evidence", []), evidence_item][-20:]
-        target_case.data = {**target_case.data, "evidence": evidence_list}
-        target_case.updated_at = _now()
-        case_id = target_case.session_id
-        created = False
-    else:
-        case = create_case_record(
-            db,
-            site.tenant_id,
-            site.user_id,
-            f"{site.data.get('name', '网站')} · {redacted_title}"[:120],
-            {
-                "symptom": redacted_title,
-                "endpoint": parsed["endpoint"],
-                "started_at": parsed["occurred_at"],
-            },
-            actor="Webhook 告警",
-            site=site,
-            evidence=[evidence_item],
-        )
-        case.severity = parsed["severity"]
-        case.data = {**case.data, "origin": "webhook_alert"}
-        case_id = case.session_id
-        created = True
+    case_id = case.session_id if case else None
 
     webhook = dict(site.data.get("webhook") or {})
     webhook["received_count"] = int(webhook.get("received_count", 0)) + 1
     webhook["last_received_at"] = now_iso
     site.data = {**site.data, "webhook": webhook}
 
-    record_event(
-        db,
-        site.tenant_id,
-        site.user_id,
-        "site",
-        site.id,
-        "webhook_alert",
-        {
-            "title": redacted_title,
-            "format": parsed["format"],
-            "status": parsed["status"],
-            "case_id": case_id,
-        },
-    )
+    if added or case is None:
+        record_event(
+            db, site.tenant_id, site.user_id, "site", site.id, "webhook_alert",
+            {"title": redacted_title, "format": parsed["format"], "status": parsed["status"], "case_id": case_id},
+        )
     db.commit()
     return {
         "accepted": True,
         "created_case": created,
         "case_id": case_id,
-        "evidence_id": evidence_item["id"],
+        "evidence_id": evidence_item["id"] if case else None,
         "format": parsed["format"],
         "severity": parsed["severity"],
     }

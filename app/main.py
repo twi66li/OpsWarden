@@ -50,8 +50,9 @@ async def lifespan(_: FastAPI):
         from app.services.ingestion_service import start_worker
 
         start_worker()
-        background_runs.start_worker(get_container())
-        website_monitor.start_worker()
+        container = get_container()
+        background_runs.start_worker(container)
+        website_monitor.start_worker(container)
         yield
     finally:
         from app.services.ingestion_service import stop_worker

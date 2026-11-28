@@ -256,7 +256,7 @@ export default function PersonalSupport({entry, onSource, onKnowledge, onIssues,
         {loadingCase&&<Card className="section-bottom"><Skeleton active paragraph={{rows:5}}/></Card>}
         {issueDetail && current && <section className="issue-overview" aria-label="处理进度">
           <div className="issue-overview-main">
-            <Space wrap size="small"><StatusTag status={issueStatus || 'investigating'}/>{current.archived && <Tag>已归档</Tag>}{current.profile?.name && <span>{current.profile.name}</span>}{current.problem?.endpoint && <code>{current.problem.endpoint}</code>}{current.evidence?.some(item=>item.source_kind==='scheduled_http_probe')&&<Tag>定时 HTTP 巡检</Tag>}</Space>
+            <Space wrap size="small"><StatusTag status={issueStatus || 'investigating'}/>{current.archived && <Tag>已归档</Tag>}{current.profile?.name && <span>{current.profile.name}</span>}{current.problem?.endpoint && <code>{current.problem.endpoint}</code>}{current.evidence?.some(item=>item.source_kind==='scheduled_http_probe')&&<Tag>定时 HTTP 巡检</Tag>}{current.evidence?.some(item=>item.source_kind==='webhook_alert')&&<Tag>Webhook 告警</Tag>}</Space>
             <p>{(resultReady || report?.workflow==='review') && verification ? verification.reason : report?.summary || current.problem?.symptom || '补充日志后可以进行排查'}</p>
             {running && phase && <small role="status">{phase}</small>}
           </div>

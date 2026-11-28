@@ -254,7 +254,7 @@ def test_site_webhook_ingress_and_probe_history(client):
             "alerts": [
                 {
                     "status": "firing",
-                    "labels": {"alertname": "High502Rate", "severity": "critical", "endpoint": "/checkout"},
+                    "labels": {"alertname": "High502Rate", "severity": "critical", "endpoint": "/health"},
                     "annotations": {"summary": "结账接口 502 password=supersecret123"},
                     "startsAt": "2026-11-19T12:00:00Z",
                 }
@@ -266,7 +266,7 @@ def test_site_webhook_ingress_and_probe_history(client):
     assert body1["accepted"] is True and body1["created_case"] is True and body1["format"] == "alertmanager"
     assert body1["severity"] == "P0"
 
-    # 2. Uptime Kuma 格式告警应聚合到同一未归档 Webhook 问题
+    # 2. Uptime Kuma 报告相同接口的 502，归并到同一问题。
     kuma = client.post(
         f"/api/maintenance/sites/{site_id}/webhook",
         headers={"Authorization": f"Bearer {token}"},
