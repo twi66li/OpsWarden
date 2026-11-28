@@ -1,3 +1,4 @@
+from base64 import urlsafe_b64encode
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,7 @@ def test_production_rejects_defaults():
         _env_file=None,
         app_env="production",
         jwt_secret="x" * 40,
-        admin_password="long-unique-password",
+        admin_password="",
         database_url="postgresql+psycopg://opspilot:password@postgres:5432/opspilot",
         vector_store_backend="milvus",
         llm_provider="openai",
@@ -59,6 +60,19 @@ def test_production_rejects_temporary_dependencies(field, value):
 def test_registration_is_opt_in(monkeypatch):
     monkeypatch.delenv("REGISTRATION_ENABLED", raising=False)
     assert Settings(_env_file=None).registration_enabled is False
+
+
+def test_v2_master_key_and_sandbox_configuration():
+    key = urlsafe_b64encode(b"x" * 32).decode()
+    values = {"_env_file": None, "app_env": "development", "opspilot_master_key": key}
+    settings = Settings(**values, sandbox_probe_allowlist=["target-nginx", "10.23.0.2"])
+    assert key not in repr(settings)
+    with pytest.raises(ValidationError, match="OPSPILOT_MASTER_KEY"):
+        Settings(**{**values, "opspilot_master_key": "invalid"})
+    with pytest.raises(ValidationError, match="SANDBOX_PROBE_ALLOWLIST"):
+        Settings(**values, sandbox_probe_allowlist=["*.example.test"])
+    with pytest.raises(ValidationError, match="开发环境"):
+        Settings(**{**values, "app_env": "demo"}, sandbox_probe_allowlist=["target-nginx"])
 
 
 def test_revocation_password_change_and_registration_switch(client, monkeypatch):

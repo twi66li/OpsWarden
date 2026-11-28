@@ -82,7 +82,7 @@ def retrieval_test(body: RetrievalIn, user: AuthUser = Depends(require_retrieval
     with container.db_session() as db:
         validate_private_docs(db, user, body.doc_ids)
     try:
-        with model_allowance(user.user_id, user.tenant_id, user.role):
+        with model_allowance(user.user_id, user.tenant_id):
             hits = retrieve_for_case(
                 container,
                 user.tenant_id,

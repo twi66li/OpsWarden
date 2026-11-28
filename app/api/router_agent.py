@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.agent.tools import DRILL_TOOLS, TOOL_REGISTRY
 from app.api.schemas import ChatIn, DecisionIn
-from app.auth.deps import AuthUser, get_assistant_user, get_current_user, require_roles
+from app.auth.deps import AuthUser, get_current_user, require_workspace_user
 from app.container import get_container
 from app.db.base import SessionLocal, get_db
 from app.db.models import SupportCase
@@ -15,7 +15,7 @@ from app.services.assistant_quota import claim_chat, model_allowance
 from app.services.cache import check_rate_limit
 from app.services.case_service import assert_editable
 from app.services.custom_model import custom_llm_context, parse_custom_model_headers
-from app.services.visitor_service import DEMO_DRILL_PREFIX, VISITOR_ID
+from app.services.visitor_service import DEMO_DRILL_PREFIX
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
 _SSE_HEADERS = {"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"}
@@ -51,7 +51,7 @@ def chat(body: ChatIn, request: Request, user: AuthUser = Depends(get_current_us
         )
     db.rollback()
     claim_chat(user, body.session_id)
-    with model_allowance(user.user_id, user.tenant_id, user.role), custom_llm_context(custom_model):
+    with model_allowance(user.user_id, user.tenant_id), custom_llm_context(custom_model):
         return agent_service.chat_once(
             container, db, user.tenant_id, user.user_id, user.username, body.session_id,
             body.message, body.workflow, body.request_id,
@@ -59,7 +59,7 @@ def chat(body: ChatIn, request: Request, user: AuthUser = Depends(get_current_us
 
 
 @router.post("/chat/stream")
-def chat_stream(body: ChatIn, request: Request, user: AuthUser = Depends(get_assistant_user)):
+def chat_stream(body: ChatIn, request: Request, user: AuthUser = Depends(get_current_user)):
     """SSE 流式诊断：推送节点状态、检索命中、工具事件、回答与审批请求。"""
     # 前置校验使用短生命周期同步工作单元，流式响应开始前立即归还数据库连接。
     with SessionLocal() as db:
@@ -114,7 +114,6 @@ def chat_stream(body: ChatIn, request: Request, user: AuthUser = Depends(get_ass
             body.message,
             body.workflow,
             body.request_id,
-            role=user.role,
             custom_model=custom_model,
         )
     return StreamingResponse(
@@ -128,7 +127,7 @@ def chat_stream(body: ChatIn, request: Request, user: AuthUser = Depends(get_ass
 def run_events(
     run_id: str,
     after: int = Query(default=0, ge=0),
-    user: AuthUser = Depends(get_assistant_user),
+    user: AuthUser = Depends(get_current_user),
 ):
     from app.services.run_service import get_run
 
@@ -159,16 +158,16 @@ def pending_approval(session_id: str, user: AuthUser = Depends(get_current_user)
 def decide(
     approval_id: str,
     body: DecisionIn,
-    user: AuthUser = Depends(require_roles("admin", "engineer")),
+    user: AuthUser = Depends(require_workspace_user),
     db: Session = Depends(get_db),
 ):
-    """人工审批工单创建（viewer 无权）：恢复 LangGraph 中断的流程。"""
+    """人工审批本租户工单：恢复 LangGraph 中断的流程。"""
     container = get_container()
     return agent_service.decide_approval(container, db, user, approval_id, body.approved, body.comment)
 
 
 @router.get("/approvals")
-def list_approvals(user: AuthUser = Depends(require_roles("admin", "engineer")), db: Session = Depends(get_db)):
+def list_approvals(user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)):
     from app.db.models import ApprovalRequest
     from app.services.preflight import evaluate_ticket_preflight
 
@@ -220,13 +219,12 @@ def tools(user: AuthUser = Depends(get_current_user)):
 
 
 @router.get("/runs/{run_id}")
-def get_run(run_id: str, user: AuthUser = Depends(get_assistant_user), db: Session = Depends(get_db)):
+def get_run(run_id: str, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
     from app.services.run_service import get_run as read_run
 
-    owner = user.user_id
-    if user.is_guest and run_id.startswith(DEMO_DRILL_PREFIX) and get_container().settings.drill_enabled:
-        owner = VISITOR_ID
-    run = read_run(db, user.tenant_id, run_id, owner)
+    if user.is_guest and (not run_id.startswith(DEMO_DRILL_PREFIX) or not get_container().settings.drill_enabled):
+        raise HTTPException(404, "运行记录不存在")
+    run = read_run(db, user.tenant_id, run_id, user.user_id)
     if run is None:
         raise HTTPException(status_code=404, detail="运行记录不存在")
     from app.services.run_service import serialize_run
@@ -235,7 +233,7 @@ def get_run(run_id: str, user: AuthUser = Depends(get_assistant_user), db: Sessi
 
 
 @router.post("/runs/{run_id}/cancel")
-def cancel_run(run_id: str, user: AuthUser = Depends(get_assistant_user), db: Session = Depends(get_db)):
+def cancel_run(run_id: str, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
     from app.services.run_service import get_run, request_cancel
 
     run = get_run(db, user.tenant_id, run_id, user.user_id)

@@ -1,5 +1,7 @@
 """全局配置：全部通过环境变量 / .env 覆盖，默认值支持零依赖离线运行。"""
 
+import base64
+import re
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from typing import Literal
@@ -110,8 +112,8 @@ class Settings(BaseSettings):
     jwt_secret: str = "dev-secret-change-me"
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60
-    admin_username: str = "admin"
-    admin_password: str = "admin123"
+    opspilot_master_key: SecretStr = SecretStr("")
+    sandbox_probe_allowlist: list[str] = Field(default_factory=list)
 
     # ---- 向量库 ----
     vector_store_backend: Literal["milvus", "memory"] = "milvus"
@@ -225,8 +227,6 @@ class Settings(BaseSettings):
         if self.app_env == "production":
             if self.jwt_secret == "dev-secret-change-me" or len(self.jwt_secret) < 32:
                 raise ValueError("生产环境 JWT_SECRET 必须使用至少32字符的独立随机密钥")
-            if self.admin_password == "admin123" or len(self.admin_password) < 12:
-                raise ValueError("生产环境 ADMIN_PASSWORD 必须配置至少12字符的独立密码")
             if "*" in self.cors_origins:
                 raise ValueError("生产环境 CORS_ORIGINS 必须指定明确来源")
             if self.database_url.startswith("sqlite"):
@@ -235,6 +235,22 @@ class Settings(BaseSettings):
                 raise ValueError("生产环境需要 Milvus 服务，请配置 VECTOR_STORE_BACKEND=milvus 和 MILVUS_URI")
             if self.llm_provider == "mock" or self.embedding_provider == "mock":
                 raise ValueError("生产环境 LLM_PROVIDER 和 EMBEDDING_PROVIDER 不能使用 mock")
+        return self
+
+    @model_validator(mode="after")
+    def validate_v2_config(self):
+        key = self.opspilot_master_key.get_secret_value()
+        if key:
+            try:
+                if len(base64.b64decode(key, altchars=b"-_", validate=True)) != 32:
+                    raise ValueError
+            except ValueError:
+                raise ValueError("OPSPILOT_MASTER_KEY 必须为 32 字节密钥的 Base64 编码") from None
+        if self.sandbox_probe_allowlist:
+            if self.app_env != "development":
+                raise ValueError("SANDBOX_PROBE_ALLOWLIST 仅可在开发环境配置")
+            if any(not re.fullmatch(r"[a-z0-9]+(?:[.-][a-z0-9]+)*", host) for host in self.sandbox_probe_allowlist):
+                raise ValueError("SANDBOX_PROBE_ALLOWLIST 仅接受明确的主机名或 IPv4 地址")
         return self
 
 

@@ -14,7 +14,6 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
 from app.api import (
-    router_admin,
     router_agent,
     router_eval,
     router_health,
@@ -27,10 +26,9 @@ from app.api import (
     router_workspace,
 )
 from app.auth.router import router as auth_router
-from app.auth.security import hash_password, verify_password
 from app.config import get_settings
 from app.db.base import SessionLocal, init_db, postgres_lock
-from app.db.models import RemediationRequest, Tenant, User
+from app.db.models import RemediationRequest, Tenant
 from app.services import kb_service
 from app.services.logging_setup import configure_logging
 
@@ -64,30 +62,11 @@ async def lifespan(_: FastAPI):
 
 
 def bootstrap() -> None:
-    """初始化默认租户和管理员，并根据当前数据库中的文档重建 BM25 索引。"""
+    """初始化演练租户并根据当前数据库中的文档重建 BM25 索引。"""
     settings = get_settings()
     with SessionLocal() as db:
-        existing_admin = db.query(User).filter_by(username=settings.admin_username).first()
-        if (
-            settings.app_env == "production"
-            and existing_admin
-            and (existing_admin.role != "admin" or verify_password("admin123", existing_admin.password_hash))
-        ):
-            raise RuntimeError("生产管理员角色或密码不安全，请显式运行 scripts.init_admin --reset-password 核对处理")
         if not db.get(Tenant, "default"):
             db.add(Tenant(id="default", name="默认租户"))
-            db.commit()
-        if not db.query(User).filter(User.username == settings.admin_username).first():
-            if settings.app_env == "production":
-                raise RuntimeError("请先运行 python -m scripts.init_admin 初始化生产管理员")
-            db.add(
-                User(
-                    tenant_id="default",
-                    username=settings.admin_username,
-                    password_hash=hash_password(settings.admin_password),
-                    role="admin",
-                )
-            )
             db.commit()
         from app.db.models import AgentRun
 
@@ -162,7 +141,6 @@ app.include_router(router_maintenance.router)
 app.include_router(router_workspace.router)
 app.include_router(auth_router)
 app.include_router(router_health.router)
-app.include_router(router_admin.router)
 app.include_router(router_kb.router)
 app.include_router(router_session.router)
 app.include_router(router_session.assistant_router)

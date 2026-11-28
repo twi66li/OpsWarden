@@ -71,8 +71,11 @@ def _default_run(runs: list[dict]) -> str:
 
 
 async def require_evaluation_access(user: AuthUser = Depends(get_current_user)) -> AuthUser:
-    if not user.is_guest and (user.role != "admin" or user.tenant_id != "default"):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "需要平台管理员权限")
+    if not user.is_guest:
+        from app.config import get_settings
+
+        if user.tenant_id != "default" or get_settings().app_env == "production":
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "原始评测记录限本地演练租户")
     return user
 
 

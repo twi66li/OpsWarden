@@ -1,14 +1,12 @@
 """会话接口：创建 / 列表 / 详情（含消息）。"""
 
-from dataclasses import replace
-
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.schemas import SessionIn
-from app.auth.deps import AuthUser, get_assistant_user, get_current_user
+from app.auth.deps import AuthUser, get_current_user
 from app.container import get_container
 from app.db.base import SessionLocal, get_db, run_with_sqlite_retry
 from app.db.models import AgentRun, Message, SupportCase
@@ -19,7 +17,7 @@ from app.services.case_service import assert_editable, case_status, create_case_
 from app.services.maintenance_timeline import record_event
 from app.services.support_evidence import EvidenceIn, new_evidence, owned_case, owned_site, redact
 from app.services.support_report import case_dict
-from app.services.visitor_service import DEMO_DRILL_PREFIX, DEMO_RECORD_PREFIX, VISITOR_ID
+from app.services.visitor_service import DEMO_DRILL_PREFIX, DEMO_RECORD_PREFIX
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 assistant_router = APIRouter(prefix="/api/assistant", tags=["assistant"])
@@ -121,20 +119,20 @@ def rename_session(session_id: str, body: RenameIn, user: AuthUser = Depends(get
 
 
 @assistant_router.get("/usage")
-def assistant_usage(user: AuthUser = Depends(get_assistant_user), db: Session = Depends(get_db)):
+def assistant_usage(user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
     return usage(db, user)
 
 
 @assistant_router.get("/conversations")
-def assistant_list(user: AuthUser = Depends(get_assistant_user), db: Session = Depends(get_db)):
-    items = [session_summary(s) for s in chat_service.list_sessions(db, user.tenant_id, user.user_id, assistant_chat=True)]
+def assistant_list(user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    sessions = chat_service.list_sessions(db, user.tenant_id, user.user_id, assistant_chat=True)
     if user.is_guest:
-        items.extend(
+        return [
             {**session_summary(s), "read_only": True}
-            for s in chat_service.list_sessions(db, user.tenant_id, VISITOR_ID, assistant_chat=True)
+            for s in sessions
             if s.id.startswith(DEMO_RECORD_PREFIX)
-        )
-    return items
+        ]
+    return [session_summary(s) for s in sessions]
 
 
 def limit_assistant_write(user):
@@ -144,7 +142,7 @@ def limit_assistant_write(user):
 
 
 @assistant_router.post("/conversations", status_code=201)
-def assistant_create(body: SessionIn, user: AuthUser = Depends(get_assistant_user), db: Session = Depends(get_db)):
+def assistant_create(body: SessionIn, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
     limit_assistant_write(user)
     return session_summary(chat_service.create_session(
         db, user.tenant_id, user.user_id, redact(body.title.strip())["text"] or "新对话", assistant_chat=True,
@@ -163,10 +161,11 @@ def _active_run_id(db: Session, tenant_id: str, target_session_id: str) -> str |
 
 
 @assistant_router.get("/conversations/{session_id}")
-def assistant_history(session_id: str, user: AuthUser = Depends(get_assistant_user), db: Session = Depends(get_db)):
-    if user.is_guest and session_id.startswith(DEMO_RECORD_PREFIX):
-        demo_user = replace(user, user_id=VISITOR_ID)
-        return {**session_history(db, owned_session(db, demo_user, session_id, assistant_only=True)),
+def assistant_history(session_id: str, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    if user.is_guest:
+        if not session_id.startswith(DEMO_RECORD_PREFIX):
+            raise HTTPException(404, "对话不存在")
+        return {**session_history(db, owned_session(db, user, session_id, assistant_only=True)),
                 "read_only": True, "cases": {}}
     data = session_history(db, owned_session(db, user, session_id, assistant_only=True))
     case_ids = {
@@ -184,13 +183,13 @@ def assistant_history(session_id: str, user: AuthUser = Depends(get_assistant_us
 
 
 @assistant_router.patch("/conversations/{session_id}")
-def assistant_rename(session_id: str, body: RenameIn, user: AuthUser = Depends(get_assistant_user),
+def assistant_rename(session_id: str, body: RenameIn, user: AuthUser = Depends(get_current_user),
                      db: Session = Depends(get_db)):
     return rename(db, owned_session(db, user, session_id, assistant_only=True), body.title)
 
 
 @assistant_router.delete("/conversations/{session_id}")
-def assistant_delete(session_id: str, user: AuthUser = Depends(get_assistant_user), db: Session = Depends(get_db)):
+def assistant_delete(session_id: str, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
     owned_session(db, user, session_id, assistant_only=True)
     count = chat_service.delete_sessions(db, user.tenant_id, user.user_id, [session_id])
     db.commit()
@@ -204,7 +203,7 @@ class PersonalReplyIn(BaseModel):
 
 
 @assistant_router.post("/conversations/{session_id}/personal-turn")
-def personal_turn(session_id: str, body: PersonalReplyIn, user: AuthUser = Depends(get_assistant_user)):
+def personal_turn(session_id: str, body: PersonalReplyIn, user: AuthUser = Depends(get_current_user)):
     """记录浏览器直连模型的消息。模型地址与凭据仅由浏览器持有。"""
     limit_assistant_write(user)
 

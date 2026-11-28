@@ -2,8 +2,13 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { expect, test } from '@playwright/test';
 
-test('访客用自带模型聊天、改名并查看本日额度', async ({page}, info) => {
+test('普通用户用自带模型聊天、改名并查看本日额度', async ({page, request}, info) => {
   expect(process.env.OPSPILOT_E2E_ISOLATED).toBe('1');
+  const registered = await request.post('/auth/register', {
+    data: {username: 'byok_chat_' + Date.now(), password: 'byok-chat-123'},
+  });
+  expect(registered.ok()).toBeTruthy();
+  await page.addInitScript(value => sessionStorage.setItem('opspilot.auth', JSON.stringify(value)), await registered.json());
   const credential = 'test-only-gateway-key';
   const platformBodies: string[] = [];
   const leakedKeyPaths: string[] = [];
@@ -55,7 +60,6 @@ test('访客用自带模型聊天、改名并查看本日额度', async ({page},
   try {
     await page.setViewportSize({width: 1440, height: 900});
     await page.goto('/home');
-    await page.getByRole('button', {name: '访客直接进入', exact: true}).click();
     await page.getByRole('button', {name: '智能维护助手', exact: true}).click();
     await expect(page.getByLabel('给维护助手发消息')).toBeEnabled();
     await expect(page.locator('.plain-assistant-greeting .plain-assistant-avatar')).toBeVisible();
@@ -91,8 +95,8 @@ test('访客用自带模型聊天、改名并查看本日额度', async ({page},
     await page.screenshot({path: info.outputPath('assistant-conversation.png')});
     await page.getByRole('button', {name: /^账号：/}).click();
     await page.getByRole('menuitem', {name: '今日用量'}).click();
-    await expect(page.getByRole('dialog', {name: '今日用量'})).toContainText('1 / 3');
-    await expect(page.getByRole('dialog', {name: '今日用量'})).toContainText('0 / 50,000');
+    await expect(page.getByRole('dialog', {name: '今日用量'})).toContainText('1 / 20');
+    await expect(page.getByRole('dialog', {name: '今日用量'})).toContainText('0 / 10,000,000');
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
   }

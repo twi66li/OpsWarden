@@ -51,8 +51,6 @@ def _uploads(db, namespace, since):
 def usage(db, user):
     since, until = day_window()
     data = {"resets_at": until.isoformat(), "chats": None, "tokens": None, "uploads": None}
-    if user.role == "admin":
-        return data
     ledger = db.get(BudgetLedgerState, _day_scope(user.user_id, until))
     spent = ledger.actual_tokens + ledger.unknown_tokens + ledger.in_flight_tokens if ledger else 0
     data["chats"] = {"used": _new_chats(db, user.user_id, since), "limit": _chat_limit(user)}
@@ -63,7 +61,7 @@ def usage(db, user):
 
 
 def check_upload(db, user):
-    if user.role != "admin" and user.tenant_id == personal_namespace(user.user_id):
+    if user.tenant_id == personal_namespace(user.user_id):
         since, _ = day_window()
         if _uploads(db, user.tenant_id, since) >= UPLOAD_LIMIT:
             raise HTTPException(429, "今天已提交 10 份文档，北京时间零点恢复额度")
@@ -81,7 +79,7 @@ def admit_chat(db, user, session_id):
     if has_history is not None:
         return
     since, _ = day_window()
-    if user.role != "admin" and _new_chats(db, user.user_id, since) >= _chat_limit(user):
+    if _new_chats(db, user.user_id, since) >= _chat_limit(user):
         raise HTTPException(429, f"今天已开启 {_chat_limit(user)} 个新对话，北京时间零点恢复额度")
     session.first_turn_at = _now()
 
@@ -96,8 +94,8 @@ def claim_chat(user, session_id):
 
 
 @contextmanager
-def model_allowance(user_id, tenant_id, role):
-    token = _model_subject.set((user_id, tenant_id) if role != "admin" else None)
+def model_allowance(user_id, tenant_id):
+    token = _model_subject.set((user_id, tenant_id) if user_id else None)
     try:
         yield
     finally:

@@ -42,12 +42,16 @@ def request_repair(client, headers, run_id):
                        json={"run_id": run_id, "reason": "申请关闭测试故障注入并核对请求结果"})
 
 
-def test_rejection_never_executes_and_viewer_cannot_approve(client, admin_headers, viewer_headers, demo_service):
+def test_rejection_never_executes_and_guest_cannot_approve(client, admin_headers, demo_service):
+    from app.services.visitor_service import VISITOR_PASSWORD, VISITOR_USERNAME
+    from tests.conftest import login
+
     row = request_repair(client, admin_headers, completed_run(client, admin_headers)).json()
     assert row["status"] == "pending"
     assert demo_service.get("/control").json()["fault_injection"]["error_every"] == 1
     url = f"/api/remediations/{row['id']}/decide"
-    assert client.post(url, headers=viewer_headers, json={"approved": True}).status_code == 403
+    guest = login(client, VISITOR_USERNAME, VISITOR_PASSWORD)
+    assert client.post(url, headers=guest, json={"approved": True}).status_code == 403
     rejected = client.post(url, headers=admin_headers, json={"approved": False}).json()
     assert rejected["status"] == "rejected" and not rejected["result"]
     assert demo_service.get("/control").json()["fault_injection"]["error_every"] == 1

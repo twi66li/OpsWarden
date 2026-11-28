@@ -1,4 +1,4 @@
-"""FastAPI 依赖：当前用户解析与角色权限检查。"""
+"""FastAPI 依赖：普通用户和只读访客。"""
 
 from dataclasses import dataclass, replace
 
@@ -11,7 +11,8 @@ from app.db.models import LoginSession, User, _now
 
 _bearer = HTTPBearer(auto_error=False)
 
-VALID_ROLES = ("admin", "engineer", "viewer")
+USER_ROLE = "user"
+GUEST_ROLE = "guest"
 
 
 @dataclass
@@ -50,7 +51,7 @@ def authenticated_user(
         user_id = user.id
         username = VISITOR_USERNAME if guest else user.username
         tenant_id = user.tenant_id
-        role = "viewer" if guest else user.role
+        role = GUEST_ROLE if guest else USER_ROLE
         session_id = session.id
     if guest:
         if not get_settings().visitor_enabled and request.url.path != "/auth/logout":
@@ -75,18 +76,7 @@ def get_current_user(request: Request, user: AuthUser = Depends(authenticated_us
     return user
 
 
-def get_assistant_user(user: AuthUser = Depends(authenticated_user)) -> AuthUser:
-    from app.services.visitor_service import VISITOR_ID
-
-    if user.is_guest and user.user_id == VISITOR_ID:
-        raise HTTPException(401, "访客身份已更新，请重新进入")
+def require_workspace_user(user: AuthUser = Depends(get_current_user)) -> AuthUser:
+    if user.is_guest:
+        raise HTTPException(403, "请使用普通用户账号访问租户工作区")
     return user
-
-
-def require_roles(*roles: str):
-    def checker(user: AuthUser = Depends(get_current_user)) -> AuthUser:
-        if user.role not in roles:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, f"需要角色 {'/'.join(roles)}，当前为 {user.role}")
-        return user
-
-    return checker

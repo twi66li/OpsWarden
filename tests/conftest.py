@@ -94,18 +94,12 @@ def register(client: TestClient, username: str, password: str) -> dict:
 def admin_create_user(
     client: TestClient, admin_headers: dict, username: str, password: str, role: str, tenant_id: str = "default"
 ) -> dict:
-    """管理员在本租户内建号（加入既有租户的唯一途径，跨租户建号已被拒绝）。"""
-    resp = client.post(
-        "/api/admin/users",
-        json={"username": username, "password": password, "role": role, "tenant_id": tenant_id},
-        headers=admin_headers,
-    )
-    assert resp.status_code == 200, resp.text
-    return login(client, username, password)
+    """直接构造旧版同租户身份，验证已有数据在 v2 的兼容行为。"""
+    return seed_tenant_admin(client, tenant_id, username, password, role=role)
 
 
-def seed_tenant_admin(client: TestClient, tenant_id: str, username: str, password: str) -> dict:
-    """测试专用：直接建独立租户与管理员（等价于 scripts/seed.py 的开通路径），随后走登录。"""
+def seed_tenant_admin(client: TestClient, tenant_id: str, username: str, password: str, *, role="user") -> dict:
+    """测试专用，直接播种指定租户的身份。"""
     from app.auth.security import hash_password
     from app.db.base import SessionLocal
     from app.db.models import Tenant, User
@@ -114,25 +108,35 @@ def seed_tenant_admin(client: TestClient, tenant_id: str, username: str, passwor
         if not db.get(Tenant, tenant_id):
             db.add(Tenant(id=tenant_id, name=f"测试租户 {tenant_id}"))
         if not db.query(User).filter(User.username == username).first():
-            db.add(User(tenant_id=tenant_id, username=username, password_hash=hash_password(password), role="admin"))
+            db.add(User(tenant_id=tenant_id, username=username, password_hash=hash_password(password), role=role))
         db.commit()
     return login(client, username, password)
 
 
 @pytest.fixture(scope="session")
 def admin_headers(client) -> dict:
-    return login(client, "admin", "admin123")
+    return seed_tenant_admin(client, "default", "admin", "admin123", role="admin")
+
+
+@pytest.fixture(autouse=True)
+def isolate_shared_chat_quota(admin_headers):
+    from sqlalchemy import update
+
+    from app.auth.security import decode_token
+    from app.db.base import SessionLocal
+    from app.db.models import ChatSession
+
+    user_id = decode_token(admin_headers["Authorization"].removeprefix("Bearer "))["sub"]
+    with SessionLocal() as db:
+        db.execute(update(ChatSession).where(
+            ChatSession.user_id == user_id, ChatSession.first_turn_at.is_not(None),
+        ).values(first_turn_at=None))
+        db.commit()
 
 
 @pytest.fixture(scope="session")
 def engineer_headers(client, admin_headers) -> dict:
-    resp = client.post(
-        "/api/admin/users",
-        json={"username": "engineer_e2e", "password": "engi123456", "role": "engineer", "tenant_id": "default"},
-        headers=admin_headers,
-    )
-    assert resp.status_code == 200, resp.text
-    return login(client, "engineer_e2e", "engi123456")
+    return admin_create_user(client, admin_headers, "engineer_e2e", "engi123456", role="engineer")
 
 
 @pytest.fixture(scope="session")

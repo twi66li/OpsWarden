@@ -5,7 +5,7 @@ from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
 from app.api.schemas import FaultIn
-from app.auth.deps import AuthUser, get_current_user, require_roles
+from app.auth.deps import AuthUser, get_current_user, require_workspace_user
 from app.db.base import SessionLocal
 from app.db.models import FaultRecord
 from app.services import ticket_service
@@ -15,7 +15,7 @@ router = APIRouter(tags=["ops"])
 
 
 @router.get("/api/tickets")
-def list_tickets(user: AuthUser = Depends(require_roles("admin", "engineer"))):
+def list_tickets(user: AuthUser = Depends(require_workspace_user)):
     with SessionLocal() as db:
         tickets = ticket_service.list_tickets(db, user.tenant_id)
         return [
@@ -34,7 +34,7 @@ def list_tickets(user: AuthUser = Depends(require_roles("admin", "engineer"))):
 
 
 @router.get("/api/tickets/{ticket_id}")
-def get_ticket(ticket_id: str, user: AuthUser = Depends(require_roles("admin", "engineer"))):
+def get_ticket(ticket_id: str, user: AuthUser = Depends(require_workspace_user)):
     from app.db.models import Ticket
 
     with SessionLocal() as db:
@@ -54,7 +54,7 @@ def get_ticket(ticket_id: str, user: AuthUser = Depends(require_roles("admin", "
 
 
 @router.post("/api/admin/faults")
-def create_fault(body: FaultIn, user: AuthUser = Depends(require_roles("admin", "engineer"))):
+def create_fault(body: FaultIn, user: AuthUser = Depends(require_workspace_user)):
     with SessionLocal() as db:
         record = FaultRecord(
             tenant_id=user.tenant_id,

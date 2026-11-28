@@ -808,7 +808,7 @@ def process_version(
             doc_title = doc.title
             doc_source = doc.source
             owner = db.get(User, doc.created_by) if doc.created_by else None
-            owner_quota = (owner.id, owner.tenant_id, owner.role) if owner else ("", doc_tenant_id, "admin")
+            owner_quota = (owner.id, owner.tenant_id) if owner else ("", doc_tenant_id)
             original_path = version.original_path
             filename = version.filename
             parsed_path = version.parsed_path

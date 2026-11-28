@@ -580,7 +580,6 @@ def execute(
                 user.id if user else None,
                 user.username if user else None,
                 user.tenant_id if user else None,
-                user.role if user else None,
                 personal_error,
             )
 
@@ -596,7 +595,6 @@ def execute(
         user_id,
         user_username,
         user_tenant_id,
-        user_role,
         personal_error,
     ) = meta
 
@@ -623,7 +621,7 @@ def execute(
             with (
                 capture_run(recorder),
                 live_events(),
-                model_allowance(user_id, run_tenant_id, user_role),
+                model_allowance(user_id, run_tenant_id),
                 custom_llm_context(custom_model),
             ):
                 check_lease()

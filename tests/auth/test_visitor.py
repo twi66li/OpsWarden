@@ -13,7 +13,7 @@ def visitor_login(client):
     response = client.post('/auth/login', json={'username': VISITOR_USERNAME, 'password': VISITOR_PASSWORD})
     assert response.status_code == 200, response.text
     auth = response.json()
-    assert auth['is_guest'] and auth['role'] == 'viewer'
+    assert auth['is_guest'] and auth['role'] == 'guest'
     return {'Authorization': 'Bearer ' + auth['access_token']}
 
 
@@ -110,8 +110,8 @@ def test_visitor_demo_conversations_are_read_only_and_outside_chat_quota(client)
     times = [item['created_at'] for item in detail['messages']]
     assert times == sorted(set(times))
     assert len({thread['created_at'][11:] for thread in demo}) == len(demo)
-    assert client.patch(url, json={'title': '不可修改'}, headers=headers).status_code == 404
-    assert client.delete(url, headers=headers).status_code == 404
+    assert client.patch(url, json={'title': '不可修改'}, headers=headers).status_code == 403
+    assert client.delete(url, headers=headers).status_code == 403
     assert client.get('/api/assistant/usage', headers=headers).json()['chats']['used'] == 0
 
 
@@ -134,7 +134,7 @@ def test_visitor_drill_replay_links_run_and_approved_samples(client, admin_heade
     detail = client.get('/api/maintenance/operations/' + operation, headers=headers).json()
     assert detail['record']['session_id'] == latest and detail['kind'] == 'remediation'
     assert [probe['status'] for probe in detail['record']['result']['after']] == [200, 200, 200]
-    assert client.post(run_url + '/cancel', headers=headers).status_code == 404
+    assert client.post(run_url + '/cancel', headers=headers).status_code == 403
     assert client.get(run_url, headers=admin_headers).status_code == 404
     monkeypatch.setattr(get_settings(), 'drill_enabled', False)
     assert client.get('/api/workspace/sessions', headers=headers).json()['items'] == []

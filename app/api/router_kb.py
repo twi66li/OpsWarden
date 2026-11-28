@@ -11,7 +11,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.api.schemas import DocumentIn, SearchIn
-from app.auth.deps import AuthUser, get_current_user, require_roles
+from app.auth.deps import AuthUser, get_current_user, require_workspace_user
 from app.container import get_container
 from app.db.base import SessionLocal, get_db, run_with_sqlite_retry
 from app.db.models import Document, DocumentChunk, DocumentParent, DocumentVersion, Tenant, User
@@ -70,7 +70,7 @@ def upload_document(
     title: str = Form(""),
     doc_id: str = Form(""),
     parsed_file: UploadFile | None = File(None),
-    user: AuthUser = Depends(require_roles("admin", "engineer")),
+    user: AuthUser = Depends(require_workspace_user),
     db: Session = Depends(get_db),
 ):
     return store_upload(file, title, doc_id, parsed_file, user, db)
@@ -207,7 +207,7 @@ def retry_version(version_id: str, user: AuthUser = Depends(get_current_user), d
     version, doc = _get_version(db, version_id, user)
     if doc.deleted_at is not None:
         raise HTTPException(409, "文档已从资料库删除，不能重试或激活")
-    if version.tenant_id != personal_namespace(user.user_id) and user.role not in ("admin", "engineer"):
+    if version.tenant_id not in (user.tenant_id, personal_namespace(user.user_id)):
         raise HTTPException(403, "无权修改共享文档")
     updated = (
         db.query(DocumentVersion)
@@ -228,7 +228,7 @@ def activate_version(version_id: str, user: AuthUser = Depends(get_current_user)
     version, doc = _get_version(db, version_id, user)
     if doc.deleted_at is not None:
         raise HTTPException(409, "文档已从资料库删除，不能重试或激活")
-    if version.tenant_id != personal_namespace(user.user_id) and user.role not in ("admin", "engineer"):
+    if version.tenant_id not in (user.tenant_id, personal_namespace(user.user_id)):
         raise HTTPException(403, "无权修改共享文档")
     if version.status != "ready":
         raise HTTPException(409, "只有完成索引的版本可以生效")
@@ -261,7 +261,7 @@ def get_chunk(chunk_id: str, user: AuthUser = Depends(get_current_user)):
 
 @router.post("/documents")
 def create_document(
-    body: DocumentIn, user: AuthUser = Depends(require_roles("admin", "engineer")), db: Session = Depends(get_db)
+    body: DocumentIn, user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)
 ):
     container = get_container()
     doc = Document(
@@ -334,7 +334,7 @@ def list_versions(doc_id: str, user: AuthUser = Depends(get_current_user)):
 
 @router.delete("/documents/{doc_id}")
 def delete_document(
-    doc_id: str, user: AuthUser = Depends(require_roles("admin", "engineer")), db: Session = Depends(get_db)
+    doc_id: str, user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)
 ):
     container = get_container()
     doc = (
@@ -358,7 +358,7 @@ def search(body: SearchIn, user: AuthUser = Depends(require_retrieval_allowance)
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "mode 必须是 dense/bm25/hybrid")
     container = get_container()
     try:
-        with model_allowance(user.user_id, user.tenant_id, user.role):
+        with model_allowance(user.user_id, user.tenant_id):
             result = container.retriever.retrieve(db, user.tenant_id, body.query, mode=body.mode, top_k=body.top_k)
     except BudgetExceededError as exc:
         raise HTTPException(429, str(exc)) from exc

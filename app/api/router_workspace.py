@@ -181,8 +181,6 @@ def read_page(kind, params, user, db):
                 "active_version_id": row.active_version_id,
             }
     elif kind in ("approvals", "tickets", "remediations"):
-        if not user.is_guest and user.role not in ("admin", "engineer"):
-            raise HTTPException(403, "需要工程师或管理员权限")
         if kind == "remediations" and not get_settings().drill_enabled:
             raise HTTPException(404, "当前环境未开放故障演练")
         model = {"approvals": ApprovalRequest, "tickets": Ticket, "remediations": RemediationRequest}[kind]

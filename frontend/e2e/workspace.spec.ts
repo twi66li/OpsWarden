@@ -67,12 +67,10 @@ test('390px导航和提问区可见',async({page,request},testInfo)=>{
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
 });
 
-test('测试组织工程师核对审批并创建一张工单',async({page,request})=>{
-  const admin=await request.post('/auth/login',{data:{username:process.env.OPSPILOT_TEST_ADMIN || 'admin',password:process.env.OPSPILOT_TEST_PASSWORD || 'admin123'}});
-  expect(admin.ok()).toBeTruthy();const adminAuth=await admin.json(),username='engineer_browser_'+Date.now(),password='engineer-browser-123';
-  const created=await request.post('/api/admin/users',{headers:{Authorization:'Bearer '+adminAuth.access_token},data:{username,password,role:'engineer',tenant_id:adminAuth.tenant_id}});
-  expect(created.ok()).toBeTruthy();
-  const signed=await request.post('/auth/login',{data:{username,password}}),auth=await signed.json(),headers={Authorization:'Bearer '+auth.access_token};
+test('普通用户在自己的租户核对审批并创建工单',async({page,request})=>{
+  const signed=await request.post('/auth/register',{data:{username:'approval_browser_'+Date.now(),password:'approval-browser-123'}});
+  expect(signed.ok()).toBeTruthy();
+  const auth=await signed.json(),headers={Authorization:'Bearer '+auth.access_token};
   const session=await (await request.post('/api/sessions',{headers,data:{title:'审批浏览器验收（非生产）'}})).json();
   const result=await request.post('/api/agent/chat',{headers,data:{session_id:session.id,message:'订单服务ERR_5003连接池耗尽，请创建工单'}});
   expect(result.ok()).toBeTruthy();const answer=await result.json();expect(answer.approval?.approval_id).toBeTruthy();

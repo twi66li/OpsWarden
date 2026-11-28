@@ -64,6 +64,8 @@ def test_probe_and_webhook_share_one_automatic_diagnosis(client, admin_headers, 
 
     class Model:
         def tool_turn(self, messages, tools, **kwargs):
+            if case["evidence"][0]["id"] not in json.dumps(messages):
+                return {"role": "assistant", "content": '{"summary":"先前问题的诊断。"}'}
             model_calls.append(messages)
             return {"role": "assistant", "content": json.dumps({
                 "summary": summary,
@@ -75,22 +77,27 @@ def test_probe_and_webhook_share_one_automatic_diagnosis(client, admin_headers, 
     monkeypatch.setattr(container.llm, "_api", Model(), raising=False)
     monkeypatch.setattr(incident_service, "_now", lambda: _now() + timedelta(minutes=1))
 
-    def at_capacity(*args, **kwargs):
-        raise HTTPException(429)
+    refused = []
+
+    def at_capacity(_container, _user, body):
+        if body.session_id == case_id:
+            refused.append(body.session_id)
+            raise HTTPException(429)
 
     with monkeypatch.context() as temporary:
         temporary.setattr(background_runs, "enqueue", at_capacity)
         incident_service.dispatch_pending_diagnoses(container)
+    assert refused == [case_id]
     assert client.get(case_path, headers=admin_headers).json()["report"] is None
 
-    incident_service.dispatch_pending_diagnoses(container)
-    incident_service.dispatch_pending_diagnoses(container)
     deadline = monotonic() + 10
     while monotonic() < deadline:
+        incident_service.dispatch_pending_diagnoses(container)
         saved = client.get(case_path, headers=admin_headers).json()
         if saved["report"]:
             break
         sleep(0.05)
+    incident_service.dispatch_pending_diagnoses(container)
     assert saved["report"]["summary"] == summary
     assert len(saved["report"]["observations"]) == 2
     assert len(model_calls) == 1

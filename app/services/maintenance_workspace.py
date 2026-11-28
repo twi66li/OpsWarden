@@ -198,8 +198,6 @@ def get_operation_detail(db, user, record_id):
     from app.services.preflight import evaluate_remediation_preflight, evaluate_ticket_preflight
     from app.services.run_service import serialize_run
 
-    if not user.is_guest and user.role not in ("admin", "engineer"):
-        raise HTTPException(403, "需要工程师或管理员权限")
     if user.is_guest and not record_id.startswith(DEMO_RECORD_PREFIX):
         raise HTTPException(404, "审批或工单不存在")
     row = None

@@ -175,7 +175,7 @@ def test_skills_registry_and_preflight_governance(client, admin_headers, monkeyp
         {"title": "连接池告警", "severity": "P1", "description": "连接池耗尽详情描述"},
         requested_by="alice",
         approver_username="alice",
-        approver_role="engineer",
+        approver_role="user",
         strict_four_eyes=False,
     )
     assert soft["passed"] is True
@@ -185,7 +185,7 @@ def test_skills_registry_and_preflight_governance(client, admin_headers, monkeyp
         {"title": "连接池告警", "severity": "P1", "description": "连接池耗尽详情描述"},
         requested_by="alice",
         approver_username="alice",
-        approver_role="engineer",
+        approver_role="user",
         strict_four_eyes=True,
     )
     assert strict["passed"] is False
@@ -197,7 +197,7 @@ def test_skills_registry_and_preflight_governance(client, admin_headers, monkeyp
         tenant_id="default",
         requested_by="alice",
         approver_username="bob",
-        approver_role="engineer",
+        approver_role="user",
     )
     assert rem_bad["passed"] is False
 

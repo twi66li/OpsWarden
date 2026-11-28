@@ -55,9 +55,9 @@ export default function App() {
     const params = new URLSearchParams(location.search);
     return {caseId:resourceId,siteId:params.get('site') || undefined,workflow:(params.get('workflow') || 'auto') as SupportEntry['workflow'],question:params.get('question') || undefined};
   },[resourceId,location.search]);
-  const canWrite = !!auth && ['admin','engineer'].includes(auth.role);
+  const canWrite = !!auth && !auth.is_guest;
   const canReadOperations = canWrite || !!auth?.is_guest;
-  const canReadEvaluation = !!auth?.is_guest || (auth?.role === 'admin' && auth.tenant_id === 'default');
+  const canReadEvaluation = !!auth?.is_guest;
   useEffect(()=>{const resize=()=>setWindowWidth(window.innerWidth);window.addEventListener('resize',resize);return()=>window.removeEventListener('resize',resize);},[]);
   useEffect(()=>{try{localStorage.setItem('opspilot.nav-collapsed',String(navCollapsed));}catch{/* 浏览器禁用存储时仍可在本次使用中折叠。 */}},[navCollapsed]);
   useEffect(()=>{if(mobile)setDrawer(false);},[mobile]);
@@ -91,7 +91,7 @@ export default function App() {
     return ()=>{readinessCheck?.abort();window.removeEventListener('opspilot:unauthorized',unauthorized);window.removeEventListener('focus',checkReady);};
   },[]);
   if(!auth)return <AuthPanel signedIn={setAuth}/>;
-  const roleLabel=auth.is_guest?'访客':{admin:'管理员',engineer:'普通用户',viewer:'普通用户'}[auth.role]||auth.role;
+  const roleLabel=auth.is_guest?'访客':'普通用户';
   const navigation=<><div className="brand" title="OpsPilot"><BrandMark size={26}/><span>OpsPilot</span></div>
     <Menu mode="inline" inlineCollapsed={collapsed} selectedKeys={page==='support'?[]:[page]} onClick={({key})=>setPage(key as Page)} items={menuItems}/></>;
   return <Layout className="app-layout">
@@ -108,7 +108,7 @@ export default function App() {
         <Dropdown trigger={['click']} menu={{items:[
           {key:'identity',label:<span className="account-identity">{auth.username} · {roleLabel}</span>,disabled:true},
           {type:'divider' as const},
-          {key:'model',label:model?'模型设置（自带模型）':'模型设置'}, {key:'usage',label:'今日用量'}, {key:'capabilities',label:'查看能力状态'},
+          ...(!auth.is_guest?[{key:'model',label:model?'模型设置（自带模型）':'模型设置'}, {key:'usage',label:'今日用量'}]:[]), {key:'capabilities',label:'查看能力状态'},
           ...(!auth.is_guest?[{key:'password',icon:<LockOutlined/>,label:'修改密码'}]:[]),
           {type:'divider' as const}, {key:'logout',icon:<LogoutOutlined/>,label:auth.is_guest?'退出访客':'退出登录'},
         ],onClick:({key})=>{
@@ -133,7 +133,7 @@ export default function App() {
         {page==='investigation'&&drillEnabled===true&&<Investigation onSource={setSource} canApprove={canWrite} initialId={resourceId} initialRunId={new URLSearchParams(location.search).get('run')||undefined} opened={id=>{if(id!==resourceId)navigate('/investigation/'+id);}}/>}
         {page==='knowledge'&&<OfficialLibrary onSource={setSource} assist={assist}/>}
         {page==='operations'&&(canReadOperations?<Operations readOnly={!!auth.is_guest} drillEnabled={drillEnabled===true}/>:<Alert type="info" title="审批与工单" description="复核排查建议和变更风险，审批后记录处理结果。需要审批权限。"/>)}
-        {page==='evaluation'&&(canReadEvaluation?<Evaluation demo={!!auth.is_guest}/>:<Alert type="info" title="评测记录" description="查看检索命中、证据引用和诊断质量。需要平台管理员权限。"/>)}
+        {page==='evaluation'&&canReadEvaluation&&<Evaluation demo={!!auth.is_guest}/>}
       </Suspense></ErrorBoundary>
     </Layout.Content></Layout><SourceDrawer hit={source} close={()=>setSource(null)} ask={hit=>{setSource(null);askHere({...sideEntry,workflow:'consult',question:`请解释资料「${hit.doc_title}」${hit.applicable_version?`（适用版本：${hit.applicable_version}）`:''}中的检查方法、适用条件和证据要求；不要把手册当作本次故障现场证据。`});}}/><PasswordDialog open={passwordOpen} close={()=>setPasswordOpen(false)} changed={clearAuth}/>
     <Capabilities open={capabilitiesOpen} close={()=>setCapabilitiesOpen(false)} navigate={url=>navigate(url)}/>

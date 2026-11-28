@@ -11,7 +11,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.auth.deps import AuthUser, get_current_user
+from app.auth.deps import GUEST_ROLE, USER_ROLE, AuthUser, get_current_user
 from app.auth.security import create_access_token, hash_password, verify_password
 from app.config import get_settings
 from app.db.base import SessionLocal, run_with_sqlite_retry
@@ -66,7 +66,7 @@ def issue_token(db: Session, user: User) -> TokenResponse:
     db.add(session)
     db.commit()
     guest = is_visitor(user)
-    role = "viewer" if guest else user.role
+    role = GUEST_ROLE if guest else USER_ROLE
     username = VISITOR_USERNAME if guest else user.username
     token = create_access_token(user.id, username, user.tenant_id, role, session_id=session.id)
     return TokenResponse(
@@ -88,10 +88,7 @@ def options():
 
 @router.post("/register", response_model=TokenResponse)
 def register(body: RegisterRequest, request: Request):
-    """公开注册：服务端创建全新隔离租户（默认 viewer 角色）。
-
-    公开注册不能加入任何既有租户；加入既有组织仅限管理员在本租户内建号。
-    """
+    """自助注册创建全新隔离租户。"""
     if not get_settings().registration_enabled:
         raise HTTPException(403, "当前部署已关闭自助注册，请联系部署者获取账号")
     auth_limit(request, body.username)
@@ -103,7 +100,7 @@ def register(body: RegisterRequest, request: Request):
             tenant_id = uuid.uuid4().hex
             db.add(Tenant(id=tenant_id, name=f"{body.username} 的组织"))
             db.flush()
-            user = User(tenant_id=tenant_id, username=body.username, password_hash=password_hash, role="viewer")
+            user = User(tenant_id=tenant_id, username=body.username, password_hash=password_hash, role=USER_ROLE)
             db.add(user)
             db.flush()
             return issue_token(db, user)
@@ -143,7 +140,7 @@ def login(body: LoginRequest, request: Request, response: Response):
                 guest = db.get(User, visitor_id)
                 if guest is None:
                     guest = User(id=visitor_id, tenant_id=VISITOR_TENANT, username="~guest-" + visitor_id[:56],
-                                 password_hash="", role="viewer")
+                                 password_hash="", role=GUEST_ROLE)
                     db.add(guest)
                     db.flush()
                 return issue_token(db, guest)
@@ -180,11 +177,8 @@ def change_password(body: PasswordIn, user: AuthUser = Depends(get_current_user)
         if row is None:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "用户不存在或已被删除")
         stored_hash = row.password_hash
-        role = row.role
     if not verify_password(body.current_password, stored_hash):
         raise HTTPException(400, "当前密码错误")
-    if get_settings().app_env == "production" and role == "admin" and len(body.new_password) < 12:
-        raise HTTPException(400, "生产环境管理员密码至少12字符")
     new_hash = hash_password(body.new_password)
     with SessionLocal() as db:
         row = db.get(User, user.user_id)

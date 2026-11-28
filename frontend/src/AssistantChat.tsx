@@ -304,7 +304,7 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
   });
 
   const list = <><div className="support-list-heading"><strong>对话</strong>
-    <Button size="small" icon={<PlusOutlined aria-hidden="true" />} onClick={() => choose()} disabled={working}>新对话</Button></div>
+    {!guest && <Button size="small" icon={<PlusOutlined aria-hidden="true" />} onClick={() => choose()} disabled={working}>新对话</Button>}</div>
     <div className="support-case-list">
       {!threads.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无对话" />}
       {threads.map((thread, index) => <div key={thread.id}>
@@ -313,7 +313,7 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
         <button className={`session-item ${id === thread.id ? 'selected' : ''}`} disabled={working} onClick={() => choose(thread.id)}>
           {thread.title}{thread.read_only && <small>{thread.created_at?.slice(0, 10)}</small>}
         </button>
-        {!thread.read_only && <ConversationMenu title={thread.title} path={conversations + '/' + thread.id} disabled={working}
+        {!guest && !thread.read_only && <ConversationMenu title={thread.title} path={conversations + '/' + thread.id} disabled={working}
           renamed={name => setThreads(previous => previous.map(item => item.id === thread.id ? {...item, title: name} : item))}
           deleted={() => {setThreads(previous => previous.filter(item => item.id !== thread.id)); if (id === thread.id) choose();}} />}
         </div>
@@ -346,14 +346,14 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
       <div className="support-chat-top">
         <Space className="support-heading-actions"><Button className="assistant-mobile-history" type="text" icon={<HistoryOutlined />} aria-label="对话历史" onClick={() => setHistoryOpen(true)} />
           <h3 title={title}>{title || '新对话'}</h3></Space>
-        <Button type="text" onClick={configure}>{model ? '自带模型' : '模型设置'}</Button>
+        {!guest && <Button type="text" onClick={configure}>{model ? '自带模型' : '模型设置'}</Button>}
       </div>
       <div className="support-chat-scroll" ref={timeline} role="log" aria-label="聊天记录" aria-live="polite">
         {!messages.length && !pending && !working && (
           <div className="plain-assistant-greeting">
             <AssistantAvatar size={52} />
-            <h2>今天想聊点什么？</h2>
-            <p className="plain-assistant-intro">我是 OpsPilot 智能维护助手，可以解答运维问题、结合你的网站手册作答，或直接粘贴报错日志做脱敏诊断。</p>
+            <h2>{guest ? '选择一个演示会话' : '今天想聊点什么？'}</h2>
+            {!guest && <p className="plain-assistant-intro">我是 OpsPilot 智能维护助手，可以解答运维问题、结合你的网站手册作答，或直接粘贴报错日志做脱敏诊断。</p>}
           </div>
         )}
         {messages.map((item, i) => {
@@ -388,7 +388,7 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
         {pending && bubble('user', pending, 'pending')}
         {busy && bubble('assistant', draft || '正在回复…', 'reply')}
       </div>
-      <div className="support-composer">
+      {!guest && <div className="support-composer">
         {error && <div className="assistant-inline-error" role="alert">{error}<Button type="text" size="small" onClick={() => setError('')}>关闭</Button></div>}
         {pasteLooksLikeLog && (
           <div className="assistant-log-banner" role="region" aria-label="日志诊断提示">
@@ -425,7 +425,7 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
               : <Button aria-label="发送" title="发送" type="primary" icon={<ArrowUpOutlined />} disabled={working || readOnly || !question.trim()} onClick={() => void send()} />}
           </div>
         </div>
-      </div>
+      </div>}
     </div>
 
     <Modal

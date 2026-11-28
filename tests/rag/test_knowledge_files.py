@@ -103,7 +103,7 @@ def test_mineru_structure_and_tenant_permissions(client, admin_headers, viewer_h
     other = seed_tenant_admin(client, uuid.uuid4().hex, "kb_" + uuid.uuid4().hex[:8], "pass123456")
     for path in (f"versions/{version['id']}", f"versions/{version['id']}/file", f"chunks/{version['chunks'][0]['chunk_id']}"):
         assert client.get("/api/kb/" + path, headers=other).status_code == 404
-    assert client.post("/api/kb/documents/upload", headers=viewer_headers, files={"file": ("x.txt", b"x")}).status_code == 403
+    assert client.post("/api/kb/documents/upload", headers=viewer_headers, files={"file": ("x.txt", b"x")}).status_code == 202
 
 
 def test_bad_pdf_is_visible_failed_task(client, admin_headers):

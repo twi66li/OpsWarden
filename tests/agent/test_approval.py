@@ -1,7 +1,8 @@
 """工单人工审批（LangGraph interrupt / resume）测试。"""
 import pytest
 
-from tests.conftest import new_session
+from app.services.visitor_service import VISITOR_PASSWORD, VISITOR_USERNAME
+from tests.conftest import login, new_session, register
 
 
 def _start_ticket_flow(client, headers, session_id: str, message: str = "订单服务又超时了，请帮我创建工单跟进处理。") -> dict:
@@ -26,15 +27,20 @@ def test_ticket_flow_requires_approval(client, admin_headers):
     assert pending["approval_id"] == approval["approval_id"]
 
 
-def test_viewer_cannot_decide(client, admin_headers, viewer_headers):
-    session_id = new_session(client, admin_headers)
-    result = _start_ticket_flow(client, admin_headers, session_id)
-    resp = client.post(
-        f"/api/agent/approvals/{result['approval']['approval_id']}/decide",
-        json={"approved": True, "comment": "viewer 尝试审批"},
-        headers=viewer_headers,
-    )
-    assert resp.status_code == 403
+def test_registered_user_can_approve_only_in_own_tenant(client):
+    owner = register(client, "v2_approval_owner", "owner-pass-123")
+    outsider = register(client, "v2_approval_outsider", "outsider-pass-123")
+    guest = login(client, VISITOR_USERNAME, VISITOR_PASSWORD)
+    result = _start_ticket_flow(client, owner, new_session(client, owner))
+    path = f"/api/agent/approvals/{result['approval']['approval_id']}/decide"
+    assert client.get("/api/agent/approvals", headers=outsider).json() == []
+    assert client.post(path, headers=outsider, json={"approved": True}).status_code == 404
+    assert client.post(path, headers=guest, json={"approved": True}).status_code == 403
+    approved = client.post(path, headers=owner, json={"approved": True})
+    assert approved.status_code == 200, approved.text
+    ticket = f"/api/tickets/{approved.json()['ticket_id']}"
+    assert client.get(ticket, headers=owner).status_code == 200
+    assert client.get(ticket, headers=outsider).status_code == 404
 
 
 def test_approve_creates_ticket(client, admin_headers, engineer_headers):

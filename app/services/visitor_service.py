@@ -48,7 +48,7 @@ def ensure_visitor(db):
         db.flush()
     if not existing:
         db.add(User(id=VISITOR_ID, tenant_id=VISITOR_TENANT, username=VISITOR_USERNAME,
-                    password_hash=hash_password(VISITOR_PASSWORD), role="viewer"))
+                    password_hash=hash_password(VISITOR_PASSWORD), role="guest"))
         db.flush()
     previous = db.get(WebsiteProfile, "visitor-example-site")
     if previous:

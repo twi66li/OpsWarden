@@ -308,7 +308,6 @@ def chat_stream(
     workflow="auto",
     request_id=None,
     *,
-    role="admin",
     custom_model=None,
 ):
     from app.services.custom_model import custom_llm_context
@@ -326,7 +325,7 @@ def chat_stream(
                 with (
                     capture_run(recorder),
                     live_events(),
-                    model_allowance(user_id, tenant_id, role),
+                    model_allowance(user_id, tenant_id),
                     custom_llm_context(custom_model),
                 ):
                     item = next(iterator)
