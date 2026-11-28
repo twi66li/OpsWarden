@@ -1,0 +1,125 @@
+name: opspilot-v2
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: opspilot
+      POSTGRES_DB: opspilot
+      POSTGRES_PASSWORD: opspilot-sandbox-db
+    volumes: [pg_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U opspilot -d opspilot']
+      interval: 2s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 2s
+      retries: 10
+  milvus:
+    extends: {file: ../deploy/milvus/compose.yml, service: milvus}
+  api:
+    image: opspilot-v2-api:local
+    build:
+      context: ..
+      args: {PIP_INDEX_URL: 'https://pypi.tuna.tsinghua.edu.cn/simple'}
+    environment:
+      APP_ENV: development
+      DATABASE_URL: postgresql+psycopg://opspilot:opspilot-sandbox-db@postgres:5432/opspilot
+      REDIS_URL: redis://redis:6379/0
+      VECTOR_STORE_BACKEND: milvus
+      MILVUS_URI: http://milvus:19530
+      REGISTRATION_ENABLED: 'true'
+      VISITOR_ENABLED: 'true'
+      EMBEDDING_PROVIDER: mock
+      EMBEDDING_DIM: 256
+      LLM_PROVIDER: openai
+      OPENAI_BASE_URL: http://fixture-model:8000/v1
+      OPENAI_API_KEY: sandbox-fixture
+      CHAT_MODEL: sandbox-evidence
+      BUDGET_LEDGER_BACKEND: db
+      BUDGET_TOKEN_LIMIT: '10000000'
+      BUDGET_MODEL_LIMITS: '{"sandbox-evidence":10000000}'
+      JWT_SECRET: ${OPSPILOT_SANDBOX_JWT_SECRET:?请通过沙箱环境提供独立签名密钥}
+      OPSPILOT_MASTER_KEY: ${OPSPILOT_SANDBOX_MASTER_KEY:?请通过沙箱环境提供随机主密钥}
+      SANDBOX_PROBE_ALLOWLIST: '["target-nginx"]'
+      MANAGED_CONSOLE_URL: http://127.0.0.1:8002
+    volumes: [api_data:/app/data]
+    ports: ['127.0.0.1:8002:8000']
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      milvus: {condition: service_healthy}
+      fixture-model: {condition: service_started}
+  mailpit:
+    image: axllent/mailpit:latest
+    ports: ['127.0.0.1:8025:8025']
+  nginx-config:
+    image: nginx:alpine
+    entrypoint: [sh, -ec]
+    command:
+      - |
+        if [ -f /config/default.conf ]; then
+          mv /config/default.conf /config/default.conf.disabled
+        fi
+        test -e /config/site.conf || cp /assets/site.conf /config/site.conf
+    volumes:
+      - ./site.conf:/assets/site.conf:ro
+      - nginx_config:/config
+  target-nginx:
+    image: nginx:alpine
+    container_name: opspilot-v2-target-nginx
+    volumes: [nginx_config:/etc/nginx/conf.d, target_logs:/evidence]
+    ports: ['127.0.0.1:8086:80']
+    depends_on:
+      nginx-config: {condition: service_completed_successfully}
+      target-app: {condition: service_started}
+  target-app:
+    image: opspilot-v2-api:local
+    container_name: opspilot-v2-target-app
+    command: [uvicorn, dev_sandbox.target:app, --host, 0.0.0.0, --port, '8000']
+    volumes: [target_state:/app/data]
+    depends_on: [fixture-model]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 5s
+  fixture-model:
+    image: opspilot-v2-api:local
+    command: [uvicorn, dev_sandbox.fixture_model:app, --host, 0.0.0.0, --port, '8000']
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/requests', timeout=2)"]
+      interval: 5s
+  enroll:
+    image: opspilot-v2-api:local
+    user: '0:0'
+    command: [python, -m, dev_sandbox.enroll]
+    environment:
+      SANDBOX_PASSWORD: ${OPSPILOT_SANDBOX_PASSWORD:?请通过沙箱环境提供登录密码}
+    volumes: [agent_config:/managed]
+    depends_on:
+      api: {condition: service_healthy}
+      mailpit: {condition: service_started}
+  node-agent:
+    image: opspilot-v2-agent:local
+    build: {context: ../node_agent}
+    volumes:
+      - agent_config:/managed:ro
+      - nginx_config:/nginx
+      - target_logs:/evidence:ro
+      - agent_state:/var/lib/opspilot-agent
+      - /var/run/docker.sock:/var/run/docker.sock
+    command: [--config, /managed/agent.json]
+    depends_on:
+      enroll: {condition: service_completed_successfully}
+      target-nginx: {condition: service_started}
+    restart: unless-stopped
+volumes:
+  pg_data:
+  milvus_data:
+  api_data:
+  nginx_config:
+  target_logs:
+  target_state:
+  agent_config:
+  agent_state:

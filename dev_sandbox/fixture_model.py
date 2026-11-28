@@ -1,0 +1,64 @@
+"""仅供本地验收的确定性模型网关。"""
+
+import json
+
+from fastapi import FastAPI, Request
+from fastapi.responses import StreamingResponse
+
+app = FastAPI()
+requests_total = 0
+
+
+@app.get("/requests")
+def requests():
+    return {"total": requests_total}
+
+
+@app.post("/v1/chat/completions")
+async def complete(request: Request):
+    global requests_total
+    requests_total += 1
+    body = await request.json()
+    messages = body.get("messages", [])
+    result = {
+        "summary": "外部探针报告异常，结合站点的容器和网关证据检查 upstream。",
+        "missing_info": [],
+    }
+    tool_results = [message for message in messages if message.get("role") == "tool"]
+    if tool_results:
+        observations = json.loads(tool_results[-1]["content"])
+        result["references"] = [hit["citation_id"] for hit in observations.get("hits", []) if "citation_id" in hit][:3]
+    for message in messages:
+        _, sep, evidence = (message.get("content") or "").partition("以下为服务器提供的数据：\n")
+        if sep:
+            items = json.loads(evidence).get("evidence", [])
+            if items and items[0].get("id"):
+                result["observations"] = [{"evidence_id": items[0]["id"], "line_start": 1, "line_end": 1,
+                                           "meaning": "外部探针记录了站点异常。"}]
+            break
+    response_message = {"role": "assistant", "content": json.dumps(result, ensure_ascii=False)}
+    finish = "stop"
+    if not tool_results and any(tool.get("function", {}).get("name") == "search_runbook" for tool in body.get("tools", [])):
+        response_message = {"role": "assistant", "content": None, "tool_calls": [{
+            "id": "fixture-runbook", "type": "function",
+            "function": {"name": "search_runbook", "arguments": json.dumps({"query": "Nginx 502 upstream Docker", "top_k": 3})},
+        }]}
+        finish = "tool_calls"
+    usage = {"prompt_tokens": 50, "completion_tokens": 25, "total_tokens": 75}
+    if body.get("stream"):
+        def frames():
+            delta = response_message.copy()
+            if "tool_calls" in delta:
+                delta["tool_calls"] = [{"index": 0, **delta["tool_calls"][0]}]
+            for delta, reason in ((delta, None), ({}, finish)):
+                data = {"id": "sandbox", "object": "chat.completion.chunk", "created": 1,
+                        "model": body.get("model"), "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
+                yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+            data = {"id": "sandbox", "object": "chat.completion.chunk", "created": 1,
+                    "model": body.get("model"), "choices": [], "usage": usage}
+            yield f"data: {json.dumps(data)}\n\ndata: [DONE]\n\n"
+
+        return StreamingResponse(frames(), media_type="text/event-stream")
+    return {"id": "sandbox", "object": "chat.completion", "created": 1, "model": body.get("model"),
+            "choices": [{"index": 0, "finish_reason": finish, "message": response_message}],
+            "usage": usage}

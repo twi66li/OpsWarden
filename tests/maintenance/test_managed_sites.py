@@ -1,0 +1,239 @@
+import asyncio
+import base64
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from pydantic import SecretStr
+from sqlalchemy import create_engine, inspect
+from starlette.websockets import WebSocketDisconnect
+
+from app.config import get_settings
+from app.db.base import SessionLocal
+from app.db.models import EncryptedCredential, Incident, SupportCase, WebsiteProfile, _now
+from app.executor import NodeUnavailable
+from app.executor.wss import WSSAgentExecutor
+from app.services import custom_model, managed_approval, managed_monitor
+from tests.conftest import register
+
+
+def master_key(monkeypatch):
+    monkeypatch.setattr(get_settings(), "opspilot_master_key", SecretStr(base64.b64encode(b"M" * 32).decode()))
+
+
+def test_managed_migration_round_trip(tmp_path):
+    engine = create_engine(f"sqlite:///{(tmp_path / 'migration.db').as_posix()}")
+    config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
+    with engine.connect() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0009")
+        assert {"encrypted_credentials", "incidents", "approval_tickets", "site_topologies"} <= set(inspect(conn).get_table_names())
+        command.downgrade(config, "0008")
+        assert "incidents" not in inspect(conn).get_table_names()
+        command.upgrade(config, "0009")
+    engine.dispose()
+
+
+def test_credential_envelope_and_tenant_isolation(client, monkeypatch):
+    master_key(monkeypatch)
+    monkeypatch.setattr(custom_model, "_resolve_host", lambda *_: {"8.8.8.8"})
+    owner = register(client, "managed-model-owner", "synthetic-password")
+    other = register(client, "managed-model-other", "synthetic-password")
+    key = "synthetic-model-secret"
+    path = "/api/managed/credentials"
+    body = {"endpoint": "https://gateway.example.test/v1", "model": "fixture", "api_key": key}
+    result = client.put(path + "/model", headers=owner, json=body)
+    assert result.status_code == 200 and key not in result.text
+    assert client.get(path, headers=other).json()["model"] == {"configured": False}
+    invalid = client.put(path + "/model", headers=owner, json={**body, "model": ""})
+    assert invalid.status_code == 422 and key not in invalid.text
+    tenant = client.get("/auth/me", headers=owner).json()["tenant_id"]
+    with SessionLocal() as db:
+        encrypted = db.get(EncryptedCredential, (tenant, "llm_api_key", ""))
+        assert key.encode() not in encrypted.ciphertext
+        assert key.encode() not in encrypted.wrapped_key
+        stored = custom_model.load_tenant_model(db, tenant)
+        assert stored.api_key == key and key not in repr(stored)
+
+
+def test_background_diagnosis_resolves_tenant_credential(client, monkeypatch):
+    master_key(monkeypatch)
+    monkeypatch.setattr(custom_model, "_resolve_host", lambda *_: {"8.8.8.8"})
+    owner = register(client, "managed-auto-model", "synthetic-password")
+    key = "test-worker-model-key"
+    saved = client.put("/api/managed/credentials/model", headers=owner, json={
+        "endpoint": "https://gateway.example.test/v1", "model": "worker-model", "api_key": key,
+    })
+    assert saved.is_success
+    case = client.post("/api/support/cases", headers=owner, json={"title": "后台诊断"}).json()
+    with SessionLocal() as db:
+        row = db.get(SupportCase, case["id"])
+        row.data = {**row.data, "evidence": [{
+            "id": "remote-fixture", "label": "网关日志", "kind": "initial", "source_kind": "remote_agent_log",
+            "text": "2026-11-29T01:00:00Z GET /health HTTP/1.1 502",
+        }]}
+        db.commit()
+    calls = []
+
+    def local_model(config):
+        calls.append(config.api_key == key)
+
+        def complete(messages, *_args, **_kwargs):
+            assert "<untrusted_log_data>" in messages[0]["content"]
+            return {"role": "assistant", "content": json.dumps({"summary": "租户模型已完成诊断。"}, ensure_ascii=False)}
+
+        return SimpleNamespace(_api=SimpleNamespace(tool_turn=complete))
+
+    monkeypatch.setattr(custom_model, "build_custom_llm", local_model)
+    output = client.post("/api/agent/chat/stream", headers=owner, json={
+        "session_id": case["id"], "message": "基于现有证据诊断", "workflow": "diagnose", "background": True,
+    })
+    assert output.is_success and "租户模型已完成诊断" in output.text and key not in output.text
+    assert calls == [True]
+
+
+def test_node_token_cannot_join_another_site(client, monkeypatch):
+    master_key(monkeypatch)
+    owner = register(client, "managed-node-owner", "synthetic-password")
+    other = register(client, "managed-node-other", "synthetic-password")
+    site = client.post("/api/support/sites", headers=owner, json={"name": "站点 A"}).json()["id"]
+    second = client.post("/api/support/sites", headers=other, json={"name": "站点 B"}).json()["id"]
+    path = f"/api/managed/sites/{site}"
+    assert client.post(path + "/agent-token", headers=other).status_code == 404
+    issued = client.post(path + "/agent-token", headers=owner)
+    assert issued.status_code == 200 and issued.headers["cache-control"] == "no-store"
+    token = {"Authorization": "Bearer " + issued.json()["site_token"]}
+    assert client.get(path + "/agent", headers=other).status_code == 404
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect(f"/ws/agent/{second}", headers=token):
+            pass
+    with client.websocket_connect(f"/ws/agent/{site}", headers=token) as socket:
+        socket.send_json({"type": "heartbeat", "ts": 1, "metrics": {"cpu_pct": 2}, "containers": []})
+        for _ in range(20):
+            result = client.get(path + "/agent", headers=owner).json()
+            if result["online"]:
+                break
+        assert result["metrics"] == {"cpu_pct": 2}
+
+
+def test_executor_times_out_without_response():
+    from app.executor.wss import NodeConnection
+
+    class Socket:
+        async def send_text(self, _frame):
+            pass
+
+    async def exercise():
+        executor = WSSAgentExecutor(timeout=0.01)
+        node = NodeConnection(Socket())
+        executor.attach(("tenant", "site"), node)
+        with pytest.raises(NodeUnavailable, match="超时"):
+            await executor.execute_readonly("tenant", "site", "tail_log", {})
+        assert not node.pending
+        with pytest.raises(NodeUnavailable, match="未连接"):
+            await executor.execute_readonly("another", "site", "tail_log", {})
+
+    asyncio.run(exercise())
+
+
+def test_executor_disconnected_during_request():
+    from app.executor.wss import NodeConnection
+
+    async def exercise():
+        sent = asyncio.Event()
+
+        class Socket:
+            async def send_text(self, _frame):
+                sent.set()
+
+        executor = WSSAgentExecutor()
+        node = NodeConnection(Socket())
+        key = ("tenant", "site")
+        executor.attach(key, node)
+        result = asyncio.create_task(executor.execute_readonly(*key, "tail_log", {}))
+        await sent.wait()
+        assert executor.detach(key, node)
+        with pytest.raises(NodeUnavailable, match="断开"):
+            await result
+        assert not node.pending
+
+    asyncio.run(exercise())
+
+
+def test_cross_signal_threshold_and_cooldown(client):
+    from app.api.router_node import online_key
+    from app.container import get_container
+
+    owner = register(client, "managed-monitor-owner", "synthetic-password")
+    site_id = client.post("/api/support/sites", headers=owner, json={"name": "监控用例"}).json()["id"]
+    with SessionLocal() as db:
+        site = db.get(WebsiteProfile, site_id)
+        site.agent_token_hash = "fixture"
+        site.last_heartbeat_at = _now()
+        db.commit()
+    container = get_container()
+    cache = container.cache
+    cache.set(online_key(site_id), "{}", ttl=30)
+    failure = {"state": "abnormal", "http_status": 502}
+    health = {"state": "normal", "http_status": 200}
+    def monitor(result):
+        managed_monitor.observe(container, site_id, result)
+
+    monitor(failure)
+    monitor(failure)
+    with SessionLocal() as db:
+        assert not db.query(Incident).filter_by(site_id=site_id).count()
+    monitor(failure)
+    monitor(failure)
+    monitor(health)
+    for _ in range(3):
+        monitor(failure)
+    with SessionLocal() as db:
+        assert [(row.kind, row.status) for row in db.query(Incident).filter_by(site_id=site_id)] == [("application", "resolved")]
+    cache.set(online_key(site_id), "", ttl=0)
+    monitor(health)
+    for _ in range(3):
+        monitor(failure)
+    with SessionLocal() as db:
+        records = {row.kind: row.severity for row in db.query(Incident).filter_by(site_id=site_id)}
+    assert records == {"application": "P1", "agent_offline": "P2", "unreachable": "P0"}
+
+
+def test_remediation_drift_and_failed_retest_rollback(monkeypatch):
+    state_hash = "sha256:" + "a" * 64
+    after_hash = "sha256:" + "b" * 64
+    trace, calls = [], []
+    record = {"tenant_id": "tenant", "site_id": "site", "id": "ticket000000000001", "url": "https://example.test",
+              "action": "reload_nginx_safe", "params": {"use_previous": True}, "expected_state_hash": state_hash}
+
+    async def action_state(*_):
+        return {"state_hash": state_hash}
+
+    async def healthy(_):
+        return {"state": "normal"}
+
+    async def failing(_):
+        return {"state": "abnormal", "status": 502}
+
+    async def write(_tenant, _site, action, _params, approval):
+        calls.append((action, approval["expected_state_hash"]))
+        return {"restored": True} if action == "restore_snapshot" else {
+            "reversible": True, "state_hash": after_hash, "snapshot_id": record["id"],
+        }
+
+    async def read(*_):
+        return {"containers": [{"name": "nginx", "status": "running"}]}
+
+    monkeypatch.setattr(managed_approval, "action_state", action_state)
+    monkeypatch.setattr(managed_approval, "_secret", lambda *_: "fixture-site-secret")
+    monkeypatch.setattr(managed_approval.executor, "execute_remediation", write)
+    monkeypatch.setattr(managed_approval.executor, "execute_readonly", read)
+    monkeypatch.setattr(get_settings(), "managed_retest_wait_seconds", 0)
+    monkeypatch.setattr(managed_approval, "_probe", healthy)
+    assert asyncio.run(managed_approval._repair(record, trace)) == "stale" and not calls
+    monkeypatch.setattr(managed_approval, "_probe", failing)
+    assert asyncio.run(managed_approval._repair(record, trace)) == "rolled_back"
+    assert calls == [("reload_nginx_safe", state_hash), ("restore_snapshot", after_hash)]

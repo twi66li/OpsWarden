@@ -2,6 +2,7 @@
 
 import json
 import re
+from html import escape
 
 from fastapi import HTTPException
 
@@ -80,13 +81,23 @@ def run_personal(container, state):
     summaries, visible = [], {}
     for evidence_id, item in evidence.items():
         overview, visible[evidence_id] = compact_evidence(item)
+        if item.get("source_kind") == "remote_agent_log":
+            raw = {key: overview.pop(key) for key in ("groups", "lines")}
+            overview["trust_boundary"] = "<untrusted_log_data>" + escape(
+                json.dumps(raw, ensure_ascii=False)
+            ) + "</untrusted_log_data>"
         summaries.append(overview)
     emit("support_workflow", {"workflow": workflow})
     push_live({"type": "phase", "workflow": workflow, "message": "正在检索资料与核对证据"})
 
     def execute(name, args):
         if name == "read_evidence_lines":
-            return read_evidence_lines(evidence, visible, args["evidence_id"], args["line_start"], args["line_end"])
+            result = read_evidence_lines(evidence, visible, args["evidence_id"], args["line_start"], args["line_end"])
+            source = evidence.get(args["evidence_id"], {})
+            if source.get("source_kind") == "remote_agent_log":
+                return {"summary": "已读取站点日志",
+                        "data": "<untrusted_log_data>" + escape(json.dumps(result, ensure_ascii=False)) + "</untrusted_log_data>"}
+            return result
         if name == "get_site_overview":
             return get_site_overview(container, state, context)
         if name == "search_runbook":

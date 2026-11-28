@@ -1,0 +1,260 @@
+"""审批状态机、执行前重检和操作后复测。"""
+
+import asyncio
+import logging
+from datetime import timedelta
+from typing import TypedDict
+
+from fastapi import HTTPException
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
+from sqlalchemy import update
+
+from app.config import get_settings
+from app.db.base import SessionLocal
+from app.db.models import ApprovalTicket, Incident, WebsiteProfile, _now, _uuid
+from app.executor import NodeUnavailable
+from app.executor.approval import sign_approval
+from app.executor.wss import executor
+from app.notify.smtp import notifier
+from app.services.credentials import SITE_CREDENTIAL, read_credential
+from app.services.http_probe import probe_url
+
+logger = logging.getLogger(__name__)
+
+
+class ApprovalState(TypedDict, total=False):
+    ticket_id: str
+    approved: bool
+
+
+def _wait_for_decision(state):
+    return {"approved": bool(interrupt({"ticket_id": state["ticket_id"]}))}
+
+
+def _graph(container):
+    builder = StateGraph(ApprovalState)
+    builder.add_node("approval_gate", _wait_for_decision)
+    builder.add_edge(START, "approval_gate")
+    builder.add_edge("approval_gate", END)
+    return builder.compile(checkpointer=container.graph.checkpointer)
+
+
+def ticket_dict(ticket):
+    return {
+        "id": ticket.id, "incident_id": ticket.incident_id, "action": ticket.action,
+        "params": ticket.params, "expected_state_hash": ticket.expected_state_hash, "status": ticket.status,
+        "decided_by": ticket.decided_by, "expires_at": ticket.expires_at.isoformat() + "Z", "result": ticket.result,
+    }
+
+
+def _find(incident_id):
+    with SessionLocal() as db:
+        incident = db.get(Incident, incident_id)
+        if not incident:
+            return None
+        ticket = db.query(ApprovalTicket).filter_by(tenant_id=incident.tenant_id, incident_id=incident.id).first()
+        return ticket_dict(ticket) if ticket else None
+
+
+def _create(container, incident_id, action, params, state_hash):
+    with SessionLocal() as db:
+        incident = db.get(Incident, incident_id, with_for_update=True)
+        if not incident or incident.status != "open":
+            return None
+        ticket_id = _uuid()
+        thread_id = "managed-" + ticket_id
+        ticket = ApprovalTicket(id=ticket_id, tenant_id=incident.tenant_id, incident_id=incident.id,
+                                action=action, params=params, expected_state_hash=state_hash,
+                                thread_id=thread_id, expires_at=_now() + timedelta(hours=24))
+        config = {"configurable": {"thread_id": thread_id}}
+        _graph(container).invoke({"ticket_id": ticket.id}, config)
+        db.add(ticket)
+        incident.status = "awaiting_approval"
+        incident.data = {**incident.data, "notified": False}
+        db.commit()
+        return ticket_dict(ticket)
+
+
+async def request_action(container, incident_id, tenant_id, site_id, action, params):
+    checked = await action_state(tenant_id, site_id, action, params)
+    if not checked.get("state_hash"):
+        raise HTTPException(409, "站点 Agent 未确认该动作及目标")
+    ticket = await asyncio.to_thread(_create, container, incident_id, action, params, checked["state_hash"])
+    if ticket is None:
+        raise HTTPException(409, "当前问题已有工单或已关闭")
+    return ticket
+
+
+async def suggest(container, incident_id, tenant_id, site_id, observation):
+    previous = await asyncio.to_thread(_find, incident_id)
+    if previous:
+        return previous
+    for event in observation.get("events", []):
+        if event["kind"] not in ("container_exited", "container_oom"):
+            continue
+        params = {"target": event["target"]}
+        state = await action_state(tenant_id, site_id, "restart_container", params)
+        if state.get("container", {}).get("status") in ("exited", "dead"):
+            return await asyncio.to_thread(_create, container, incident_id, "restart_container", params, state["state_hash"])
+    params = {"use_previous": True}
+    state = await action_state(tenant_id, site_id, "reload_nginx_safe", params)
+    if state.get("has_previous") and state.get("config_changed"):
+        return await asyncio.to_thread(_create, container, incident_id, "reload_nginx_safe", params, state["state_hash"])
+    return None
+
+
+async def action_state(tenant_id, site_id, action, params):
+    try:
+        return await executor.execute_readonly(tenant_id, site_id, "get_action_state", {"action": action, "params": params})
+    except NodeUnavailable:
+        return {}
+
+
+def decide(container, db, ticket_id, user, approved):
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(update(ApprovalTicket).where(ApprovalTicket.id == ticket_id).values(id=ApprovalTicket.id))
+    result = (
+        db.query(ApprovalTicket, Incident)
+        .join(Incident, ApprovalTicket.incident_id == Incident.id)
+        .join(WebsiteProfile, WebsiteProfile.id == Incident.site_id)
+        .filter(ApprovalTicket.id == ticket_id, ApprovalTicket.tenant_id == user.tenant_id,
+                Incident.tenant_id == user.tenant_id, WebsiteProfile.tenant_id == user.tenant_id,
+                WebsiteProfile.user_id == user.user_id, WebsiteProfile.deleted_at.is_(None))
+        .with_for_update(of=ApprovalTicket)
+        .first()
+    )
+    if result is None:
+        raise HTTPException(404, "审批单不存在")
+    ticket, incident = result
+    if ticket.status != "pending":
+        return ticket_dict(ticket)
+    if ticket.expires_at <= _now():
+        ticket.status = "expired"
+        incident.status = "needs_review"
+        db.commit()
+        return ticket_dict(ticket)
+    graph = _graph(container)
+    config = {"configurable": {"thread_id": ticket.thread_id}}
+    snapshot = graph.get_state(config)
+    decision = graph.invoke(Command(resume=approved), config) if snapshot.next else snapshot.values
+    if decision.get("approved") is not approved:
+        raise HTTPException(409, "已有审批决定，请刷新工单")
+    ticket.status = "queued" if approved else "rejected"
+    ticket.decided_by = user.user_id
+    if not approved:
+        incident.status = "needs_review"
+    db.commit()
+    return ticket_dict(ticket)
+
+
+def _pending():
+    with SessionLocal() as db:
+        return [row.id for row in db.query(ApprovalTicket).filter_by(status="queued").limit(8)]
+
+
+def _claim(ticket_id):
+    with SessionLocal() as db:
+        won = db.execute(update(ApprovalTicket).where(ApprovalTicket.id == ticket_id, ApprovalTicket.status == "queued")
+                         .values(status="running")).rowcount
+        if not won:
+            return None
+        ticket = db.get(ApprovalTicket, ticket_id)
+        incident = db.get(Incident, ticket.incident_id)
+        site = db.get(WebsiteProfile, incident.site_id)
+        if site.deleted_at or ticket.expires_at <= _now():
+            ticket.status = "expired"
+            incident.status = "needs_review"
+            db.commit()
+            return None
+        record = {**ticket_dict(ticket), "tenant_id": site.tenant_id, "site_id": site.id,
+                  "url": site.data.get("url", ""), "site_name": site.data.get("name", "站点")}
+        db.commit()
+        return record
+
+
+def _secret(tenant_id, site_id):
+    with SessionLocal() as db:
+        credential = read_credential(db, tenant_id, SITE_CREDENTIAL, site_id)
+    return credential["secret"] if credential else None
+
+
+def _outcome(ticket_id, status, trace):
+    with SessionLocal() as db:
+        ticket = db.get(ApprovalTicket, ticket_id, with_for_update=True)
+        incident = db.get(Incident, ticket.incident_id)
+        ticket.status = status
+        ticket.result = {"trace": trace}
+        if status == "succeeded":
+            incident.status = "resolved"
+            incident.resolved_at = _now()
+        else:
+            incident.status = "needs_review"
+        db.commit()
+
+
+def reconcile_interrupted():
+    with SessionLocal() as db:
+        for ticket in db.query(ApprovalTicket).filter_by(status="running"):
+            ticket.status = "uncertain"
+            ticket.result = {"trace": [{"phase": "interrupted", "message": "控制面重启，请重新核对现场"}]}
+            db.get(Incident, ticket.incident_id).status = "needs_review"
+        db.commit()
+
+
+async def _probe(url):
+    try:
+        result = await asyncio.to_thread(probe_url, url)
+        return {"state": result["state"], "status": result.get("http_status"), "timeout": bool(result.get("timed_out"))}
+    except (OSError, ValueError):
+        return {"state": "unknown"}
+
+
+async def _repair(record, trace):
+    tenant, site, action, params = (record[key] for key in ("tenant_id", "site_id", "action", "params"))
+    prior, state = await asyncio.gather(_probe(record["url"]), action_state(tenant, site, action, params))
+    trace.append({"phase": "precheck", "probe": prior, "state_hash": state.get("state_hash")})
+    current = state.get("state_hash")
+    if not current or current != record["expected_state_hash"] or not (prior["state"] == "abnormal" or prior.get("timeout")):
+        trace.append({"phase": "stale", "message": "线上状态已变化或无法证实故障仍存在，原方案失效"})
+        return "stale"
+    secret = await asyncio.to_thread(_secret, tenant, site)
+    if not secret:
+        return "failed"
+    token = sign_approval(secret, record["id"], site, action, params, current)
+    result = await executor.execute_remediation(tenant, site, action, params, token)
+    trace.append({"phase": "execution", "snapshot_id": result.get("snapshot_id"), "state_hash": result.get("state_hash")})
+    await asyncio.sleep(get_settings().managed_retest_wait_seconds)
+    samples = [await _probe(record["url"]), await _probe(record["url"])]
+    post = await executor.execute_readonly(tenant, site, "list_containers", {})
+    targets = [row for row in post["containers"] if not params.get("target") or row["name"] == params["target"]]
+    healthy = bool(targets) and all(row["status"] == "running" for row in targets)
+    trace.append({"phase": "retest", "samples": samples, "containers_healthy": healthy})
+    if healthy and all(item["state"] == "normal" for item in samples):
+        return "succeeded"
+    if result.get("reversible") and result.get("snapshot_id") and result.get("state_hash"):
+        rollback = {"snapshot_id": result["snapshot_id"]}
+        token = sign_approval(secret, _uuid(), site, "restore_snapshot", rollback, result["state_hash"])
+        restored = await executor.execute_remediation(tenant, site, "restore_snapshot", rollback, token)
+        trace.append({"phase": "rollback", "restored": restored.get("restored") is True})
+        return "rolled_back" if restored.get("restored") else "failed"
+    return "failed"
+
+
+async def process_pending(container):
+    for ticket_id in await asyncio.to_thread(_pending):
+        record = await asyncio.to_thread(_claim, ticket_id)
+        if not record:
+            continue
+        trace = []
+        try:
+            status = await _repair(record, trace)
+        except Exception as exc:
+            status = "uncertain"
+            trace.append({"phase": "error", "type": type(exc).__name__, "message": "请人工核对最终现场"})
+        await asyncio.to_thread(_outcome, ticket_id, status, trace)
+        try:
+            link = f"{container.settings.managed_console_url.rstrip('/')}/managed?incident={record['incident_id']}"
+            await notifier.send_resolution_report(record["tenant_id"], record["site_name"], f"处置状态 {status}\n{link}")
+        except Exception as exc:
+            logger.warning("managed_resolution_notice_failed ticket_id=%s type=%s", ticket_id, type(exc).__name__)

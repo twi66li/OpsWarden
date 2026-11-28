@@ -114,6 +114,8 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 60
     opspilot_master_key: SecretStr = SecretStr("")
     sandbox_probe_allowlist: list[str] = Field(default_factory=list)
+    managed_console_url: str = ""
+    managed_retest_wait_seconds: int = Field(default=5, ge=5, le=15)
 
     # ---- 向量库 ----
     vector_store_backend: Literal["milvus", "memory"] = "milvus"

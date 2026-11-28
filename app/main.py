@@ -1,5 +1,6 @@
 """FastAPI 应用入口：uvicorn app.main:app --reload"""
 
+import asyncio
 import logging
 import time
 import uuid
@@ -19,6 +20,8 @@ from app.api import (
     router_health,
     router_kb,
     router_maintenance,
+    router_managed,
+    router_node,
     router_remediation,
     router_session,
     router_support,
@@ -40,6 +43,7 @@ async def lifespan(_: FastAPI):
     from app.container import get_container, reset_container
     from app.services import background_runs, website_monitor
 
+    managed_monitor = None
     try:
         init_db()
         lock = postgres_lock("opspilot:bootstrap") if get_settings().multi_replica_enabled else nullcontext()
@@ -51,8 +55,14 @@ async def lifespan(_: FastAPI):
         container = get_container()
         background_runs.start_worker(container)
         website_monitor.start_worker(container)
+        from app.services.managed_monitor import run_monitor
+
+        managed_monitor = asyncio.create_task(run_monitor(container))
         yield
     finally:
+        if managed_monitor is not None:
+            managed_monitor.cancel()
+            await asyncio.gather(managed_monitor, return_exceptions=True)
         from app.services.ingestion_service import stop_worker
 
         website_monitor.stop_worker()
@@ -149,6 +159,8 @@ app.include_router(router_eval.router)
 app.include_router(router_ticket.router)
 app.include_router(router_remediation.router)
 app.include_router(router_support.router)
+app.include_router(router_managed.router)
+app.include_router(router_node.router)
 
 
 @app.get("/health")
@@ -168,6 +180,7 @@ class WorkspaceFiles(StaticFiles):
         if scope["path"].strip("/").split("/")[0] not in {
             "home",
             "websites",
+            "managed",
             "issues",
             "support",
             "knowledge",

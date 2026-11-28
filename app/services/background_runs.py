@@ -606,10 +606,18 @@ def execute(
         attempt=lease.attempt,
         session_factory=factory,
     )
-    from app.services.custom_model import clear_run_custom_model, custom_llm_context, pop_run_custom_model
+    from app.services.custom_model import (
+        clear_run_custom_model,
+        custom_llm_context,
+        load_tenant_model,
+        pop_run_custom_model,
+    )
 
     custom_model = pop_run_custom_model(run_id)
     try:
+        if custom_model is None and user_id and user_tenant_id == run_tenant_id:
+            with factory() as db:
+                custom_model = load_tenant_model(db, run_tenant_id)
         with _lease_heartbeat(
             lease,
             lease_seconds=ttl,

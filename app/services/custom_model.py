@@ -134,6 +134,19 @@ def build_custom_llm(config: CustomModelConfig):
     )
 
 
+def load_tenant_model(db, tenant_id: str) -> CustomModelConfig | None:
+    from app.services.credentials import LLM_CREDENTIAL, read_credential
+
+    settings = read_credential(db, tenant_id, LLM_CREDENTIAL)
+    if settings is None:
+        return None
+    try:
+        endpoint = validate_custom_model_endpoint(settings["endpoint"])
+    except (ValueError, OSError):
+        raise HTTPException(503, "租户模型网关暂不可用") from None
+    return CustomModelConfig(endpoint, settings["model"], settings["api_key"])
+
+
 @contextmanager
 def custom_llm_context(config: CustomModelConfig | None):
     if config is None:

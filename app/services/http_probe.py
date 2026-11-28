@@ -10,7 +10,18 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from app.config import get_settings
+
 _DNS_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="opspilot-dns")
+_SANDBOX_NETWORKS = tuple(ipaddress.ip_network(value) for value in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+
+
+def _allowed_ip(host, address):
+    if address.is_global and not address.is_multicast:
+        return True
+    settings = get_settings()
+    return (settings.app_env == "development" and host in settings.sandbox_probe_allowlist
+            and any(address in network for network in _SANDBOX_NETWORKS))
 
 
 def _resolve_host(host: str, port: int, timeout: float = 3.0) -> set[str]:
@@ -42,7 +53,7 @@ def validate_probe_url(url):
         literal = ipaddress.ip_address(host)
     except ValueError:
         literal = None
-    if literal is not None and (not literal.is_global or literal.is_multicast):
+    if literal is not None and not _allowed_ip(host, literal):
         raise ValueError("只能检查公开网络地址")
     return host, port
 
@@ -50,9 +61,7 @@ def validate_probe_url(url):
 def probe_url(url):
     host, port = validate_probe_url(url)
     addresses = _resolve_host(host, port)
-    if not addresses or any(
-        not ipaddress.ip_address(ip).is_global or ipaddress.ip_address(ip).is_multicast for ip in addresses
-    ):
+    if not addresses or any(not _allowed_ip(host, ipaddress.ip_address(ip)) for ip in addresses):
         raise ValueError("只能检查公开网络地址，禁止访问内网、回环和云元数据地址")
     ip = sorted(addresses)[0]
     target = httpx.URL(url).copy_with(host=ip)

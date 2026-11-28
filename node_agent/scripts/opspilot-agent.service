@@ -1,0 +1,22 @@
+[Unit]
+Description=OpsPilot Node Agent
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=opspilot-agent
+SupplementaryGroups=docker
+ExecStart=/opt/opspilot-agent/venv/bin/opspilot-agent --config /etc/opspilot-agent/agent.yaml
+Restart=always
+RestartSec=3
+OOMScoreAdjust=-500
+MemoryMax=128M
+StateDirectory=opspilot-agent
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

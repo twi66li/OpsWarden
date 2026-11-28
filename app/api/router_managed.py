@@ -1,0 +1,250 @@
+"""站点接入与租户凭据管理。"""
+
+import hashlib
+import json
+import secrets
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import StreamingResponse
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, Field, SecretStr
+from sqlalchemy.orm import Session
+
+from app.api.router_node import online_key
+from app.auth.deps import AuthUser, require_workspace_user
+from app.config import get_settings
+from app.db.base import get_db
+from app.db.models import ApprovalTicket, EncryptedCredential, Incident, SiteTopology, SupportCase, WebsiteProfile
+from app.executor import NodeUnavailable
+from app.executor.wss import executor
+from app.services.cache import get_cache
+from app.services.credentials import LLM_CREDENTIAL, SITE_CREDENTIAL, SMTP_CREDENTIAL, save_credential
+from app.services.custom_model import validate_custom_model_endpoint
+from app.services.incident_service import lock_site
+from app.services.support_evidence import owned_site, redact
+
+
+class ManagedRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def validated(request):
+            try:
+                return await handler(request)
+            except RequestValidationError:
+                raise HTTPException(422, "请核对站点或凭据配置字段") from None
+
+        return validated
+
+
+router = APIRouter(prefix="/api/managed", tags=["managed-sites"], route_class=ManagedRoute)
+
+
+class ModelIn(BaseModel):
+    endpoint: str = Field(min_length=1, max_length=512)
+    model: str = Field(min_length=1, max_length=128)
+    api_key: SecretStr = Field(min_length=1, max_length=512)
+
+
+class SMTPIn(BaseModel):
+    host: str = Field(pattern=r"^[a-zA-Z0-9.-]+$", max_length=253)
+    port: int = Field(default=587, ge=1, le=65535)
+    mode: Literal["tls", "starttls", "plain"] = "starttls"
+    username: str = Field(default="", max_length=254)
+    password: SecretStr = Field(default=SecretStr(""), max_length=512)
+    sender: str = Field(pattern=r"^[^\s@<>]+@[^\s@<>]+$", max_length=254)
+    recipient: str = Field(pattern=r"^[^\s@<>]+@[^\s@<>]+$", max_length=254)
+
+
+@router.get("/credentials")
+def credentials(user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)):
+    return {
+        name: {"configured": db.get(EncryptedCredential, (user.tenant_id, kind, "")) is not None}
+        for name, kind in (("model", LLM_CREDENTIAL), ("smtp", SMTP_CREDENTIAL))
+    }
+
+
+@router.put("/credentials/model")
+def save_model(body: ModelIn, user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)):
+    try:
+        endpoint = validate_custom_model_endpoint(body.endpoint, allow_loopback=False)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(400, "模型网关须使用可解析的公网 HTTPS 地址") from exc
+    save_credential(db, user.tenant_id, LLM_CREDENTIAL, {
+        "endpoint": endpoint, "model": body.model, "api_key": body.api_key.get_secret_value(),
+    })
+    db.commit()
+    return {"configured": True}
+
+
+@router.put("/credentials/smtp")
+def save_smtp(body: SMTPIn, user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)):
+    sandbox = get_settings().app_env == "development" and body.host.lower() == "mailpit" and body.port == 1025
+    if not sandbox and (body.mode == "plain" or body.port not in (25, 465, 587)):
+        raise HTTPException(400, "请使用带 TLS 的 SMTP 服务及标准邮件端口")
+    save_credential(db, user.tenant_id, SMTP_CREDENTIAL, {
+        **body.model_dump(exclude={"password"}), "password": body.password.get_secret_value(),
+    })
+    db.commit()
+    return {"configured": True}
+
+
+@router.delete("/credentials/{name}")
+def remove_credential(name: Literal["model", "smtp"], user: AuthUser = Depends(require_workspace_user),
+                      db: Session = Depends(get_db)):
+    kind = LLM_CREDENTIAL if name == "model" else SMTP_CREDENTIAL
+    row = db.get(EncryptedCredential, (user.tenant_id, kind, ""))
+    if row is not None:
+        db.delete(row)
+        db.commit()
+    return {"configured": False}
+
+
+@router.post("/sites/{site_id}/agent-token")
+def provision(site_id: str, request: Request, response: Response, user: AuthUser = Depends(require_workspace_user),
+              db: Session = Depends(get_db)):
+    site = lock_site(db, site_id)
+    if site is None or site.deleted_at or site.tenant_id != user.tenant_id or site.user_id != user.user_id:
+        raise HTTPException(404, "站点不存在")
+    token, secret = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    site.agent_token_hash = hashlib.sha256(token.encode()).hexdigest()
+    site.agent_status = "offline"
+    site.last_heartbeat_at = None
+    save_credential(db, site.tenant_id, SITE_CREDENTIAL, {"secret": secret}, scope=site.id)
+    db.commit()
+    agent_url = request.url_for("node_socket", site_id=site.id)
+    response.headers["Cache-Control"] = "no-store"
+    return {"site_id": site.id, "control_plane_url": str(agent_url), "site_token": token, "site_secret": secret}
+
+
+@router.get("/sites/{site_id}/agent")
+def agent_state(site_id: str, user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)):
+    site = owned_site(db, user, site_id)
+    snapshot = get_cache().get(online_key(site_id)) if site.agent_token_hash and site.last_heartbeat_at else None
+    return {"online": bool(snapshot), "provisioned": bool(site.agent_token_hash),
+            "last_heartbeat_at": site.last_heartbeat_at, **(json.loads(snapshot) if snapshot else {})}
+
+
+@router.get("/sites/{site_id}/logs")
+async def remote_logs(site_id: str, source_id: str = Query(pattern=r"^[a-zA-Z0-9_.-]{1,64}$"),
+                      lines: int = Query(default=50, ge=1, le=200),
+                      user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)):
+    owned_site(db, user, site_id)
+    db.rollback()
+    try:
+        data = await executor.execute_readonly(user.tenant_id, site_id, "tail_log", {"source_id": source_id, "lines": lines})
+    except NodeUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    return {"source_id": source_id, "text": redact(str(data.get("text", ""))[:32000])["text"]}
+
+
+@router.get("/sites/{site_id}/topology")
+def topology(site_id: str, user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)):
+    owned_site(db, user, site_id)
+    row = db.get(SiteTopology, site_id)
+    return {"data": row.data, "updated_at": row.updated_at} if row and row.tenant_id == user.tenant_id else {}
+
+
+def _owned_incidents(db, user):
+    return (
+        db.query(Incident, WebsiteProfile)
+        .join(WebsiteProfile, WebsiteProfile.id == Incident.site_id)
+        .filter(Incident.tenant_id == user.tenant_id, WebsiteProfile.tenant_id == user.tenant_id,
+                WebsiteProfile.user_id == user.user_id, WebsiteProfile.deleted_at.is_(None))
+    )
+
+
+def _incident_dict(incident, site):
+    from app.services.managed_monitor import CLASSIFICATIONS
+
+    return {"id": incident.id, "site_id": incident.site_id, "site_name": site.data.get("name", "站点"),
+            "kind": incident.kind, "classification": CLASSIFICATIONS[incident.kind], "severity": incident.severity,
+            "status": incident.status, "opened_at": incident.opened_at.isoformat() + "Z",
+            "case_id": incident.case_id, "email_sent": bool(incident.data.get("email_sent"))}
+
+
+@router.get("/incidents")
+def incidents(site_id: str | None = None, user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)):
+    query = _owned_incidents(db, user)
+    if site_id:
+        owned_site(db, user, site_id)
+        query = query.filter(Incident.site_id == site_id)
+    return [_incident_dict(incident, site) for incident, site in query.order_by(Incident.opened_at.desc()).limit(100)]
+
+
+@router.get("/incidents/{incident_id}")
+def incident_detail(incident_id: str, user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)):
+    from app.services.managed_approval import ticket_dict
+
+    row = _owned_incidents(db, user).filter(Incident.id == incident_id).first()
+    if row is None:
+        raise HTTPException(404, "站点告警不存在")
+    incident, site = row
+    ticket = db.query(ApprovalTicket).filter_by(tenant_id=user.tenant_id, incident_id=incident.id).first()
+    case = (db.query(SupportCase).filter_by(session_id=incident.case_id, tenant_id=user.tenant_id, user_id=user.user_id)
+            .first()) if incident.case_id else None
+    return {**_incident_dict(incident, site), "ticket": ticket_dict(ticket) if ticket else None,
+            "probe": incident.data.get("probe"), "report": case.data.get("report") if case else None,
+            "evidence": case.data.get("evidence", []) if case else []}
+
+
+class ApprovalIn(BaseModel):
+    approved: bool
+
+
+@router.post("/approvals/{ticket_id}/decision")
+def approve(ticket_id: str, body: ApprovalIn, user: AuthUser = Depends(require_workspace_user),
+            db: Session = Depends(get_db)):
+    from app.container import get_container
+    from app.services.managed_approval import decide
+
+    return decide(get_container(), db, ticket_id, user, body.approved)
+
+
+class ProposalIn(BaseModel):
+    action: Literal["restart_container", "reload_nginx_safe", "rollback_container", "cleanup_temp_logs"]
+    target: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
+
+
+@router.post("/incidents/{incident_id}/approval-request")
+async def propose(incident_id: str, body: ProposalIn, user: AuthUser = Depends(require_workspace_user),
+                  db: Session = Depends(get_db)):
+    from app.container import get_container
+    from app.services.managed_approval import request_action
+
+    row = _owned_incidents(db, user).filter(Incident.id == incident_id).first()
+    if row is None:
+        raise HTTPException(404, "站点告警不存在")
+    incident, site = row
+    if incident.kind != "application" or incident.status != "open":
+        raise HTTPException(409, "当前问题不接受新处置申请")
+    if body.action in ("restart_container", "rollback_container") and not body.target:
+        raise HTTPException(422, "请选择目标容器")
+    params = ({"target": body.target} if body.target else
+              {"use_previous": True} if body.action == "reload_nginx_safe" else {})
+    site_id = site.id
+    db.rollback()
+    return await request_action(get_container(), incident_id, user.tenant_id, site_id, body.action, params)
+
+
+class AssistIn(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+
+
+@router.post("/sites/{site_id}/assist")
+async def assist(site_id: str, body: AssistIn, user: AuthUser = Depends(require_workspace_user),
+                 db: Session = Depends(get_db)):
+    from app.container import get_container
+    from app.services.managed_assist import stream
+
+    owned_site(db, user, site_id)
+    db.rollback()
+
+    async def events():
+        async for event in stream(get_container(), user, site_id, body.question):
+            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

@@ -46,6 +46,32 @@ class InMemoryCache:
             self._counters[key] = (count, reset_at)
             return count
 
+    def clear_counter(self, key):
+        with self._lock:
+            self._counters.pop(key, None)
+
+    def begin_window(self, key, ttl):
+        with self._lock:
+            now = time.time()
+            if key in self._data and self._data[key][1] > now:
+                return False
+            self._data[key] = ("1", now + ttl)
+            return True
+
+    def append_recent(self, key, value, ttl):
+        import json
+
+        with self._lock:
+            now = time.time()
+            raw, expires = self._data.get(key, ("[]", 0))
+            items = json.loads(raw) if expires > now else []
+            self._data[key] = (json.dumps([value, *items][:32]), now + ttl)
+
+    def recent(self, key):
+        import json
+
+        return json.loads(self.get(key) or "[]")
+
 
 class RedisCache:
     def __init__(self, url: str):
@@ -71,6 +97,22 @@ class RedisCache:
         pipe.expire(key, ttl, nx=True)
         count, _ = pipe.execute()
         return int(count)
+
+    def clear_counter(self, key):
+        self.client.delete(key)
+
+    def begin_window(self, key, ttl):
+        return bool(self.client.set(key, "1", ex=ttl, nx=True))
+
+    def append_recent(self, key, value, ttl):
+        pipe = self.client.pipeline()
+        pipe.lpush(key, value)
+        pipe.ltrim(key, 0, 31)
+        pipe.expire(key, ttl)
+        pipe.execute()
+
+    def recent(self, key):
+        return self.client.lrange(key, 0, 31)
 
 
 _cache_instance = None
