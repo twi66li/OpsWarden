@@ -161,6 +161,7 @@ def run_tool_loop(
     tool_names=None,
     system_prompt=None,
     tool_timeouts=None,
+    output_cap=None,
 ):
     names = tuple(tool_names) if tool_names is not None else tuple(t["function"]["name"] for t in TOOL_SCHEMAS)
     schemas = [
@@ -206,7 +207,8 @@ def run_tool_loop(
     for _ in range(max_tool_calls + 1):  # 另留一轮只回答；模型回合数不等于工具次数。
         check_cancelled()
         try:
-            message = api.tool_turn(messages, schemas, allow_tools=used < max_tool_calls)
+            message = api.tool_turn(messages, schemas, allow_tools=used < max_tool_calls,
+                                    **({"output_cap": output_cap} if output_cap is not None else {}))
         except (BudgetExceededError, BudgetLedgerError):
             raise  # 预算停止/账本失败是基础设施停机信号，不伪装成一次普通模型失败
         except RunCancelled:

@@ -413,7 +413,8 @@ class ChatAPI:
             else:
                 release_for_channel(record, guard, reservation, reason=record.get("error_type", "not_dispatched"))
 
-    def tool_turn(self, messages: list[dict], tools: list[dict], *, allow_tools: bool = True) -> dict:
+    def tool_turn(self, messages: list[dict], tools: list[dict], *, allow_tools: bool = True,
+                  output_cap: int = _CHAT_OUTPUT_CAP) -> dict:
         check_cancelled()
         models = (
             _available_chat_models(self.model, getattr(self, "_quota_exhausted", ()))
@@ -422,7 +423,7 @@ class ChatAPI:
         )
         for index, model in enumerate(models):
             try:
-                return self._tool_turn_once(model, messages, tools, allow_tools=allow_tools)
+                return self._tool_turn_once(model, messages, tools, allow_tools=allow_tools, output_cap=output_cap)
             except Exception as exc:
                 switch = _is_per_model_budget_refusal(exc) or _is_provider_quota_exhausted(exc)
                 if not switch or index + 1 == len(models):
@@ -439,8 +440,8 @@ class ChatAPI:
                     }
                 )
 
-    def _tool_turn_once(self, model, messages, tools, *, allow_tools=True):
-        guard, reservation = self._reserve("tool_chat", model, messages, tools, output_cap=_CHAT_OUTPUT_CAP)
+    def _tool_turn_once(self, model, messages, tools, *, allow_tools=True, output_cap=_CHAT_OUTPUT_CAP):
+        guard, reservation = self._reserve("tool_chat", model, messages, tools, output_cap=output_cap)
         started = time.perf_counter()
         record = {"model": model, "status": "error", "usage": {}}
         dispatched = False
@@ -448,7 +449,7 @@ class ChatAPI:
             check_cancelled()
             dispatched = True
             if live_model_stream():
-                result = self._stream_tool_turn(model, messages, tools, allow_tools, record, started)
+                result = self._stream_tool_turn(model, messages, tools, allow_tools, record, started, output_cap)
                 record["status"] = "ok"
                 return result
             response = self._completion(
@@ -456,7 +457,7 @@ class ChatAPI:
                 messages=messages,
                 **({"tools": tools, "tool_choice": "auto" if allow_tools else "none"} if tools else {}),
                 temperature=0,
-                max_tokens=1536,
+                max_tokens=output_cap,
                 **(
                     {"extra_body": {"enable_thinking": False}}
                     if self.is_dashscope and model not in _THINKING_DISABLE_UNSUPPORTED
@@ -495,7 +496,7 @@ class ChatAPI:
             else:
                 release_for_channel(record, guard, reservation, reason=record.get("error_type", "not_dispatched"))
 
-    def _stream_tool_turn(self, model, messages, tools, allow_tools, record, started):
+    def _stream_tool_turn(self, model, messages, tools, allow_tools, record, started, output_cap):
         content, calls, finish = [], {}, None
         push_live({"type": "answer_reset"})
         def consume(chunk):
@@ -527,7 +528,7 @@ class ChatAPI:
             messages=messages,
             **({"tools": tools, "tool_choice": "auto" if allow_tools else "none"} if tools else {}),
             temperature=0,
-            max_tokens=_CHAT_OUTPUT_CAP,
+            max_tokens=output_cap,
             **(
                 {"extra_body": {"enable_thinking": False}}
                 if self.is_dashscope and model not in _THINKING_DISABLE_UNSUPPORTED
