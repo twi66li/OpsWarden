@@ -22,6 +22,7 @@ from app.services import background_runs
 from app.services.case_service import create_case_record
 from app.services.http_probe import probe_url
 from app.services.incident_service import lock_site
+from app.services.maintenance_timeline import _utc_event_time, record_event
 from app.services.support_evidence import redact
 
 logger = logging.getLogger(__name__)
@@ -58,6 +59,7 @@ def observe(container, site_id, result):
         site = lock_site(db, site_id)
         if site is None or site.deleted_at or not site.agent_token_hash:
             return
+        _record_probe(db, site, result)
         online = bool(cache.get(online_key(site_id)))
         rows = db.query(Incident).filter(
             Incident.tenant_id == site.tenant_id, Incident.site_id == site.id,
@@ -81,6 +83,34 @@ def observe(container, site_id, result):
                 db.add(Incident(tenant_id=site.tenant_id, site_id=site.id, fingerprint=fingerprint,
                                 kind=kind, severity="P0" if kind == "unreachable" else "P1" if kind == "application" else "P2",
                                 data=observation))
+        db.commit()
+
+
+def _record_probe(db, site, result):
+    history = site.data.get("managed_probe_history", [])
+    previous = history[-1] if history else {}
+    at = _utc_event_time(result.get("collected_at")) or _utc_event_time(_now())
+    last = _utc_event_time(previous.get("collected_at"))
+    state = result.get("state", "unknown")
+    changed = bool(previous) and previous.get("state") != state
+    if last and not changed and (at - last).total_seconds() < 30:
+        return
+    point = {"collected_at": at.isoformat(), "state": state, "source_kind": "managed_http_probe",
+             **{key: result[key] for key in ("http_status", "elapsed_ms", "timed_out") if key in result}}
+    site.data = {**site.data, "managed_probe_history": [*history, point][-48:]}
+    if changed:
+        record_event(db, site.tenant_id, site.user_id, "site", site.id, "managed_probe", point)
+
+
+def _record_node_event(tenant_id, site_id, event):
+    if event["kind"] not in ("container_exited", "container_oom"):
+        return
+    with SessionLocal() as db:
+        site = db.get(WebsiteProfile, site_id)
+        if site is None or site.tenant_id != tenant_id or site.deleted_at:
+            return
+        target = redact(event["target"])["text"]
+        record_event(db, tenant_id, site.user_id, "site", site_id, event["kind"], {"target": target})
         db.commit()
 
 
@@ -252,9 +282,12 @@ async def refresh_topology(site_id):
     tenant_id = await asyncio.to_thread(_refresh_target, site_id)
     if not tenant_id:
         return
-    topology = await _read(tenant_id, site_id, "inspect_site_topology", {"capture_healthy": True})
+    topology, stats = await asyncio.gather(
+        _read(tenant_id, site_id, "inspect_site_topology", {"capture_healthy": True}),
+        _read(tenant_id, site_id, "query_nginx_slow_summary", {}),
+    )
     if topology:
-        await asyncio.to_thread(_save_topology, site_id, tenant_id, topology)
+        await asyncio.to_thread(_save_topology, site_id, tenant_id, {**topology, "http": stats})
 
 
 async def run_monitor(container):
@@ -265,9 +298,10 @@ async def run_monitor(container):
     while True:
         try:
             while not node_events.empty():
-                _, site_id, event = node_events.get_nowait()
+                tenant_id, site_id, event = node_events.get_nowait()
                 value = json.dumps({"event": event, "received_at": time.time()})
                 await asyncio.to_thread(container.cache.append_recent, _agg_key(site_id), value, AGGREGATION_SECONDS)
+                await asyncio.to_thread(_record_node_event, tenant_id, site_id, event)
             sites = await asyncio.to_thread(_target_urls)
             await asyncio.gather(*(_poll_site(container, site_id, url, slots) for site_id, url in sites))
             for item in await asyncio.to_thread(_sites_with_work):

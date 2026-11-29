@@ -144,6 +144,7 @@ def decide(container, db, ticket_id, user, approved):
         raise HTTPException(409, "已有审批决定，请刷新工单")
     ticket.status = "queued" if approved else "rejected"
     ticket.decided_by = user.user_id
+    ticket.result = {**ticket.result, "decision_at": _now().isoformat() + "Z"}
     if not approved:
         incident.status = "needs_review"
     db.commit()
@@ -186,7 +187,7 @@ def _outcome(ticket_id, status, trace):
         ticket = db.get(ApprovalTicket, ticket_id, with_for_update=True)
         incident = db.get(Incident, ticket.incident_id)
         ticket.status = status
-        ticket.result = {"trace": trace}
+        ticket.result = {**ticket.result, "trace": trace}
         if status == "succeeded":
             incident.status = "resolved"
             incident.resolved_at = _now()
@@ -213,32 +214,35 @@ async def _probe(url):
 
 
 async def _repair(record, trace):
+    def note(phase, **detail):
+        trace.append({"phase": phase, "at": _now().isoformat() + "Z", **detail})
+
     tenant, site, action, params = (record[key] for key in ("tenant_id", "site_id", "action", "params"))
     prior, state = await asyncio.gather(_probe(record["url"]), action_state(tenant, site, action, params))
-    trace.append({"phase": "precheck", "probe": prior, "state_hash": state.get("state_hash")})
+    note("precheck", probe=prior, state_hash=state.get("state_hash"))
     current = state.get("state_hash")
     if not current or current != record["expected_state_hash"] or not (prior["state"] == "abnormal" or prior.get("timeout")):
-        trace.append({"phase": "stale", "message": "线上状态已变化或无法证实故障仍存在，原方案失效"})
+        note("stale", message="线上状态已变化或无法证实故障仍存在，原方案失效")
         return "stale"
     secret = await asyncio.to_thread(_secret, tenant, site)
     if not secret:
         return "failed"
     token = sign_approval(secret, record["id"], site, action, params, current)
     result = await executor.execute_remediation(tenant, site, action, params, token)
-    trace.append({"phase": "execution", "snapshot_id": result.get("snapshot_id"), "state_hash": result.get("state_hash")})
+    note("execution", snapshot_id=result.get("snapshot_id"), state_hash=result.get("state_hash"))
     await asyncio.sleep(get_settings().managed_retest_wait_seconds)
     samples = [await _probe(record["url"]), await _probe(record["url"])]
     post = await executor.execute_readonly(tenant, site, "list_containers", {})
     targets = [row for row in post["containers"] if not params.get("target") or row["name"] == params["target"]]
     healthy = bool(targets) and all(row["status"] == "running" for row in targets)
-    trace.append({"phase": "retest", "samples": samples, "containers_healthy": healthy})
+    note("retest", samples=samples, containers_healthy=healthy)
     if healthy and all(item["state"] == "normal" for item in samples):
         return "succeeded"
     if result.get("reversible") and result.get("snapshot_id") and result.get("state_hash"):
         rollback = {"snapshot_id": result["snapshot_id"]}
         token = sign_approval(secret, _uuid(), site, "restore_snapshot", rollback, result["state_hash"])
         restored = await executor.execute_remediation(tenant, site, "restore_snapshot", rollback, token)
-        trace.append({"phase": "rollback", "restored": restored.get("restored") is True})
+        note("rollback", restored=restored.get("restored") is True)
         return "rolled_back" if restored.get("restored") else "failed"
     return "failed"
 

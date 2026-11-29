@@ -21,21 +21,22 @@ for(const width of [1440,1024,390]){
   await expect(diagram.locator('.dependency-selection')).toContainText(/PostgreSQL.*Nginx/s);
   await page.screenshot({path:info.outputPath('website-dependencies.png'),fullPage:true,animations:'disabled'});
   await diagram.getByRole('button',{name:'在旁边询问此组件',exact:true}).click();
-  const side=page.locator('.side-assistant');await expect(side.getByLabel('网站排障问题')).toHaveValue(/app/);
+  const side=page.locator('.assistant-surface.is-drawer');await expect(side.getByLabel('给维护助手发消息')).toHaveValue(/app/);
   await expect(page).toHaveURL('/websites/'+siteId);
-  await expect(side.locator('.support-top-actions .ant-select')).toContainText('订单网站 '+width);
+  await expect(side.locator('.assistant-site-tools .ant-select')).toContainText('订单网站 '+width);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
-  const query='请解释 app 和数据库的关系';await side.getByLabel('网站排障问题').fill(query);
-  const streamed=page.waitForRequest(r=>r.url().includes('/api/agent/chat/stream'));
+  const query='请解释 app 和数据库的关系';await side.getByLabel('给维护助手发消息').fill(query);
+  const streamed=page.waitForRequest(r=>r.url().endsWith('/api/managed/sites/'+siteId+'/assist'));
   await side.getByRole('button',{name:'发送',exact:true}).click();
   const body=(await streamed).postDataJSON();
-  await expect(side.getByText('本次分析未完成，已有证据保留',{exact:true})).toBeVisible();
-  expect((await (await request.get('/api/support/cases/'+body.session_id,{headers})).json()).site_id).toBe(siteId);
+  await expect(side.getByText('已完成',{exact:true})).toBeVisible({timeout:15000});
+  expect(body.question).toBe(query);
+  const audit=await (await request.get('/api/managed/audit',{headers,params:{site_id:siteId}})).json();
+  expect(audit.items).toContainEqual(expect.objectContaining({mode:'site_assist',status:'completed'}));
   await expect(page).toHaveURL('/websites/'+siteId);
-  await side.getByText('分析详情',{exact:true}).click();
-  if(width===390){const title=await side.locator('.maintenance-timeline .ant-card-head-title').boundingBox();expect(title!.width).toBeGreaterThan(150);}
+  await side.getByText(/执行过程/).click();
   await page.screenshot({path:info.outputPath('side-assistant.png'),fullPage:true,animations:'disabled'});
-  await side.locator('.ant-drawer-close').click();
+  await side.getByRole('button',{name:'关闭运维助手'}).click();
   await page.getByRole('tab',{name:'维护历史',exact:true}).click();
   await page.getByRole('button',{name:'记录网站变更',exact:true}).click();
   await page.getByLabel('变更标题',{exact:true}).fill('发布结算服务 v2');
@@ -56,7 +57,7 @@ for(const width of [1440,1024,390]){
   await expect(page.locator('.home-cards .ant-card-head-title')).toContainText('订单网站 '+width);
   if(width>=1024)await page.getByRole('button',{name:'查看能力状态',exact:true}).click();
   else{await page.locator('.account-button').click();await page.getByRole('menuitem',{name:'查看能力状态',exact:true}).click();}
-  await expect(page.locator('.capability-panel')).toContainText(/离线模式.*(?:手动提交|定时 HTTP 巡检).*模型请求未完成/s);
+  await expect(page.locator('.capability-panel')).toContainText(/离线模式.*(?:手动提交|定时 HTTP 巡检)/s);
   await page.screenshot({path:info.outputPath('capabilities.png'),fullPage:true,animations:'disabled'});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
  });
@@ -70,6 +71,8 @@ test('访客可查看新示例且不能记录变更，页面切换会清掉侧�
  await expect(page.getByRole('button',{name:'记录网站变更',exact:true})).toBeDisabled();
  await expect(page.locator('.maintenance-timeline')).toContainText('教学示例：发布结算服务 v2');
  await page.getByRole('button',{name:'在旁边提问',exact:true}).click();
- await expect(page.locator('.side-assistant').getByLabel('网站排障问题')).toBeDisabled();
- await page.goto('/websites');await expect(page.locator('.side-assistant')).not.toBeVisible();
+ const drawer=page.locator('.assistant-surface.is-drawer');
+ await expect(drawer.getByRole('switch',{name:'只分析'})).toBeDisabled();
+ await expect(drawer.getByRole('switch',{name:'只分析'})).toBeChecked();
+ await page.goto('/websites');await expect(drawer).not.toBeVisible();
 });

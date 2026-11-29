@@ -16,8 +16,20 @@ from starlette.concurrency import run_in_threadpool
 from app.api.router_node import online_key
 from app.auth.deps import AuthUser, authenticated_user, get_current_user, require_workspace_user, workspace_viewer
 from app.config import get_settings
-from app.db.base import get_db
-from app.db.models import ApprovalTicket, EncryptedCredential, Incident, SiteTopology, SupportCase, WebsiteProfile
+from app.db.base import SessionLocal, get_db
+from app.db.models import (
+    AgentRun,
+    AgentRunEvent,
+    ApprovalTicket,
+    ChatSession,
+    EncryptedCredential,
+    Incident,
+    Message,
+    SiteTopology,
+    SupportCase,
+    WebsiteProfile,
+    _uuid,
+)
 from app.executor import NodeUnavailable
 from app.executor.wss import executor
 from app.services.cache import get_cache
@@ -41,6 +53,57 @@ class ManagedRoute(APIRoute):
 
 
 router = APIRouter(prefix="/api/managed", tags=["managed-sites"], route_class=ManagedRoute)
+
+
+@router.get("/overview")
+def overview(user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    from app.services.managed_activity import owned_sites
+
+    sites = owned_sites(db, user).order_by(WebsiteProfile.created_at.desc()).limit(100).all()
+    topologies = {row.site_id: row.data for row in db.query(SiteTopology).filter(
+        SiteTopology.tenant_id == user.tenant_id, SiteTopology.site_id.in_([site.id for site in sites])).all()}
+    return [{"id": site.id, "name": site.data.get("name", "站点"), "history": site.data.get("managed_probe_history")
+             or site.data.get("probe_history", []), "node": _site_agent(site),
+             "http": topologies.get(site.id, {}).get("http", {})} for site in sites]
+
+
+@router.get("/events")
+def events(site_id: str | None = None, hours: int = Query(default=24, ge=1, le=744),
+           outcome: str = Query(default="", max_length=20), q: str = Query(default="", max_length=100),
+           user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    from app.services.managed_activity import events as site_events
+
+    return site_events(db, user, site_id, hours, outcome, q.strip())
+
+
+@router.get("/audit")
+def audit(kind: Literal["run", "approval"] = "run", site_id: str | None = None,
+          status: str = Query(default="", max_length=30), page: int = Query(default=1, ge=1),
+          page_size: int = Query(default=20, ge=1, le=50),
+          user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    from app.services.managed_activity import audit_list
+
+    return audit_list(db, user, kind, site_id, status, page, page_size)
+
+
+@router.get("/audit/{kind}/{identifier}")
+def audit_record(kind: Literal["run", "approval"], identifier: str,
+                 user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    from app.services.managed_activity import audit_detail
+
+    return audit_detail(db, user, kind, identifier)
+
+
+@router.get("/agent-config")
+def agent_config(user: AuthUser = Depends(authenticated_user), db: Session = Depends(get_db)):
+    from app.services.assistant_quota import usage
+    from app.services.custom_model import load_tenant_model
+
+    settings = get_settings()
+    custom = None if user.is_guest else load_tenant_model(db, user.tenant_id)
+    return {"platform_model": settings.chat_model, "model": custom.model if custom else settings.chat_model,
+            "source": "tenant" if custom else "platform", "budget_limit": settings.budget_token_limit,
+            "usage": usage(db, user)}
 
 
 class ModelIn(BaseModel):
@@ -133,8 +196,11 @@ async def provision(site_id: str, request: Request, response: Response, user: Au
 
 @router.get("/sites/{site_id}/agent")
 def agent_state(site_id: str, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
-    site = owned_site(db, user, site_id)
-    snapshot = get_cache().get(online_key(site_id)) if site.agent_token_hash and site.last_heartbeat_at else None
+    return _site_agent(owned_site(db, user, site_id))
+
+
+def _site_agent(site):
+    snapshot = get_cache().get(online_key(site.id)) if site.agent_token_hash and site.last_heartbeat_at else None
     return {"online": bool(snapshot), "provisioned": bool(site.agent_token_hash),
             "last_heartbeat_at": site.last_heartbeat_at, **(json.loads(snapshot) if snapshot else {})}
 
@@ -150,6 +216,25 @@ async def remote_logs(site_id: str, source_id: str = Query(pattern=r"^[a-zA-Z0-9
     except NodeUnavailable as exc:
         raise HTTPException(503, str(exc)) from exc
     return {"source_id": source_id, "text": redact(str(data.get("text", ""))[:32000])["text"]}
+
+
+@router.get("/sites/{site_id}/demo-logs")
+def demo_logs(site_id: str, source_id: Literal["nginx_error", "nginx_access"] = "nginx_error",
+              lines: int = Query(default=50, ge=1, le=200),
+              user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    from app.services.visitor_service import DEMO_RECORD_PREFIX, VISITOR_ID, VISITOR_TENANT
+
+    owned_site(db, user, site_id)
+    if user.tenant_id != VISITOR_TENANT or user.user_id != VISITOR_ID:
+        raise HTTPException(404, "没有演示日志")
+    cases = (db.query(SupportCase).join(ChatSession, SupportCase.session_id == ChatSession.id)
+             .filter(SupportCase.site_id == site_id, SupportCase.tenant_id == user.tenant_id,
+                     SupportCase.user_id == user.user_id, ChatSession.deleted_at.is_(None),
+                     ChatSession.id.startswith(DEMO_RECORD_PREFIX) | ChatSession.id.startswith("visitor-example-")).limit(30))
+    excerpts = [line for case in cases for item in case.data.get("evidence", [])
+                for line in str(item.get("text", "")).splitlines()
+                if (" HTTP" in line) == (source_id == "nginx_access")]
+    return {"source_id": source_id, "text": redact("\n".join(excerpts[-lines:])[:32000])["text"], "sample": True}
 
 
 @router.get("/sites/{site_id}/topology")
@@ -243,19 +328,67 @@ async def propose(incident_id: str, body: ProposalIn, user: AuthUser = Depends(r
 
 class AssistIn(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
+    evidence: str | None = Field(default=None, max_length=8000)
+    session_id: str | None = Field(default=None, max_length=64)
+    request_id: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
+
+
+def _save_assist(user, site_id, body, output, steps, hits):
+    with SessionLocal() as db:
+        thread = db.query(ChatSession).filter_by(id=body.session_id, tenant_id=user.tenant_id,
+                                                user_id=user.user_id, deleted_at=None, assistant_chat=True).with_for_update().first()
+        if thread is None or db.query(AgentRun.id).filter_by(session_id=thread.id, request_id=body.request_id).first():
+            return
+        run = AgentRun(id=_uuid(), tenant_id=user.tenant_id, session_id=thread.id, request_id=body.request_id, mode="site_assist",
+                       status="completed", data={"managed_site_id": site_id}, event_seq=len(steps))
+        db.add(run)
+        db.flush()
+        for index, step in enumerate(steps, 1):
+            db.add(AgentRunEvent(run_id=run.id, tenant_id=user.tenant_id, seq=index, kind=step["type"], detail=step))
+        observations = [step.get("message") or " · ".join(filter(None, [step.get("name"), step.get("summary")]))
+                        for step in steps if step["type"] in ("phase", "tool")]
+        db.add_all([Message(tenant_id=user.tenant_id, session_id=thread.id, role="user", content=redact(body.question)["text"]),
+                    Message(tenant_id=user.tenant_id, session_id=thread.id, role="assistant", content=output,
+                            meta={"run_id": run.id, "observations": observations, "hits": hits})])
+        db.commit()
 
 
 @router.post("/sites/{site_id}/assist")
 async def assist(site_id: str, body: AssistIn, user: AuthUser = Depends(authenticated_user),
                  db: Session = Depends(get_db)):
     from app.container import get_container
+    from app.services.assistant_quota import claim_chat
+    from app.services.chat_service import get_session
     from app.services.managed_assist import stream
 
-    owned_site(db, workspace_viewer(user), site_id)
+    viewer = workspace_viewer(user)
+    site = owned_site(db, viewer, site_id)
+    profile = site.data
+    if body.session_id:
+        if user.is_guest or not body.request_id:
+            raise HTTPException(403, "该会话无法保存站点诊断")
+        thread = get_session(db, user.tenant_id, body.session_id, user.user_id)
+        if not thread or not thread.assistant_chat:
+            raise HTTPException(404, "会话不存在")
+        existing = db.query(AgentRun.id).filter_by(session_id=thread.id, request_id=body.request_id).first()
+        if existing:
+            return StreamingResponse(iter(['data: {"type":"done"}\n\n']), media_type="text/event-stream")
     db.rollback()
+    if body.session_id:
+        await run_in_threadpool(claim_chat, user, body.session_id)
 
     async def events():
-        async for event in stream(get_container(), user, site_id, body.question):
+        output, steps, hits = [], [], []
+        async for event in stream(get_container(), user, site_id, body.question, evidence=body.evidence,
+                                  profile=profile, viewer_id=viewer.user_id):
+            if event["type"] == "token":
+                output.append(event["text"])
+            if event["type"] in ("tool", "phase", "model_call"):
+                steps.append(event)
+            if event["type"] == "retrieval":
+                hits = event["hits"]
+            if event["type"] == "done" and body.session_id and output:
+                await run_in_threadpool(_save_assist, user, site_id, body, "".join(output), steps, hits)
             yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(events(), media_type="text/event-stream",

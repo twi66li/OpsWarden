@@ -8,6 +8,7 @@ import { isChunkLoadError } from './ErrorBoundary';
 import { ThemeProvider, useThemeMode } from './themeMode';
 import './styles.css';
 import './workbench-v3.css';
+import './operations-v21.css';
 
 function buildOpsTheme(isDark: boolean) {
   return {
@@ -67,7 +68,7 @@ function buildOpsTheme(isDark: boolean) {
       Button: { fontWeight: 500, controlHeightSM: 28, borderRadius: 7, defaultShadow: 'none', primaryShadow: 'none', dangerShadow: 'none' },
       Input: { borderRadius: 7 },
       Select: { borderRadius: 7 },
-      Card: { headerFontSize: 14, borderRadiusLG: 10 },
+      Card: { headerFontSize: 14, borderRadiusLG: 14 },
       Table: {
         headerBg: isDark ? '#0b1418' : '#f4f8f7',
         headerColor: isDark ? '#9ab5b2' : '#486064',

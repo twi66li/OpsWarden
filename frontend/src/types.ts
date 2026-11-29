@@ -15,6 +15,7 @@ export interface ChatMessage {
     run_id?: string;
     citations?: string[];
     hits?: Hit[];
+    observations?: string[];
     case_id?: string;
     evidence_id?: string;
     workflow?: Workflow;

@@ -1,0 +1,43 @@
+import { useEffect, useState } from 'react';
+import { App, Button, Card, Space, Tag, Typography } from 'antd';
+import { Link } from 'react-router-dom';
+import { api, post } from './api';
+import { MANAGED_ACTIONS, managedStateColor, managedStateLabel, type ManagedIncident, type ManagedTicket } from './managedTypes';
+
+export default function AssistantIncident({id, readOnly}: {id: string; readOnly: boolean}) {
+  const {modal, message} = App.useApp();
+  const [incident, setIncident] = useState<ManagedIncident>();
+  const [error, setError] = useState('');
+  useEffect(()=>{
+    const controller=new AbortController();
+    const refresh=()=>api<ManagedIncident>(`/api/managed/incidents/${id}`, {signal:controller.signal})
+      .then(result=>{if(!controller.signal.aborted){setIncident(result);setError('');}})
+      .catch(error=>{if(!controller.signal.aborted)setError(error.message);});
+    setIncident(undefined);void refresh();
+    const timer=window.setInterval(refresh,5000);
+    return ()=>{controller.abort();window.clearInterval(timer);};
+  },[id]);
+  const ticket=incident?.ticket;
+  async function decide(approved:boolean) {
+    if(!ticket)return;
+    try {
+      const result=await post<ManagedTicket>(`/api/managed/approvals/${ticket.id}/decision`, {approved});
+      setIncident(previous=>previous?{...previous,ticket:result}:previous);
+      window.dispatchEvent(new Event('opspilot:workspace-changed'));
+    } catch(error) {message.error((error as Error).message);}
+  }
+  if(error)return <p role="alert">{error}</p>;
+  if(!incident)return null;
+  return <Card size="small" title={incident.site_name} extra={<Link to={`/managed?incident=${id}`}>告警详情</Link>}>
+    <p>{incident.report?.summary || incident.classification}</p>
+    {ticket&&<>
+      <Space wrap><Tag color={managedStateColor(ticket.status)}>{managedStateLabel(ticket.status)}</Tag>{MANAGED_ACTIONS[ticket.action] || ticket.action}</Space>
+      <div className="assistant-state-hash"><Typography.Text code>{ticket.expected_state_hash}</Typography.Text></div>
+      {ticket.status==='pending'&&<Space wrap>
+        <Button type="primary" disabled={readOnly} onClick={()=>modal.confirm({title:'批准此修复动作？',okText:'确认批准',onOk:()=>decide(true)})}>批准修复</Button>
+        <Button disabled={readOnly} onClick={()=>void decide(false)}>拒绝</Button>
+      </Space>}
+      {!!ticket.result?.trace?.length&&<details><summary>查看复测与回滚轨迹</summary><pre className="evidence-lines">{JSON.stringify(ticket.result.trace,null,2)}</pre></details>}
+    </>}
+  </Card>;
+}

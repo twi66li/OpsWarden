@@ -127,3 +127,12 @@ export function streamChat(sessionId: string, message: string, onEvent: (event: 
 export function followChat(runId: string, onEvent: (event: AgentEvent) => void, signal: AbortSignal) {
   return connectChat(null, onEvent, signal, runId);
 }
+
+export async function streamSiteAssist(siteId: string, question: string, sessionId: string | undefined,
+    requestId: string, onEvent: (event: AgentEvent & {text?: string; data?: unknown; summary?: string}) => void, signal: AbortSignal, evidence?: string) {
+  const response = await checked(await fetch(`/api/managed/sites/${encodeURIComponent(siteId)}/assist`, {
+    method:'POST', signal, headers:headers({'Content-Type':'application/json'}),
+    body:JSON.stringify({question, evidence, session_id:sessionId, request_id:sessionId?requestId:undefined}),
+  }));
+  await readChatEvents(response, onEvent);
+}

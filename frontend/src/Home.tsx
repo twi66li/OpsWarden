@@ -5,6 +5,7 @@ import {
   Badge,
   Button,
   Card,
+  Drawer,
   Empty,
   Form,
   Input,
@@ -27,6 +28,7 @@ import {
   CloudServerOutlined,
   CodeOutlined,
   DeploymentUnitOutlined,
+  DashboardOutlined,
   FileTextOutlined,
   KeyOutlined,
   PlusOutlined,
@@ -36,10 +38,12 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api, formatTime, post, savedAuth } from './api';
-import type { Hit, PageData, PersonalCase, Site } from './types';
+import type { PageData, PersonalCase, Site } from './types';
 import ProbeTrendChart from './ProbeTrendChart';
 import StatusTag, { SeverityTag } from './StatusTag';
-import WorkbenchCopilot from './WorkbenchCopilot';
+import PageHero from './PageHero';
+import SiteFleet, {type FleetSite} from './SiteFleet';
+import { useAssistant } from './assistantContext';
 import { AgentConfigModal, RemoteLogsModal, TenantCredentialsModal } from './ManagedCredentialsModal';
 import {
   MANAGED_ACTIONS,
@@ -89,15 +93,17 @@ function statusGroupColor(code: string) {
 export default function Home({
   navigate,
   canWrite,
-  onSource,
+  openPin,
+  pinned,
 }: {
   navigate: (path: string) => void;
   canWrite: boolean;
-  drillEnabled: boolean;
-  onSource?: (hit: Hit) => void;
+  openPin: () => void;
+  pinned: boolean;
 }) {
   const { message, modal } = App.useApp();
   const guest = !!savedAuth()?.is_guest;
+  const {open:openAssistant,setSite:setAssistantSite}=useAssistant();
 
   const [sites, setSites] = useState<Site[]>([]);
   const [loadingSites, setLoadingSites] = useState(true);
@@ -112,8 +118,8 @@ export default function Home({
   const [activity, setActivity] = useState<Activity[]>([]);
   const [telemetry, setTelemetry] = useState<ManagedTelemetryEvidence | null>(null);
   const [managedReadable, setManagedReadable] = useState<boolean>(canWrite || guest);
-  const [copilotExpanded, setCopilotExpanded] = useState(false);
-  const [externalPrompt, setExternalPrompt] = useState<{ id: number; text: string; preferTelemetry?: boolean } | null>(null);
+  const [fleet,setFleet]=useState<FleetSite[]>([]);
+  const [detailsOpen,setDetailsOpen]=useState(false);
 
   const [registerOpen, setRegisterOpen] = useState(false);
   const [credentialsOpen, setCredentialsOpen] = useState(false);
@@ -127,8 +133,16 @@ export default function Home({
   const initializedSite = useRef(false);
 
   const triggerCopilot = useCallback((text: string, preferTelemetry = true) => {
-    setExternalPrompt({ id: Date.now() + Math.random(), text, preferTelemetry });
-  }, []);
+    openAssistant({question:text,siteId,telemetry:preferTelemetry});
+  }, [openAssistant,siteId]);
+  useEffect(()=>{setAssistantSite(siteId);},[siteId,setAssistantSite]);
+  useEffect(()=>{
+    const controller=new AbortController();
+    const refresh=()=>api<FleetSite[]>(`${MANAGED_API}/overview`,{signal:controller.signal})
+      .then(rows=>{if(!controller.signal.aborted&&Array.isArray(rows))setFleet(rows);}).catch(()=>{});
+    void refresh();const timer=window.setInterval(refresh,10000);
+    return ()=>{controller.abort();window.clearInterval(timer);};
+  },[]);
 
   const loadWorkspace = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -409,7 +423,10 @@ export default function Home({
   const composeEntries = Object.entries(composeServices);
 
   return (
-    <div className="v2-workbench">
+    <div className="v2-workbench operations-dashboard">
+      <PageHero title="运行态势" icon={<DashboardOutlined/>} description="查看站点可用率、节点状态与待处理故障。"
+        actions={<Space wrap><Button icon={<RobotOutlined/>} onClick={()=>openAssistant({siteId,telemetry:!!siteId})}>打开助手</Button>
+          <Button className="desktop-pin" onClick={openPin}>{pinned?'恢复抽屉':'钉选助手'}</Button></Space>}/>
       {/* 1. 顶部全局站点指挥栏 */}
       <section className="v2-command-bar" aria-label="站点总控栏">
         <div className="v2-command-left">
@@ -498,7 +515,7 @@ export default function Home({
               {node?.provisioned ? '轮换 Agent' : '接入 Agent'}
             </Button>
           </Tooltip>
-          <Button icon={<KeyOutlined />} onClick={() => setCredentialsOpen(true)}>
+          <Button icon={<KeyOutlined />} disabled={!canWrite} onClick={() => setCredentialsOpen(true)}>
             租户凭据
           </Button>
           <Tooltip title={!canWrite ? '访客模式不可新增站点' : undefined}>
@@ -519,6 +536,9 @@ export default function Home({
       )}
 
       {/* 2. 置顶主动告警与一键审批横幅 */}
+      {!loadingSites&&<SiteFleet sites={fleet.length?fleet:sites.map(site=>({id:site.id,name:site.name,
+        history:site.probe_history||site.http_monitor?.probe_history||[],node:site.id===siteId?node:undefined}))}
+        incidents={incidents} onDetail={id=>{setSiteId(id);setDetailsOpen(true);}} priority={<>
       {featuredIncident && (
         <section className="v2-alert-banner" aria-label="活跃告警与审批">
           <div className="v2-alert-head">
@@ -536,6 +556,9 @@ export default function Home({
           <p className="v2-alert-summary">
             {featuredIncident.report?.summary || '已收敛异常观测，建议核对日志证据或立即审批白名单自愈动作。'}
           </p>
+          {new Set(activeIncidents.map(item=>item.site_id)).size>1&&<p className="muted">
+            受影响站点 {Array.from(new Set(activeIncidents.map(item=>item.site_name))).join('、')}
+          </p>}
           <div className="v2-alert-footer">
             {featuredIncident.ticket ? (
               <>
@@ -576,12 +599,8 @@ export default function Home({
                   )}
                   <Button
                     icon={<RobotOutlined />}
-                    onClick={() =>
-                      triggerCopilot(
-                        `请结合现场告警「${featuredIncident.classification}」帮我解读根因与风险。`,
-                        true,
-                      )
-                    }
+                    onClick={() => openAssistant({siteId:featuredIncident.site_id,incidentId:featuredIncident.id,
+                      question:`请结合现场告警「${featuredIncident.classification}」帮我解读根因与风险。`})}
                   >
                     让助手解读
                   </Button>
@@ -598,9 +617,8 @@ export default function Home({
                 )}
                 <Button
                   icon={<RobotOutlined />}
-                  onClick={() =>
-                    triggerCopilot(`站点出现告警「${featuredIncident.classification}」，请帮我排查原因。`, true)
-                  }
+                  onClick={() => openAssistant({siteId:featuredIncident.site_id,incidentId:featuredIncident.id,
+                    question:`站点出现告警「${featuredIncident.classification}」，请帮我排查原因。`})}
                 >
                   交给运维助手分析
                 </Button>
@@ -610,9 +628,11 @@ export default function Home({
         </section>
       )}
 
-      {/* 3. 核心双栏：左 62% 站点全景态势 + 右 38% 常驻/可全屏 AI 运维助手 */}
-      <div className={`v2-cockpit-grid ${copilotExpanded ? 'copilot-expanded' : ''}`}>
-        {!copilotExpanded && (
+      {!featuredIncident && fleet.some(site=>site.node?.provisioned&&!site.node.online) && <Alert type="error" showIcon
+        title="Agent 离线" description={fleet.filter(site=>site.node?.provisioned&&!site.node.online).map(site=>site.name).join('、')}
+        action={<Button onClick={()=>{const offline=fleet.find(site=>site.node?.provisioned&&!site.node.online);if(offline){setSiteId(offline.id);setDetailsOpen(true);}}}>查看站点</Button>}/>}
+      </>}/>}
+      <Drawer title={currentSite?`${currentSite.name} · 站点态势`:'站点态势'} open={detailsOpen} onClose={()=>setDetailsOpen(false)} size="large" destroyOnHidden>
           <div className="v2-telemetry-col">
             {loadingSites ? (
               <Card>
@@ -1120,24 +1140,7 @@ export default function Home({
               </>
             )}
           </div>
-        )}
-
-        {/* 右侧：常驻 / 可全屏 AI 运维助手 */}
-        <aside className="v2-copilot-col">
-          <WorkbenchCopilot
-            site={currentSite}
-            node={node}
-            canUseTelemetry={managedReadable}
-            expanded={copilotExpanded}
-            onToggleExpand={() => setCopilotExpanded(prev => !prev)}
-            onOpenFullChat={() => navigate('/support')}
-            onSource={onSource}
-            onTelemetry={data => setTelemetry(data)}
-            externalPrompt={externalPrompt}
-            onExternalPromptConsumed={() => setExternalPrompt(null)}
-          />
-        </aside>
-      </div>
+      </Drawer>
 
       {/* 弹窗组：快速登记站点、Agent 接入配置、加密凭据、远程实时日志、发起自愈提案 */}
       <Modal

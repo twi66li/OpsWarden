@@ -64,7 +64,7 @@ test('Docker 纳管站点审批修复及性能诊断', async ({page, request}) =
   }
 });
 
-test('v2 首页工作台全景展示、常驻运维助手与访客只读态', async ({browser, page, request}) => {
+test('v2.1 首页下钻、四种助手形态与访客只读态', async ({browser, page, request}) => {
   test.skip(process.env.OPSPILOT_V2_BROWSER !== '1', '需要本地 v2 Docker 沙箱');
   test.setTimeout(60_000);
   const root = resolve('..');
@@ -81,18 +81,31 @@ test('v2 首页工作台全景展示、常驻运维助手与访客只读态', as
   await page.locator('.ant-select-item-option-content').filter({hasText:/^本地靶机$/}).click({timeout:8000});
 
   await expect(page.getByText('Agent 在线', {exact: true})).toBeVisible({timeout: 15000});
+  await expect(page.getByLabel('站点 SLA 脉冲条')).toContainText('本地靶机');
+  await page.getByRole('button',{name:'下钻 本地靶机'}).click();
   await expect(page.getByText('主机实时水位', {exact: true})).toBeVisible();
   await expect(page.getByText('容器状态与站点全貌拓扑', {exact: true})).toBeVisible();
-  await expect(page.getByText('OpsPilot 运维助手', {exact: true})).toBeVisible();
   await expect(page.getByText('opspilot-v2-target-app', {exact: true})).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog',{name:/站点态势/})).toBeHidden();
 
-  await page.getByLabel('向工作台运维助手提问').fill('请查看当前站点接口耗时与水位情况');
+  await page.getByRole('button',{name:'打开运维助手',exact:true}).click();
+  await expect(page.getByLabel('助手绑定站点')).toBeVisible();
+  await page.getByLabel('给维护助手发消息').fill('请查看当前站点接口耗时与水位情况');
   await page.getByRole('button', {name: '发送', exact: true}).click();
-  await expect(page.getByRole('log', {name: '工作台运维助手对话'})).toContainText('已采集站点实时证据', {timeout: 20000});
+  const chat=page.getByRole('log',{name:'聊天记录'});
+  await expect(chat).toContainText('已采集站点实时证据',{timeout:20000});
+  await expect(chat.getByText('已完成',{exact:true})).toBeVisible({timeout:25000});
+  await chat.getByText(/执行过程/).click();
+  await expect(chat.getByText(/get_host_metrics/)).toBeVisible();
 
-  await page.getByRole('button', {name: '全屏展开助手', exact: true}).click();
-  await expect(page.getByRole('button', {name: '恢复工作台分栏', exact: true})).toBeVisible();
-  await page.getByRole('button', {name: '恢复工作台分栏', exact: true}).click();
+  await page.getByRole('button',{name:/钉选右侧/}).click({timeout:8000});
+  await expect(page.locator('.assistant-surface.is-pinned')).toBeVisible();
+  await page.getByRole('complementary',{name:'OpsPilot 运维助手'}).getByRole('button',{name:/恢复抽屉/}).click({timeout:8000});
+  await expect(page.locator('.assistant-surface.is-drawer')).toBeVisible();
+  await page.getByRole('button',{name:'全屏打开'}).click();
+  await expect(page).toHaveURL(/\/aiops\/chat\//);
+  await expect(chat).toContainText('请查看当前站点接口耗时与水位情况');
 
   await page.setViewportSize({width: 390, height: 844});
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
@@ -108,13 +121,69 @@ test('v2 首页工作台全景展示、常驻运维助手与访客只读态', as
       await guestPage.goto('/home');
       await guestPage.getByRole('button', {name: '访客直接进入', exact: true}).click();
       await expect(guestPage.getByText('当前为访客浏览模式', {exact: false})).toBeVisible({timeout: 15000});
-      await expect(guestPage.getByText('OpsPilot 运维助手', {exact: true})).toBeVisible();
+      await expect(guestPage.getByLabel('站点 SLA 脉冲条')).toBeVisible();
       await expect(guestPage.getByRole('button', {name: /登记站点/})).toBeDisabled();
+      await guestPage.getByRole('button',{name:'打开运维助手',exact:true}).click();
+      await expect(guestPage.getByRole('switch',{name:'只分析'})).toBeDisabled();
+      await expect(guestPage.getByRole('switch',{name:'只分析'})).toBeChecked();
       await guestPage.goto('/managed?view=incidents');
       await expect(guestPage.getByRole('tab', {name: '告警与审批'})).toBeVisible();
       await expect(guestPage.getByRole('button', {name: '租户凭据'})).toBeDisabled();
     } finally {
       await guestContext.close();
+    }
+  }
+});
+
+test('v2.1 事件日志和审计联动，双主题路由刷新与布局', async ({page,request}) => {
+  test.skip(process.env.OPSPILOT_V2_BROWSER !== '1', '需要本地 v2 Docker 沙箱');
+  test.setTimeout(90_000);
+  const envPath=resolve('..','data/v2-sandbox.env');
+  const password=readFileSync(envPath,'utf8').match(/^OPSPILOT_SANDBOX_PASSWORD=(.*)$/m)?.[1].trim();
+  const logged=await request.post('/auth/login',{data:{username:'sandbox-owner',password}});
+  expect(logged.ok()).toBeTruthy();
+  const auth=await logged.json();
+  await page.addInitScript(value=>sessionStorage.setItem('opspilot.auth',JSON.stringify(value)),auth);
+  await page.setViewportSize({width:1440,height:900});
+  await page.goto('/home');
+  await page.locator('.todo-trigger').click();
+  await expect(page.locator('.todo-popover')).toBeVisible();
+  await page.goto('/events');
+  await expect(page.locator('.event-lane')).toHaveCount(5);
+  await expect(page.locator('.lane-point').first()).toBeVisible();
+  await page.locator('.lane-point').first().click();
+  await page.getByRole('dialog',{name:'事件详情'}).getByRole('button',{name:'交给助手分析'}).click();
+  await expect(page.getByText(/已附加现场证据/)).toBeVisible();
+
+  await request.get('http://127.0.0.1:8086/orders');
+  await page.goto('/observability/logs');
+  await page.getByRole('combobox',{name:'日志站点'}).click();
+  await page.locator('.ant-select-item-option-content').filter({hasText:/本地靶机/}).click({timeout:8000});
+  await page.getByRole('combobox',{name:'日志源'}).click();
+  await page.locator('.ant-select-item-option-content').filter({hasText:'Nginx 访问日志'}).click({timeout:8000});
+  await page.getByLabel('搜索日志').fill('/orders');
+  await expect(page.locator('.log-stream mark').first()).toHaveText('/orders');
+  await page.getByRole('button',{name:'交给助手诊断'}).click();
+  await expect(page.getByText(/已附加现场证据/)).toBeVisible();
+
+  await page.goto('/aiops/config');
+  await expect(page.getByText('节点能力边界')).toBeVisible();
+  await page.getByRole('button',{name:'租户凭据'}).click();
+  await expect(page.getByRole('dialog').last()).toContainText('SMTP');
+  await page.goto('/aiops/audit?kind=approval');
+  await page.getByRole('button',{name:'查看轨迹'}).first().click();
+  await expect(page.getByRole('dialog',{name:'审计轨迹'})).toContainText('现场 Hash');
+
+  const paths=['/home','/managed','/websites','/issues','/support','/knowledge','/operations','/events','/observability/logs','/aiops/chat','/aiops/config','/aiops/audit'];
+  for (const width of [1440,390]) {
+    await page.setViewportSize({width,height:900});
+    for (const theme of ['light','dark']) {
+      await page.evaluate(mode=>localStorage.setItem('opspilot.theme',mode),theme);
+      for (const path of paths) {
+        expect((await page.goto(path))?.ok(),path).toBe(true);
+        await expect(page.locator('html')).toHaveAttribute('data-theme',theme);
+        await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(0);
+      }
     }
   }
 });

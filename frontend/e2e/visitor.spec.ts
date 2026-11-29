@@ -2,16 +2,16 @@ import {test,expect} from '@playwright/test';
 
 test.beforeAll(()=>expect(process.env.OPSPILOT_E2E_ISOLATED,'访客浏览器检查必须使用独立测试数据库').toBe('1'));
 for(const width of [1440,1024,390]){
-  test(`${width}px 访客直接登录、查看示例和只读操作`,async({page},info)=>{
+  test(`${width}px 访客直接登录、查看示例和只读操作`,async({page,request},info)=>{
     await page.setViewportSize({width,height:900});await page.goto('/home');
     const panel=page.getByLabel('访客体验账号');await expect(panel.getByRole('button',{name:'访客直接进入',exact:true})).toBeVisible();
     await page.getByRole('button',{name:'访客直接进入',exact:true}).click();
-    await expect(page.locator('.home-next')).toContainText('示例：结算接口返回 502');
+    await expect(page.getByLabel('站点 SLA 脉冲条')).toContainText('示例商城');
     await expect(page.getByText('访客只读体验 · 当前是独立教学示例，不是你的真实网站数据',{exact:true})).toHaveCount(0);
-    await expect(page.locator('.home-next .ant-btn')).toHaveText('查看记录');
+    await expect(page.getByRole('button',{name:/登记站点/})).toBeDisabled();
     await page.screenshot({path:info.outputPath('visitor-home.png'),fullPage:true});
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
-    await page.getByRole('button',{name:/浏览示例问题/}).click();
+    await page.goto('/issues');
     await expect(page.getByRole('button',{name:/新建问题/})).toBeDisabled();
     await expect(page.getByRole('row').filter({hasText:'大报表导出等待时间过长'})).toBeVisible();
     await expect(page.getByRole('checkbox')).toHaveCount(0);
@@ -53,7 +53,7 @@ for(const width of [1440,1024,390]){
     }else await expect(page).toHaveURL(/\/home$/);
     await expect(page.getByText('故障演练 · 独立测试环境，未接入你的网站',{exact:true})).toHaveCount(0);
     if(width===1440){
-      await page.getByRole('menuitem',{name:/审批与工单/}).click();
+      await page.goto('/operations');
       const pending=page.getByRole('row').filter({hasText:'大报表导出等待时间过长跟进'});
       await expect(pending).toContainText('待审批');
       await pending.getByRole('button',{name:'查看',exact:true}).click();

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, App, Button, Drawer, Empty, Input, Modal, Select, Space, Tag } from 'antd';
+import { Alert, App, Button, Drawer, Empty, Input, Modal, Select, Space, Switch, Tag } from 'antd';
 import { ArrowUpOutlined, HistoryOutlined, PlusOutlined, ToolOutlined } from '@ant-design/icons';
-import { api, followChat, formatTime, newRequestId, post, savedAuth, streamChat } from './api';
+import { api, followChat, formatTime, newRequestId, post, savedAuth, streamChat, streamSiteAssist } from './api';
 import ConversationMenu from './ConversationMenu';
+import AssistantIncident from './AssistantIncident';
+import type { AssistantRequest } from './assistantContext';
 import ChatDiagnosisCard from './ChatDiagnosisCard';
 import EvidenceSummary, { RedactionNotice } from './EvidenceSummary';
 import { type PersonalModel } from './AssistantSettings';
@@ -35,13 +37,17 @@ function looksLikeLog(text: string) {
   return (trimmed.split('\n').length >= 3 || trimmed.length >= 140) && LOG_SIGNAL.test(trimmed);
 }
 
-export default function AssistantChat({id, open, model, configure, onSource, onIssues}: {
+export default function AssistantChat({id, open, model, configure, onSource, onIssues, request, contextSite, compact, active}: {
   id?: string;
   open: (id?: string) => void;
   model: PersonalModel | null;
   configure: () => void;
   onSource: (hit: Hit) => void;
   onIssues: (caseId: string) => void;
+  request?: AssistantRequest;
+  contextSite?: string;
+  compact?: boolean;
+  active?: boolean;
 }) {
   const {message} = App.useApp();
   const guest = !!savedAuth()?.is_guest;
@@ -71,8 +77,16 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
   const [modalBusy, setModalBusy] = useState(false);
   const current = useRef<string | undefined>(undefined);
   const controller = useRef<AbortController | null>(null);
-  const retry = useRef<{id: string; text: string; direct: PersonalModel | null} | null>(null);
+  const retry = useRef<{id: string; text: string; evidence?: string; direct: PersonalModel | null} | null>(null);
   const timeline = useRef<HTMLDivElement>(null);
+  const [boundSite, setBoundSite] = useState<string>();
+  const [analyzeOnly, setAnalyzeOnly] = useState(guest);
+  const [telemetry, setTelemetry] = useState(guest);
+  const [attachment, setAttachment] = useState<string>();
+  const [trace, setTrace] = useState<string[]>([]);
+  const [traceStatus, setTraceStatus] = useState('已完成');
+  const [liveEvidence, setLiveEvidence] = useState<unknown>(null);
+  const selectedSite = boundSite || (guest ? sites[0]?.id : undefined);
   const title = threads.find(thread => thread.id === id)?.title;
 
   useEffect(() => {
@@ -80,7 +94,7 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
     api<Thread[]>(conversations, {signal: request.signal}).then(setThreads).catch(e => {
       if (!request.signal.aborted) setError(e.message);
     });
-    if (!guest) {
+    {
       api<Site[]>('/api/support/sites', {signal: request.signal}).then(setSites).catch(() => {});
     }
     return () => {request.abort(); controller.current?.abort();};
@@ -92,7 +106,7 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
     controller.current?.abort();
     const request = new AbortController();
     controller.current = request;
-    setMessages([]); setCases({}); setDraft(''); setQuestion(''); setError(''); setPending(''); setReadOnly(false);
+    setMessages([]); setCases({}); setDraft(''); setQuestion(''); setError(''); setPending(''); setReadOnly(false); setTrace([]);setLiveEvidence(null);
     setRunId(''); setDiagCaseId(''); setDiagPhase(''); setDiagRunId('');
     retry.current = null;
     setBusy(!!id);
@@ -105,12 +119,28 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
     if (timeline.current) timeline.current.scrollTop = timeline.current.scrollHeight;
   }, [messages, pending, draft, diagPhase]);
 
+  useEffect(()=>{
+    if(contextSite)setBoundSite(contextSite);
+  },[contextSite]);
+  useEffect(()=>{
+    if(request?.siteId)setBoundSite(request.siteId);
+    if(request?.question)setQuestion(request.question);
+    if(request?.evidence)setAttachment(request.evidence);
+    if(request?.telemetry!==undefined)setTelemetry(guest || request.telemetry);
+    else if(request?.siteId)setTelemetry(true);
+  },[request,guest]);
+
+  function addTrace(value?: string) {
+    if(value)setTrace(previous=>previous.at(-1)===value?previous:[...previous.slice(-11),value]);
+  }
+
   function events(event: AgentEvent) {
     if (event.run_id) setRunId(event.run_id);
-    if (event.type === 'phase') setDraft(event.message || '');
+    if (event.type === 'phase') addTrace(event.message);
+    if (event.type === 'tool_start' || event.type === 'tool') addTrace(event.name);
     if (event.type === 'answer_reset') setDraft('');
     if (event.type === 'token') setDraft(previous => previous + (event.delta || ''));
-    if (event.type === 'error') setError(event.message || '回复失败，请稍后重试');
+    if (event.type === 'error') {setTraceStatus('未完成');setError(event.message || '回复失败，请稍后重试');}
   }
 
   function diagEvents(event: AgentEvent) {
@@ -165,20 +195,41 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
   async function send() {
     const text = question.trim();
     if (!text || busy || !!diagCaseId || readOnly) return;
-    if (model?.key && text.includes(model.key)) {
+    const useSite = guest || telemetry || !!attachment;
+    if (useSite && !selectedSite) {setError('请先选择站点');return;}
+    if (model?.key && (text.includes(model.key) || attachment?.includes(model.key))) {
       setError('消息包含当前模型凭据，请移除后再发送。');
       return;
     }
     const request = new AbortController();
     controller.current = request;
     const {signal} = request;
-    const turn = retry.current?.text === text && retry.current.direct === model
-      ? retry.current : {id: newRequestId(), text, direct: model};
+    const turn = retry.current?.text === text && retry.current.evidence === attachment && retry.current.direct === model
+      ? retry.current : {id: newRequestId(), text, evidence:attachment, direct: model};
     retry.current = turn;
     setBusy(true); setError(''); setDraft(''); setRunId(''); setPending(text); setQuestion('');
+    setTrace(['请求已提交']);setTraceStatus('运行中');setLiveEvidence(null);
     try {
-      const threadId = await ensureThread(text, signal);
+      const threadId = guest ? undefined : await ensureThread(text, signal);
       if (signal.aborted) return;
+      if (useSite && selectedSite) {
+        let answer = '';
+        let hits: Hit[] | undefined;
+        await streamSiteAssist(selectedSite, text, threadId, turn.id, event=>{
+          if(event.type==='phase')addTrace(event.message);
+          if(event.type==='tool')addTrace([event.name,event.summary].filter(Boolean).join(' · '));
+          if(event.type==='evidence')setLiveEvidence(event.data);
+          if(event.type==='retrieval')hits=event.hits;
+          if(event.type==='token'){answer+=event.text || '';setDraft(answer);}
+          if(event.type==='error')throw new Error(event.message || '站点排查失败');
+        },signal,attachment);
+        if(signal.aborted)return;
+        if(threadId)await read(threadId, signal);
+        else setMessages(previous=>[...previous,{role:'user',content:text},{role:'assistant',content:answer,meta:{hits}}]);
+        setTraceStatus('已完成');retry.current=null;setAttachment(undefined);
+        return;
+      }
+      if (!threadId) return;
       let failed = false;
       await streamChat(threadId, text, event => {
         if (event.type === 'error') failed = true;
@@ -189,10 +240,11 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
         setQuestion(text);
       }
       await read(threadId, signal);
+      if(!failed)setTraceStatus('已完成');
       retry.current = null;
     } catch (e) {
       if (signal.aborted) return;
-      setError((e as Error).message);
+      setTraceStatus('未完成');setError((e as Error).message);
       setQuestion(text);
     } finally {
       if (!signal.aborted) {setBusy(false); setDraft(''); setPending(''); setRunId('');}
@@ -296,15 +348,24 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
     open(threadId);
   }
 
+  function stop() {
+    if(runId){void post('/api/agent/runs/'+runId+'/cancel').then(()=>setTraceStatus('已中止')).catch(e=>setError(e.message));return;}
+    controller.current?.abort();setTraceStatus('已中止');setBusy(false);setPending('');setDraft('');
+  }
   const working = busy || !!diagCaseId;
-  const pasteLooksLikeLog = !guest && !working && looksLikeLog(question);
+  const pasteLooksLikeLog = !analyzeOnly && !working && looksLikeLog(question);
+  const lastAnswer = messages.map(item=>item.role).lastIndexOf('assistant');
+  const traceCard = trace.length>0 && <div className="assistant-trace">
+    <details><summary><Tag>{traceStatus}</Tag><span>执行过程 · {trace.at(-1)}</span></summary><ol>{trace.map((step,index)=><li key={index}>{step}</li>)}</ol></details>
+    {busy&&<Button size="small" onClick={stop}>停止生成</Button>}
+  </div>;
   const lastIndexByCase = new Map<string, number>();
   messages.forEach((m, idx) => {
     if (m.meta?.case_id) lastIndexByCase.set(m.meta.case_id, idx);
   });
 
   const list = <><div className="support-list-heading"><strong>对话</strong>
-    {!guest && <Button size="small" icon={<PlusOutlined aria-hidden="true" />} onClick={() => choose()} disabled={working}>新对话</Button>}</div>
+    {<Button size="small" icon={<PlusOutlined aria-hidden="true" />} onClick={() => {if(guest&&!id){setMessages([]);setTrace([]);}choose();}} disabled={working}>新对话</Button>}</div>
     <div className="support-case-list">
       {!threads.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无对话" />}
       {threads.map((thread, index) => <div key={thread.id}>
@@ -338,7 +399,7 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
 
   const modalCase = targetCaseId ? cases[targetCaseId] : undefined;
 
-  return <div className="support-shell plain-assistant">
+  return <div className={`support-shell plain-assistant ${compact?'compact-assistant':''}`}>
     <aside className="support-conversations">{list}</aside>
     <Drawer className="assistant-history-drawer" placement="left" title="对话历史" size={300}
       open={historyOpen} onClose={() => setHistoryOpen(false)}>{list}</Drawer>
@@ -347,6 +408,12 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
         <Space className="support-heading-actions"><Button className="assistant-mobile-history" type="text" icon={<HistoryOutlined />} aria-label="对话历史" onClick={() => setHistoryOpen(true)} />
           <h3 title={title}>{title || '新对话'}</h3></Space>
         {!guest && <Button type="text" onClick={configure}>{model ? '自带模型' : '模型设置'}</Button>}
+      </div>
+      <div className="assistant-site-tools">
+        <Select aria-label="助手绑定站点" placeholder="绑定站点" value={selectedSite} allowClear={!guest}
+          options={sites.map(site=>({value:site.id,label:site.name}))} disabled={working} onChange={site=>{setBoundSite(site);setAttachment(undefined);}}/>
+        {!guest&&<label><Switch size="small" aria-label="站点实时排查" checked={telemetry} disabled={working} onChange={setTelemetry}/> 实时排查</label>}
+        <label><Switch size="small" aria-label="只分析" checked={analyzeOnly} disabled={guest||working} onChange={setAnalyzeOnly}/> 只分析</label>
       </div>
       <div className="support-chat-scroll" ref={timeline} role="log" aria-label="聊天记录" aria-live="polite">
         {!messages.length && !pending && !working && (
@@ -383,12 +450,22 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
               </div>
             );
           }
-          return bubble(item.role, item.content, i, readOnly ? item.created_at : undefined, item.meta?.hits);
+          const observed=item.meta?.observations;
+          const showCurrent=!busy&&i===lastAnswer&&traceCard;
+          return <div key={i}>{showCurrent||!!observed?.length&&<details className="assistant-trace">
+            <summary><Tag>已完成</Tag>执行过程 · {observed.at(-1)}</summary>
+            <ol>{observed.map((step,index)=><li key={index}>{step}</li>)}</ol>
+          </details>}{bubble(item.role,item.content,i,readOnly?item.created_at:undefined,item.meta?.hits)}</div>;
         })}
         {pending && bubble('user', pending, 'pending')}
+        {busy&&traceCard}
         {busy && bubble('assistant', draft || '正在回复…', 'reply')}
+        {!busy&&traceStatus==='已中止'&&lastAnswer<0&&traceCard}
+        {liveEvidence!=null&&<details className="assistant-trace"><summary>已采集站点实时证据</summary><pre className="evidence-lines">{JSON.stringify(liveEvidence,null,2)}</pre></details>}
+        {active&&request?.incidentId&&<AssistantIncident id={request.incidentId} readOnly={guest||analyzeOnly}/>}
       </div>
-      {!guest && <div className="support-composer">
+      <div className="support-composer">
+        {attachment&&<Tag closable={!working} onClose={()=>setAttachment(undefined)}>已附加现场证据 · {attachment.split('\n').length} 行</Tag>}
         {error && <div className="assistant-inline-error" role="alert">{error}<Button type="text" size="small" onClick={() => setError('')}>关闭</Button></div>}
         {pasteLooksLikeLog && (
           <div className="assistant-log-banner" role="region" aria-label="日志诊断提示">
@@ -409,7 +486,7 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
         )}
         <div className="support-composer-box">
           <textarea aria-label="给维护助手发消息" placeholder={readOnly?'演示会话 · 新建对话后可提问':'发消息提问，或直接粘贴报错日志触发诊断'} value={question}
-            rows={2} maxLength={8000} disabled={working || readOnly} onChange={e => setQuestion(e.target.value)} onKeyDown={e => {
+            rows={2} maxLength={guest||telemetry||attachment?2000:8000} disabled={working || readOnly} onChange={e => setQuestion(e.target.value)} onKeyDown={e => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {e.preventDefault(); void send();}
             }} />
           <div className="support-composer-tools">
@@ -417,15 +494,14 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
               size="small"
               icon={<ToolOutlined aria-hidden="true" />}
               onClick={() => openDiagnoseModal(undefined, undefined, looksLikeLog(question) ? question : '')}
-              disabled={working || readOnly}
+              disabled={analyzeOnly || working || readOnly}
             >
               诊断
             </Button>
-            {busy && runId ? <Button size="small" onClick={() => void post('/api/agent/runs/' + runId + '/cancel').catch(e => setError(e.message))}>停止生成</Button>
-              : <Button aria-label="发送" title="发送" type="primary" icon={<ArrowUpOutlined />} disabled={working || readOnly || !question.trim()} onClick={() => void send()} />}
+            {!busy&&<Button aria-label="发送" title="发送" type="primary" icon={<ArrowUpOutlined />} disabled={working || readOnly || !question.trim()} onClick={() => void send()} />}
           </div>
         </div>
-      </div>}
+      </div>
     </div>
 
     <Modal

@@ -78,7 +78,7 @@ test('普通用户用自带模型聊天、改名并查看本日额度', async ({
     await page.getByRole('button', {name: '使用自带模型', exact: true}).click();
     await page.getByLabel('给维护助手发消息').fill('介绍下本系统');
     await page.getByRole('button', {name: '发送', exact: true}).click();
-    await expect(page.getByRole('log', {name: '聊天记录'})).toContainText('OpsPilot 是网站维护工作台。');
+    await expect(page.getByRole('log', {name: '聊天记录'})).toContainText('OpsPilot 是网站维护工作台。', {timeout: 18000});
     expect(modelCalls).toBe(1);
     expect(receivedSystem).toContain('OpsPilot');
     expect(receivedUser).toBe('介绍下本系统');

@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Alert, App, Button, Card, Col, Descriptions, Empty, Form, Input, Modal, Row, Select, Space, Statistic, Table, Tabs, Tag, Typography } from 'antd';
 import { Link, useSearchParams } from 'react-router-dom';
+import { RadarChartOutlined, RobotOutlined } from '@ant-design/icons';
 import { api, post, savedAuth } from './api';
+import { useAssistant } from './assistantContext';
+import PageHero from './PageHero';
 import { AgentConfigModal, RemoteLogsModal, TenantCredentialsModal } from './ManagedCredentialsModal';
 import {
   MANAGED_ACTIONS,
@@ -19,11 +22,12 @@ type Answer = { question: string; text: string };
 
 export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
   const { message, modal } = App.useApp();
+  const {open:openAssistant,setSite:setAssistantSite}=useAssistant();
   const [params, setParams] = useSearchParams();
   const view = params.has('incident') ? 'incidents' : params.get('view') || 'sites';
   const incidentId = params.get('incident');
   const [sites, setSites] = useState<Site[]>([]);
-  const [siteId, setSiteId] = useState<string>();
+  const [siteId, setSiteId] = useState<string | undefined>(()=>params.get('site')||undefined);
   const [node, setNode] = useState<ManagedNode>();
   const [topology, setTopology] = useState<ManagedTopology['data']>();
   const [alerts, setAlerts] = useState<ManagedIncident[]>([]);
@@ -40,6 +44,9 @@ export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
   const [evidence, setEvidence] = useState<Record<string, unknown>>();
   const [proposing, setProposing] = useState(false);
   const [proposalForm] = Form.useForm();
+  useEffect(()=>{setAssistantSite(siteId);},[siteId,setAssistantSite]);
+  const querySite = params.get('site');
+  useEffect(()=>{if(querySite)setSiteId(querySite);},[querySite]);
 
   async function loadSites(signal?: AbortSignal) {
     const rows = await api<Site[]>('/api/support/sites', { signal });
@@ -209,17 +216,16 @@ export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
 
   return (
     <div className="page-stack">
-      <Space wrap style={{ justifyContent: 'space-between', width: '100%' }}>
-        <Typography.Title level={2} style={{ margin: 0 }}>
-          站点运维
-        </Typography.Title>
-        <Space>
+      <PageHero title="站点运维" icon={<RadarChartOutlined/>} description="查看站点运行指标、告警和自愈审批。" actions={<Space wrap>
+          <Button icon={<RobotOutlined/>} disabled={!siteId} onClick={()=>openAssistant({
+            siteId,incidentId:incident?.id,telemetry:true,
+            question:incident?`请分析告警「${incident.classification}」的原因和待核对证据。`:undefined,
+          })}>交给助手</Button>
           <Button disabled={readOnly || !node?.online} onClick={() => setLogsOpen(true)}>
             远程日志
           </Button>
           <Button disabled={readOnly} onClick={() => setSettings(true)}>租户凭据</Button>
-        </Space>
-      </Space>
+        </Space>}/>
       {error && <Alert type="error" title={error} closable onClose={() => setError('')} />}
       <Tabs
         activeKey={view}
