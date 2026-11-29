@@ -90,6 +90,7 @@
 .log-stream span { color: var(--text-2); text-align: end; user-select: none; }
 .quota-row { display: grid; gap: 5px; margin-bottom: 12px; }
 .audit-trace { padding-inline-start: 20px; }
+.detail-tab-short { display: none; }
 .todo-popover { width: min(360px,calc(100vw - 46px)); }
 .todo-group > h3 { font-size: 13px; color: var(--text-2); margin: 10px 0 4px; }
 .todo-group > a { display: block; padding: 4px 2px; overflow-wrap: anywhere; }
@@ -111,4 +112,8 @@
   .assistant-surface.is-full { padding: 0; }
   .assistant-surface-title { padding-inline: 8px; }
   .assistant-fab { right: 13px; bottom: 13px; }
+}
+@media (max-width: 540px) {
+  .v2-bottom-card .detail-tab-full, .v2-bottom-card .ant-tabs-tab .ant-tag, .v2-bottom-card .ant-tabs-tab .anticon { display: none; }
+  .detail-tab-short { display: inline; }
 }

@@ -903,6 +903,7 @@ export default function Home({
                 <Card size="small" className="v2-bottom-card">
                   <Tabs
                     size="small"
+                    tabBarGutter={12}
                     tabBarExtraContent={
                       node?.online && canWrite ? (
                         <Button
@@ -921,7 +922,7 @@ export default function Home({
                         label: (
                           <Space size={6}>
                             <CodeOutlined />
-                            <span>接口性能与慢请求</span>
+                            <span className="detail-tab-full">接口性能与慢请求</span><span className="detail-tab-short">性能</span>
                             {slowRoutes.length > 0 && <Tag>{slowRoutes.length}</Tag>}
                           </Space>
                         ),
@@ -1018,7 +1019,7 @@ export default function Home({
                         label: (
                           <Space size={6}>
                             <CheckCircleOutlined />
-                            <span>主动告警与排障问题</span>
+                            <span className="detail-tab-full">主动告警与排障问题</span><span className="detail-tab-short">告警与问题</span>
                             <Tag>{siteIncidents.length + siteCases.length}</Tag>
                           </Space>
                         ),
@@ -1106,7 +1107,7 @@ export default function Home({
                       },
                       {
                         key: 'activity',
-                        label: `最近动态 (${activity.length})`,
+                        label: <><span className="detail-tab-full">最近动态 ({activity.length})</span><span className="detail-tab-short">动态</span></>,
                         children: activity.length ? (
                           <div className="v2-activity-list">
                             {activity.slice(0, 6).map(item => (

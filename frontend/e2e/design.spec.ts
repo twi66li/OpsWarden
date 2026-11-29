@@ -153,8 +153,8 @@ for(const width of [1440,1024,390]) {
     await noOverflow(page);
     await page.screenshot({path:info.outputPath('home.png')});
     await page.getByRole('button',{name:/下钻 个人网站/}).click();
-    await page.getByRole('tab',{name:/主动告警与排障问题/}).click();
-    if(width>700)await expect(page.getByRole('columnheader',{name:'严重度'})).toBeVisible();
+    await page.getByRole('tab',{name:/主动告警与排障问题|告警与问题/}).click();
+    await expect(page.getByRole('columnheader',{name:'严重度'})).toBeVisible();
     await page.getByRole('button',{name:record.title,exact:true}).click();await expect(page).toHaveURL('/issues/design-case');
     await expect(page.getByLabel('网站排障问题')).toBeVisible();
     await expect(page.locator('.support-chat-top h3')).toHaveText(record.title!);
