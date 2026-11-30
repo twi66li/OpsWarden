@@ -24,7 +24,6 @@ def test_production_rejects_defaults():
         vector_store_backend="milvus",
         llm_provider="openai",
         embedding_provider="openai",
-        registration_enabled=False,
     )
     assert settings.cors_origins == []
 
@@ -57,9 +56,14 @@ def test_production_rejects_temporary_dependencies(field, value):
         )
 
 
-def test_registration_is_opt_in(monkeypatch):
-    monkeypatch.delenv("REGISTRATION_ENABLED", raising=False)
-    assert Settings(_env_file=None).registration_enabled is False
+def test_public_registration_is_unavailable(client, monkeypatch):
+    monkeypatch.setenv("REGISTRATION_ENABLED", "true")
+    assert "registration_enabled" not in Settings(_env_file=None).model_dump()
+    assert client.get("/auth/options").json()["registration_enabled"] is False
+    body = {"username": "not_allowed", "password": "pass123456"}
+    assert "/auth/register" not in client.get("/openapi.json").json()["paths"]
+    assert client.post("/auth/register", json=body).status_code in (404, 405)
+    assert client.post("/auth/login", json=body).status_code == 401
 
 
 def test_v2_master_key_and_sandbox_configuration():
@@ -75,7 +79,7 @@ def test_v2_master_key_and_sandbox_configuration():
         Settings(**{**values, "app_env": "demo"}, sandbox_probe_allowlist=["target-nginx"])
 
 
-def test_revocation_password_change_and_registration_switch(client, monkeypatch):
+def test_revocation_and_password_change(client):
     headers = register(client, "security_sessions", "pass123456")
     other = client.post("/auth/login", json={"username": "security_sessions", "password": "pass123456"}).json()
     assert client.post("/auth/logout", headers=headers).status_code == 200
@@ -98,9 +102,6 @@ def test_revocation_password_change_and_registration_switch(client, monkeypatch)
         client.post("/auth/login", json={"username": "security_sessions", "password": "newpass123456"}).status_code
         == 200
     )
-    monkeypatch.setattr(get_settings(), "registration_enabled", False)
-    assert client.get("/auth/options").json()["registration_enabled"] is False
-    assert client.post("/auth/register", json={"username": "not_allowed", "password": "pass123456"}).status_code == 403
 
 
 def test_login_has_its_own_rate_limit(client, monkeypatch):

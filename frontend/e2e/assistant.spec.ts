@@ -1,14 +1,12 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { expect, test } from '@playwright/test';
+import { signInWorkspace } from './workspace-account';
 
 test('普通用户用自带模型聊天、改名并查看本日额度', async ({page, request}, info) => {
   expect(process.env.OPSPILOT_E2E_ISOLATED).toBe('1');
-  const registered = await request.post('/auth/register', {
-    data: {username: 'byok_chat_' + Date.now(), password: 'byok-chat-123'},
-  });
-  expect(registered.ok()).toBeTruthy();
-  await page.addInitScript(value => sessionStorage.setItem('opspilot.auth', JSON.stringify(value)), await registered.json());
+  const auth = await signInWorkspace(request, 'byok_chat', 'byok-chat-123');
+  await page.addInitScript(value => sessionStorage.setItem('opspilot.auth', JSON.stringify(value)), auth);
   const credential = 'test-only-gateway-key';
   const platformBodies: string[] = [];
   const leakedKeyPaths: string[] = [];
@@ -104,11 +102,7 @@ test('普通用户用自带模型聊天、改名并查看本日额度', async ({
 
 test('在同一聊天内粘贴日志触发诊断卡片、确认方案并完成复测核对', async ({page, request}) => {
   expect(process.env.OPSPILOT_E2E_ISOLATED).toBe('1');
-  const reg = await request.post('/auth/register', {
-    data: {username: 'diag_chat_' + Date.now(), password: 'diag-pass-123'},
-  });
-  expect(reg.ok()).toBeTruthy();
-  const auth = await reg.json();
+  const auth = await signInWorkspace(request, 'diag_chat', 'diag-pass-123');
   await page.addInitScript(value => sessionStorage.setItem('opspilot.auth', JSON.stringify(value)), auth);
 
   let currentCase: Record<string, unknown> | null = null;

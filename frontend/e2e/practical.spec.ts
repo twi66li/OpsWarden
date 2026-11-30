@@ -1,9 +1,10 @@
 import {test,expect} from '@playwright/test';
+import { signInWorkspace } from './workspace-account';
 test.use({timezoneId:'Asia/Shanghai'});
 test.beforeAll(()=>expect(process.env.OPSPILOT_E2E_ISOLATED,'改进流程必须运行在独立测试数据库').toBe('1'));
 for(const width of [1440,1024,390]){
  test(`${width}px 网站分组、依赖、变更对照和随页助手`,async({page,request},info)=>{
-  const auth=await (await request.post('/auth/register',{data:{username:'practical_'+width+'_'+Date.now(),password:'practical-pass-123'}})).json();
+  const auth=await signInWorkspace(request,'practical_'+width,'practical-pass-123');
   const headers={Authorization:'Bearer '+auth.access_token};
   await page.addInitScript(value=>sessionStorage.setItem('opspilot.auth',JSON.stringify(value)),auth);
   await page.setViewportSize({width,height:900});await page.goto('/websites');

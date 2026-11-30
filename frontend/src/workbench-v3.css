@@ -9,17 +9,13 @@
 .login-flow { margin-top:28px; }
 .login-card { width:380px; }
 .login-card .ant-card-body { padding:0; }
-.auth-tabs { display:flex; align-items:center; gap:8px; padding:0 28px; border-bottom:1px solid var(--line); }
-.auth-tabs .ant-tabs { flex:1; }
-.auth-tabs .ant-tabs-nav { margin:0; }
-.auth-tabs .ant-tabs-nav::before { border-bottom:0; }
-.auth-tabs .ant-tabs-tab { padding:16px 0; }
-.auth-tabs .ant-tabs-content-holder { display:none; }
+.auth-heading { padding:20px 28px 0; }
+.auth-heading h2 { margin:0; color:var(--text); font-size:21px; }
+.auth-heading p { margin:4px 0 0; color:var(--text-2); }
 .auth-body { padding:24px 28px 28px; }
 .auth-body .ant-form-item { margin-bottom:16px; }
 .auth-body .visitor-login { margin:0; padding:0; border:0; border-radius:0; background:none; }
 .visitor-login .ant-divider { margin:12px 0; height:22px; line-height:22px; font-size:12px; flex-wrap:nowrap; justify-content:normal; gap:0; }
-.login-card:not(.has-visitor) .auth-password-row.registering { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
 .main-sidebar > .ant-layout-sider-children { display:flex; flex-direction:column; }
 .main-sidebar > .ant-layout-sider-children > .ant-menu { flex:1; min-height:0; overflow-y:auto; padding-bottom:12px; }
 .sidebar-controls { display:flex; align-items:center; justify-content:space-between; gap:4px; padding:12px; border-top:1px solid var(--line); }
@@ -136,7 +132,7 @@
 @media(max-width:700px) {
   .login-mobile-brand { display:block; }
   .auth-screen .login-page { flex-direction:column; justify-content:center; align-items:center; padding:24px 20px; gap:16px; } .login-story { display:none; } .login-card { width:min(100%,380px); }
-  .auth-tabs { padding-inline:24px; } .auth-body { padding-inline:24px; }
+  .auth-heading, .auth-body { padding-inline:24px; }
   .app-header { padding:0 8px; gap:4px; } .app-header > .ant-space:first-child { flex:0 1 auto; min-width:0; gap:6px!important; }
   .app-header .header-page-title { display:none; } .global-search-trigger { flex:0 0 36px; padding:0; justify-content:center; } .global-search-trigger > span:not(.ant-btn-icon),.global-search-trigger kbd { display:none; }
   .app-header-actions { margin-left:auto; } .home-shortcuts { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }

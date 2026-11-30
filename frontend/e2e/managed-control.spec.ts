@@ -120,8 +120,8 @@ test('v2.2 指挥台、工具轨迹、租户急停和检索调试',async({page,r
     const base=process.env.OPSPILOT_TEST_URL||'http://127.0.0.1:8002';
     await view.goto(base+'/home');
     await view.getByRole('button',{name:'访客直接进入',exact:true}).click();
-    await expect(view.getByRole('button',{name:'全局只读急停'})).toBeDisabled();
-    await expect(view.getByRole('button',{name:'接入新服务器'})).toBeDisabled();
+    await expect(view.getByRole('button',{name:'全局只读急停'})).toHaveCount(0);
+    await expect(view.getByRole('button',{name:'接入新服务器'})).toHaveCount(0);
     await view.goto(base+'/aiops/chat');
     await expect(view.getByRole('switch',{name:'只分析'})).toBeChecked();
     await expect(view.getByRole('switch',{name:'只分析'})).toBeDisabled();

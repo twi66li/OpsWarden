@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { signInWorkspace } from './workspace-account';
 
 test.beforeAll(()=>{
   expect(process.env.OPSPILOT_E2E_ISOLATED,'浏览器流程只允许在明确标记的隔离测试环境运行').toBe('1');
@@ -51,8 +52,7 @@ test('普通用户注册、问题深链接和日志预览',async({page})=>{
 });
 
 test('390px导航和提问区可见',async({page,request},testInfo)=>{
-  const response=await request.post('/auth/register',{data:{username:'mobile_'+Date.now(),password:'mobile-pass-123'}});
-  expect(response.ok()).toBeTruthy();const auth=await response.json();
+  const auth=await signInWorkspace(request,'mobile','mobile-pass-123');
   await page.addInitScript(value=>sessionStorage.setItem('opspilot.auth',JSON.stringify(value)),auth);
   await page.setViewportSize({width:390,height:844});
   await page.goto('/support?mode=diagnose');
@@ -68,9 +68,8 @@ test('390px导航和提问区可见',async({page,request},testInfo)=>{
 });
 
 test('普通用户在自己的租户核对审批并创建工单',async({page,request})=>{
-  const signed=await request.post('/auth/register',{data:{username:'approval_browser_'+Date.now(),password:'approval-browser-123'}});
-  expect(signed.ok()).toBeTruthy();
-  const auth=await signed.json(),headers={Authorization:'Bearer '+auth.access_token};
+  const auth=await signInWorkspace(request,'approval_browser','approval-browser-123');
+  const headers={Authorization:'Bearer '+auth.access_token};
   const session=await (await request.post('/api/sessions',{headers,data:{title:'审批浏览器验收（非生产）'}})).json();
   const result=await request.post('/api/agent/chat',{headers,data:{session_id:session.id,message:'订单服务ERR_5003连接池耗尽，请创建工单'}});
   expect(result.ok()).toBeTruthy();const answer=await result.json();expect(answer.approval?.approval_id).toBeTruthy();

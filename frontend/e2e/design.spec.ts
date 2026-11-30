@@ -26,7 +26,7 @@ async function fixture(page:Page,{signedIn=true,role='viewer',tenantId='design',
     const req=route.request(),path=new URL(req.url()).pathname;
     if(path.startsWith('/assets/'))return route.fulfill({path:resolve(dist,'assets',basename(path))});
     let value:unknown;
-    if(path==='/auth/options')value={registration_enabled:true,drill_enabled:true};
+    if(path==='/auth/options')value={registration_enabled:false,drill_enabled:true};
     else if(path.startsWith('/auth/'))value=auth;
     else if(path==='/ready')value={status:'ready'};
     else if(path==='/api/assistant/conversations')value=[];
@@ -131,18 +131,13 @@ test('重新打开问题时订阅后台运行并读取已保存结果',async({pa
 });
 
 for(const width of [1440,1024,390]) {
-  test(`${width}px 登录注册等高与隐私说明`,async({page},info)=>{
+  test(`${width}px 普通登录与账号提示`,async({page},info)=>{
     await page.setViewportSize({width,height:900});await fixture(page,{signedIn:false});await page.goto('/home');
-    await expect(page.getByRole('tab',{name:'注册',exact:true})).toBeVisible();
-    const card=page.locator('.login-card'),login=await card.boundingBox();
+    await expect(page.getByRole('heading',{name:'登录工作台'})).toBeVisible();
+    await expect(page.getByText('工作台账号由部署者开通。',{exact:true})).toBeVisible();
+    await expect(page.getByRole('tab',{name:'注册',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'访客直接进入',exact:true})).toHaveCount(0);
     await page.screenshot({path:info.outputPath('login.png')});
-    await page.getByRole('tab',{name:'注册',exact:true}).click();
-    await expect(page.getByLabel('确认密码',{exact:true})).toBeVisible();
-    await page.getByRole('button',{name:'注册说明',exact:true}).click();
-    await expect(page.getByText(/每次注册创建独立私人空间，不会加入其他组织/)).toBeVisible();
-    const registration=await card.boundingBox();expect(Math.abs(registration!.height-login!.height)).toBeLessThan(1);
-    await page.screenshot({path:info.outputPath('register.png')});
-    await page.getByRole('tab',{name:'登录',exact:true}).click();
     await expect(page.getByLabel('确认密码',{exact:true})).toHaveCount(0);
     if(width>700)await expect(page.locator('.login-brand')).toBeVisible();else await expect(page.locator('.login-story')).toBeHidden();await noOverflow(page);
   });
@@ -680,17 +675,13 @@ test('阅读指南时在旁边提问保留原页面且不自动发送',async({pa
   expect(calls).toBe(0);
 });
 
-for(const width of [1280,390])test(`v3 ${width}px 紧凑等高登录和可聚焦说明`,async({page},info)=>{
+for(const width of [1280,390])test(`v3 ${width}px 紧凑登录和免密访客入口`,async({page},info)=>{
   await page.setViewportSize({width,height:844});await fixture(page,{signedIn:false});
-  await page.route('**/auth/options',route=>route.fulfill({json:{registration_enabled:true,guest_enabled:true}}));
+  await page.route('**/auth/options',route=>route.fulfill({json:{registration_enabled:false,guest_enabled:true}}));
   await page.goto('/home');await expect(page.getByRole('button',{name:'访客直接进入',exact:true})).toBeVisible();
   await expect(page.locator('.auth-confirmation-space')).toHaveCount(0);await expect(page.locator('.visitor-login code')).toHaveCount(0);
   const card=page.locator('.login-card');const login=await card.boundingBox();expect(login!.height).toBeLessThan(450);
   await page.screenshot({path:info.outputPath('login-v3.png'),animations:'disabled'});
-  await page.getByRole('tab',{name:'注册',exact:true}).click();const registration=await card.boundingBox();expect(Math.abs(registration!.height-login!.height)).toBeLessThanOrEqual(1);
-  await page.getByRole('button',{name:'注册说明',exact:true}).focus();await expect(page.getByRole('tooltip')).toContainText('独立私人空间');
-  await page.getByRole('button',{name:'注册说明',exact:true}).click();await page.getByLabel('用户名',{exact:true}).focus();
-  await page.screenshot({path:info.outputPath('register-v3.png'),animations:'disabled'});
   await page.locator('.notice-banner').getByRole('button').click();await expect(page.locator('.notice-banner')).not.toBeVisible();await noOverflow(page);
 });
 

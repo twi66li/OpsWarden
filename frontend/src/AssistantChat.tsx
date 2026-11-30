@@ -199,8 +199,8 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
     return thread.id;
   }
 
-  async function send() {
-    const text = question.trim();
+  async function send(preset?: string) {
+    const text = (preset ?? question).trim();
     if (!text || busy || !!diagCaseId || readOnly) return;
     const useSite = guest || telemetry || !!attachment || !!snapshotId;
     if (useSite && !selectedSite) {setError('请先选择站点');return;}
@@ -436,9 +436,30 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
       <div className="support-chat-scroll" ref={timeline} role="log" aria-label="聊天记录" aria-live="polite">
         {!messages.length && !pending && !working && (
           <div className="plain-assistant-greeting">
-            <AssistantAvatar size={52} />
-            <h2>{guest ? '选择一个演示会话' : '今天想聊点什么？'}</h2>
-            {!guest && <p className="plain-assistant-intro">我是 OpsPilot 智能维护助手，可以解答运维问题、结合你的网站手册作答，或直接粘贴报错日志做脱敏诊断。</p>}
+            <div className="ops-chat-emblem"><AssistantAvatar size={46} /></div>
+            <h2>{guest ? '选择一个演示会话，或直接体验只分析提问' : '有什么运维问题，交给我来排查'}</h2>
+            <p className="plain-assistant-intro">
+              {guest
+                ? '你可以点击左侧演示会话回放真实排障，或点击下方快捷问题体验实时分析。'
+                : '支持绑定站点实时拉取指标/日志与近 2 小时趋势、检索知识库手册，或直接粘贴报错日志触发脱敏诊断。'}
+            </p>
+            <div className="ops-chat-starters">
+              {[
+                { title: '近 2 小时水位与探针趋势', prompt: '查询最近两小时的主机与探针趋势，评估是否存在内存泄漏或突刺风险。' },
+                { title: '慢接口与上游耗时拆解', prompt: '帮我分析当前站点最慢的接口以及主要耗时在网关还是上游应用。' },
+                { title: 'Nginx 502 / 容器 OOM 排查指引', prompt: '结合知识库手册，总结 Nginx 502 与容器 OOMKilled 的标准排查与止血步骤。' },
+              ].map(item => (
+                <button
+                  key={item.title}
+                  type="button"
+                  className="ops-chat-starter"
+                  onClick={() => void send(item.prompt)}
+                >
+                  <strong>{item.title}</strong>
+                  <span>{item.prompt}</span>
+                </button>
+              ))}
+            </div>
           </div>
         )}
         {messages.map((item, i) => {

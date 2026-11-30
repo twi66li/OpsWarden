@@ -34,6 +34,13 @@ export function GuardrailPanel({siteId,readOnly}:{siteId:string;readOnly:boolean
   }
   if(!value)return null;
   const muted=Boolean(value.mute_until&&Date.parse(value.mute_until)>Date.now());
+  if(readOnly){
+    const levelLabel=levels.find(item=>item.value===value.autonomy_level)?.label||value.autonomy_level;
+    return <Descriptions size="small" column={{xs:1,sm:2}} items={[
+      {key:'level',label:'自治等级',children:<Space size={6}><Tag>{levelLabel}</Tag>{muted&&<Tag color="gold">维护静默至 {formatTime(value.mute_until!)}</Tag>}</Space>},
+      {key:'notes',label:'AI 运维须知',children:value.ops_notes||<span className="muted">暂未填写</span>},
+    ]}/>;
+  }
   return <div className="page-stack">
     <Space wrap>
       <Select aria-label="站点自治等级" value={value.autonomy_level} options={levels} style={{minWidth:160}}

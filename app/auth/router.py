@@ -1,14 +1,12 @@
-"""认证接口：注册 / 登录 / 当前用户。"""
+"""登录、访客会话与当前用户。"""
 
 import hashlib
 import secrets
-import uuid
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth.deps import GUEST_ROLE, USER_ROLE, AuthUser, get_current_user
@@ -19,11 +17,6 @@ from app.db.models import LoginSession, Tenant, User, _now
 from app.services.cache import check_rate_limit, get_cache
 
 router = APIRouter(prefix="/auth", tags=["auth"])
-
-
-class RegisterRequest(BaseModel):
-    username: str = Field(min_length=3, max_length=64)
-    password: str = Field(min_length=6, max_length=64)
 
 
 class LoginRequest(BaseModel):
@@ -79,42 +72,10 @@ def issue_token(db: Session, user: User, *, guest=False) -> TokenResponse:
 def options():
     settings = get_settings()
     return {
-        "registration_enabled": settings.registration_enabled,
+        "registration_enabled": False,
         "drill_enabled": settings.drill_enabled,
         "guest_enabled": settings.visitor_enabled,
     }
-
-
-@router.post("/register", response_model=TokenResponse)
-def register(body: RegisterRequest, request: Request):
-    """自助注册创建全新隔离租户。"""
-    if not get_settings().registration_enabled:
-        raise HTTPException(403, "当前部署已关闭自助注册，请联系部署者获取账号")
-    from app.services.visitor_service import VISITOR_USERNAME
-
-    if body.username == VISITOR_USERNAME or body.username.startswith("~guest-"):
-        raise HTTPException(400, "用户名不可用")
-    auth_limit(request, body.username)
-    password_hash = hash_password(body.password)
-    def create_account():
-        with SessionLocal() as db:
-            if db.scalar(select(User.id).where(User.username == body.username)):
-                raise HTTPException(status.HTTP_400_BAD_REQUEST, "用户名已存在")
-            tenant_id = uuid.uuid4().hex
-            db.add(Tenant(id=tenant_id, name=f"{body.username} 的组织"))
-            db.flush()
-            user = User(tenant_id=tenant_id, username=body.username, password_hash=password_hash, role=USER_ROLE)
-            db.add(user)
-            db.flush()
-            return issue_token(db, user)
-
-    try:
-        return run_with_sqlite_retry(create_account)
-    except IntegrityError as exc:
-        with SessionLocal() as db:
-            if db.scalar(select(User.id).where(User.username == body.username)):
-                raise HTTPException(status.HTTP_400_BAD_REQUEST, "用户名已存在") from exc
-        raise
 
 
 @router.post("/login", response_model=TokenResponse)

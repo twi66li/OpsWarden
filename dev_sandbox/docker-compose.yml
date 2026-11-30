@@ -26,11 +26,10 @@ services:
       args: {PIP_INDEX_URL: 'https://pypi.tuna.tsinghua.edu.cn/simple'}
     environment:
       APP_ENV: development
-      DATABASE_URL: postgresql+psycopg://opspilot:opspilot-sandbox-db@postgres:5432/opspilot
+      DATABASE_URL: &sandbox_database postgresql+psycopg://opspilot:opspilot-sandbox-db@postgres:5432/opspilot
       REDIS_URL: redis://redis:6379/0
       VECTOR_STORE_BACKEND: milvus
       MILVUS_URI: http://milvus:19530
-      REGISTRATION_ENABLED: 'true'
       VISITOR_ENABLED: 'true'
       EMBEDDING_PROVIDER: mock
       EMBEDDING_DIM: 256
@@ -98,6 +97,7 @@ services:
     command: [python, -m, dev_sandbox.enroll]
     environment:
       SANDBOX_PASSWORD: ${OPSPILOT_SANDBOX_PASSWORD:?请通过沙箱环境提供登录密码}
+      DATABASE_URL: *sandbox_database
     volumes: [agent_config:/managed]
     depends_on:
       api: {condition: service_healthy}

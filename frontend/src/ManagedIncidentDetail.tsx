@@ -480,7 +480,7 @@ export default function ManagedIncidentDetail({
                   >
                     批准修复
                   </Button>
-                  <Button disabled={locked} onClick={() => void onDecide(ticket, false)}>
+                  <Button disabled={readOnly} onClick={() => void onDecide(ticket, false)}>
                     拒绝
                   </Button>
                   <span className="muted">批准后签发 10 分钟单次 HMAC 令牌并下发 Node Agent</span>

@@ -17,7 +17,6 @@ import {
   Table,
   Tabs,
   Tag,
-  Tooltip,
   Typography,
 } from 'antd';
 import {
@@ -25,10 +24,8 @@ import {
   ApiOutlined,
   ArrowRightOutlined,
   CheckCircleOutlined,
-  CloudServerOutlined,
   CodeOutlined,
   DeploymentUnitOutlined,
-  DashboardOutlined,
   FileTextOutlined,
   KeyOutlined,
   PlusOutlined,
@@ -41,7 +38,6 @@ import { api, formatTime, post, savedAuth } from './api';
 import type { PageData, PersonalCase, Site } from './types';
 import ProbeTrendChart from './ProbeTrendChart';
 import StatusTag, { SeverityTag } from './StatusTag';
-import PageHero from './PageHero';
 import SiteFleet, {type FleetSite} from './SiteFleet';
 import AgentOnboardingWizard,{GuardrailPanel} from './AgentOnboardingWizard';
 import {useControl} from './controlState';
@@ -421,62 +417,16 @@ export default function Home({
 
   return (
     <div className="v2-workbench operations-dashboard">
-      <PageHero title="运行态势" icon={<DashboardOutlined/>} description="查看站点可用率、节点状态与待处理故障。"
-        actions={<Space wrap><Button icon={<RobotOutlined/>} onClick={()=>openAssistant({siteId,telemetry:!!siteId})}>打开助手</Button>
-          <Button className="desktop-pin" onClick={openPin}>{pinned?'恢复抽屉':'钉选助手'}</Button>
-          <Button type="primary" icon={<PlusOutlined/>} disabled={!canWrite} onClick={()=>setWizardOpen(true)}>接入新服务器</Button></Space>}/>
-      {/* 1. 顶部全局站点指挥栏 */}
-      <section className="v2-command-bar" aria-label="站点总控栏">
-        <div className="v2-command-left">
-          <div className="v2-site-picker">
-            <CloudServerOutlined className="v2-picker-icon" />
-            <Select
-              aria-label="选择工作台站点"
-              value={siteId}
-              loading={loadingSites}
-              placeholder="选择或登记纳管站点"
-              style={{ minWidth: 210 }}
-              onChange={setSiteId}
-              options={sites.map(item => ({
-                value: item.id,
-                label: (
-                  <Space size={8}>
-                    <span>{item.name}</span>
-                    {incidents.some(i => i.site_id === item.id && (i.status === 'open' || i.status === 'awaiting_approval')) && (
-                      <Badge status="error" />
-                    )}
-                  </Space>
-                ),
-              }))}
-            />
-          </div>
-          {currentSite && (
-            <Space wrap size={8} className="v2-status-pills">
-              <Tag color={node?.online ? 'green' : node?.provisioned ? 'orange' : 'default'}>
-                {node?.online ? 'Agent 在线' : node?.provisioned ? 'Agent 离线' : '待接入 Agent'}
-              </Tag>
-              {latestProbe && (
-                <Tag color={latestProbe.state === 'normal' ? 'green' : latestProbe.state === 'abnormal' ? 'red' : 'default'}>
-                  {latestProbe.http_status
-                    ? `HTTP ${latestProbe.http_status}`
-                    : latestProbe.state === 'normal'
-                      ? '探针正常'
-                      : '探针异常'}
-                  {'elapsed_ms' in latestProbe && typeof latestProbe.elapsed_ms === 'number'
-                    ? ` · ${Math.round(latestProbe.elapsed_ms)}ms`
-                    : ''}
-                </Tag>
-              )}
-              {currentSite.url && (
-                <Typography.Text type="secondary" className="v2-site-url" copyable={{ text: currentSite.url }}>
-                  {currentSite.url}
-                </Typography.Text>
-              )}
-            </Space>
-          )}
+      {/* 1. 精简指挥台页头：只读态隐藏不可用写操作，避免满屏灰按钮 */}
+      <header className="ops-dash-head">
+        <div className="ops-dash-title">
+          <h1>
+            指挥台
+            {guest && <Tag>访客只读</Tag>}
+          </h1>
+          <p>实时观测站点运行态势、链路拓扑与受控自愈</p>
         </div>
-
-        <Space wrap size={8} className="v2-command-actions">
+        <Space wrap size={8}>
           <Button
             icon={<ReloadOutlined />}
             onClick={() => {
@@ -486,280 +436,396 @@ export default function Home({
           >
             刷新
           </Button>
-          <Tooltip title={!canWrite ? '访客模式只读' : !node?.online ? '需先接入并保持 Agent 在线' : '经 WSS 拉取脱敏远端日志'}>
-            <Button
-              icon={<FileTextOutlined />}
-              disabled={!canWrite || !node?.online}
-              onClick={() => setLogsOpen(true)}
-            >
-              远程日志
-            </Button>
-          </Tooltip>
-          <Tooltip title={!canWrite ? '访客模式不可签发或轮换凭据' : undefined}>
-            <Button
-              icon={<ApiOutlined />}
-              disabled={!canWrite || !currentSite}
-              onClick={() =>
-                node?.provisioned
-                  ? modal.confirm({
-                      title: '轮换 Node Agent 凭据？',
-                      content: '旧连接将失效，需要用新配置更新目标机 /etc/opspilot-agent/agent.yaml。',
-                      okText: '确认轮换',
-                      onOk: provisionAgent,
-                    })
-                  : void provisionAgent()
-              }
-            >
-              {node?.provisioned ? '轮换 Agent' : '接入 Agent'}
-            </Button>
-          </Tooltip>
-          <Button icon={<KeyOutlined />} disabled={!canWrite} onClick={() => setCredentialsOpen(true)}>
-            租户凭据
+          <Button className="desktop-pin" icon={<RobotOutlined />} onClick={openPin}>
+            {pinned ? '恢复抽屉' : '钉选助手'}
           </Button>
-          <Tooltip title={!canWrite ? '访客模式不可新增站点' : undefined}>
-            <Button type="primary" icon={<PlusOutlined />} disabled={!canWrite} onClick={() => setRegisterOpen(true)}>
-              登记站点
-            </Button>
-          </Tooltip>
+          {canWrite && (
+            <>
+              <Button icon={<KeyOutlined />} onClick={() => setCredentialsOpen(true)}>
+                租户凭据
+              </Button>
+              <Button type="primary" icon={<PlusOutlined />} onClick={() => setWizardOpen(true)}>
+                接入新服务器
+              </Button>
+            </>
+          )}
         </Space>
-      </section>
+      </header>
 
       {guest && (
-        <Alert
-          type="info"
-          showIcon
-          className="v2-guest-strip"
-          title="当前为访客浏览模式：你可以全景查看站点态势并体验右侧 AI 运维助手；配置凭据、接入 Agent 与执行修复审批需使用普通账号登录。"
-        />
+        <div className="ops-guest-inline" role="status">
+          <i className="ops-guest-inline-dot" aria-hidden="true" />
+          <span>当前为访客浏览模式：可全景查看站点态势与演示会话，配置凭据、接入 Agent 与审批执行需使用普通账号登录。</span>
+        </div>
       )}
 
-      {/* 2. 置顶主动告警与一键审批横幅 + 高密度站点卡片 + 首屏拓扑聚焦 */}
-      {!loadingSites&&<SiteFleet sites={fleet.length?fleet:sites.map(site=>({id:site.id,name:site.name,
-        history:site.probe_history||site.http_monitor?.probe_history||[],node:site.id===siteId?node:undefined}))}
-        incidents={incidents}
-        selectedSiteId={siteId}
-        onSelectSite={id=>setSiteId(id)}
-        onDetail={id=>{setSiteId(id);setDetailsOpen(true);}}
-        onGuardrails={setGuardSite}
-        onOpenIncident={incId=>navigate(`/managed?incident=${incId}`)}
-        onAskSite={(id,name)=>openAssistant({siteId:id,telemetry:true,question:`请结合当前指标与日志，帮我快速巡检 ${name} 的运行状态与隐患。`})}
-        priority={<>
-      {featuredIncident && (
-        <section className="v2-alert-banner" aria-label="活跃告警与审批">
-          <div className="v2-alert-head">
-            <Space wrap size={8}>
-              <AlertOutlined className="v2-alert-icon" />
-              <Tag color={featuredIncident.severity === 'P0' ? 'red' : 'orange'}>{featuredIncident.severity}</Tag>
-              <strong>{featuredIncident.site_name} · {featuredIncident.classification}</strong>
-              <Tag color={managedStateColor(featuredIncident.status)}>{managedStateLabel(featuredIncident.status)}</Tag>
-              {featuredIncident.email_sent && <Tag color="blue">已发 SMTP 告警</Tag>}
-            </Space>
-            <Button type="link" size="small" onClick={() => navigate(`/managed?incident=${featuredIncident.id}`)}>
-              进入审批详情 <ArrowRightOutlined />
-            </Button>
-          </div>
-          <p className="v2-alert-summary">
-            {featuredIncident.report?.summary || '已收敛异常观测，建议核对日志证据或立即审批白名单自愈动作。'}
-          </p>
-          {new Set(activeIncidents.map(item=>item.site_id)).size>1&&<p className="muted">
-            受影响站点 {Array.from(new Set(activeIncidents.map(item=>item.site_name))).join('、')}
-          </p>}
-          <div className="v2-alert-footer">
-            {featuredIncident.ticket ? (
-              <>
-                <Space wrap size={8}>
-                  <Tag icon={<SafetyCertificateOutlined />} color={managedStateColor(featuredIncident.ticket.status)}>
-                    {MANAGED_ACTIONS[featuredIncident.ticket.action] || featuredIncident.ticket.action}
-                    {featuredIncident.ticket.params.target ? ` (${featuredIncident.ticket.params.target})` : ''} ·{' '}
-                    {managedStateLabel(featuredIncident.ticket.status)}
-                  </Tag>
-                  <Typography.Text code className="v2-hash-chip">
-                    {featuredIncident.ticket.expected_state_hash.slice(0, 22)}…
-                  </Typography.Text>
-                </Space>
-                <Space wrap>
-                  {featuredIncident.ticket.status === 'pending' && (
-                    <>
-                      <Tooltip title={!canWrite ? '访客不可执行修复审批' : undefined}>
+      {/* 2. KPI 概览 + 活跃告警 + 精简站点态势卡片 + SLA 脉冲 */}
+      {!loadingSites && (
+        <SiteFleet
+          sites={
+            fleet.length
+              ? fleet
+              : sites.map(site => ({
+                  id: site.id,
+                  name: site.name,
+                  history: site.probe_history || site.http_monitor?.probe_history || [],
+                  node: site.id === siteId ? node : undefined,
+                }))
+          }
+          incidents={incidents}
+          selectedSiteId={siteId}
+          canWrite={canWrite}
+          onSelectSite={id => setSiteId(id)}
+          onDetail={id => {
+            setSiteId(id);
+            setDetailsOpen(true);
+          }}
+          onGuardrails={setGuardSite}
+          onOpenIncident={incId => navigate(`/managed?incident=${incId}`)}
+          onAskSite={(id, name) =>
+            openAssistant({
+              siteId: id,
+              telemetry: true,
+              question: `请结合当前指标与日志，帮我快速巡检 ${name} 的运行状态与隐患。`,
+            })
+          }
+          priority={
+            <>
+              {featuredIncident && (
+                <section className="v2-alert-banner" aria-label="活跃告警与审批">
+                  <div className="v2-alert-head">
+                    <Space wrap size={8}>
+                      <AlertOutlined className="v2-alert-icon" />
+                      <Tag color={featuredIncident.severity === 'P0' ? 'red' : 'orange'}>{featuredIncident.severity}</Tag>
+                      <strong>
+                        {featuredIncident.site_name} · {featuredIncident.classification}
+                      </strong>
+                      <Tag color={managedStateColor(featuredIncident.status)}>
+                        {managedStateLabel(featuredIncident.status)}
+                      </Tag>
+                      {featuredIncident.email_sent && <Tag color="blue">已发 SMTP 告警</Tag>}
+                    </Space>
+                    <Button
+                      type="link"
+                      size="small"
+                      onClick={() => navigate(`/managed?incident=${featuredIncident.id}`)}
+                    >
+                      进入审批详情 <ArrowRightOutlined />
+                    </Button>
+                  </div>
+                  <p className="v2-alert-summary">
+                    {featuredIncident.report?.summary || '已收敛异常观测，建议核对日志证据或立即审批白名单自愈动作。'}
+                  </p>
+                  {new Set(activeIncidents.map(item => item.site_id)).size > 1 && (
+                    <p className="muted">
+                      受影响站点 {Array.from(new Set(activeIncidents.map(item => item.site_name))).join('、')}
+                    </p>
+                  )}
+                  <div className="v2-alert-footer">
+                    {featuredIncident.ticket ? (
+                      <>
+                        <Space wrap size={8}>
+                          <Tag
+                            icon={<SafetyCertificateOutlined />}
+                            color={managedStateColor(featuredIncident.ticket.status)}
+                          >
+                            {MANAGED_ACTIONS[featuredIncident.ticket.action] || featuredIncident.ticket.action}
+                            {featuredIncident.ticket.params.target
+                              ? ` (${featuredIncident.ticket.params.target})`
+                              : ''}{' '}
+                            · {managedStateLabel(featuredIncident.ticket.status)}
+                          </Tag>
+                          <Typography.Text code className="v2-hash-chip">
+                            {featuredIncident.ticket.expected_state_hash.slice(0, 22)}…
+                          </Typography.Text>
+                        </Space>
+                        <Space wrap>
+                          {featuredIncident.ticket.status === 'pending' && canWrite && (
+                            <>
+                              <Button
+                                type="primary"
+                                danger
+                                disabled={guard.global_readonly}
+                                onClick={() =>
+                                  modal.confirm({
+                                    title: '批准此受控自愈动作？',
+                                    content:
+                                      '执行前系统将向 Node Agent 重新核对现场状态 Hash 与故障是否仍存在，若已人工修复将自动防漂移中止。',
+                                    okText: '确认批准',
+                                    onOk: () => decideTicket(featuredIncident.ticket!, true),
+                                  })
+                                }
+                              >
+                                批准修复（含防漂移预检）
+                              </Button>
+                              <Button onClick={() => void decideTicket(featuredIncident.ticket!, false)}>拒绝</Button>
+                            </>
+                          )}
+                          <Button
+                            icon={<RobotOutlined />}
+                            onClick={() =>
+                              openAssistant({
+                                siteId: featuredIncident.site_id,
+                                incidentId: featuredIncident.id,
+                                question: `请结合现场告警「${featuredIncident.classification}」帮我解读根因与风险。`,
+                              })
+                            }
+                          >
+                            让助手解读
+                          </Button>
+                        </Space>
+                      </>
+                    ) : (
+                      <Space wrap>
+                        {featuredIncident.kind === 'application' && featuredIncident.status === 'open' && canWrite && (
+                          <Button
+                            type="primary"
+                            disabled={guard.global_readonly}
+                            onClick={() => setProposalOpen(true)}
+                          >
+                            发起受控自愈提案
+                          </Button>
+                        )}
                         <Button
-                          type="primary"
-                          danger
-                          disabled={!canWrite||guard.global_readonly}
+                          icon={<RobotOutlined />}
                           onClick={() =>
-                            modal.confirm({
-                              title: '批准此受控自愈动作？',
-                              content: '执行前系统将向 Node Agent 重新核对现场状态 Hash 与故障是否仍存在，若已人工修复将自动防漂移中止。',
-                              okText: '确认批准',
-                              onOk: () => decideTicket(featuredIncident.ticket!, true),
+                            openAssistant({
+                              siteId: featuredIncident.site_id,
+                              incidentId: featuredIncident.id,
+                              question: `站点出现告警「${featuredIncident.classification}」，请帮我排查原因。`,
                             })
                           }
                         >
-                          批准修复（含防漂移预检）
+                          交给运维助手分析
                         </Button>
-                      </Tooltip>
-                      <Button disabled={!canWrite||guard.global_readonly} onClick={() => void decideTicket(featuredIncident.ticket!, false)}>
-                        拒绝
-                      </Button>
-                    </>
-                  )}
-                  <Button
-                    icon={<RobotOutlined />}
-                    onClick={() => openAssistant({siteId:featuredIncident.site_id,incidentId:featuredIncident.id,
-                      question:`请结合现场告警「${featuredIncident.classification}」帮我解读根因与风险。`})}
-                  >
-                    让助手解读
-                  </Button>
-                </Space>
-              </>
-            ) : (
-              <Space wrap>
-                {featuredIncident.kind === 'application' && featuredIncident.status === 'open' && (
-                  <Tooltip title={!canWrite ? '访客不可发起修复提案' : undefined}>
-                    <Button type="primary" disabled={!canWrite||guard.global_readonly} onClick={() => setProposalOpen(true)}>
-                      发起受控自愈提案
+                      </Space>
+                    )}
+                  </div>
+                </section>
+              )}
+
+              {!featuredIncident && fleet.some(site => site.node?.provisioned && !site.node.online) && (
+                <Alert
+                  type="error"
+                  showIcon
+                  title="Agent 离线"
+                  description={fleet
+                    .filter(site => site.node?.provisioned && !site.node.online)
+                    .map(site => site.name)
+                    .join('、')}
+                  action={
+                    <Button
+                      onClick={() => {
+                        const offline = fleet.find(site => site.node?.provisioned && !site.node.online);
+                        if (offline) {
+                          setSiteId(offline.id);
+                          setDetailsOpen(true);
+                        }
+                      }}
+                    >
+                      查看站点
                     </Button>
-                  </Tooltip>
-                )}
-                <Button
-                  icon={<RobotOutlined />}
-                  onClick={() => openAssistant({siteId:featuredIncident.site_id,incidentId:featuredIncident.id,
-                    question:`站点出现告警「${featuredIncident.classification}」，请帮我排查原因。`})}
-                >
-                  交给运维助手分析
-                </Button>
-              </Space>
-            )}
-          </div>
-        </section>
+                  }
+                />
+              )}
+            </>
+          }
+        />
       )}
 
-      {!featuredIncident && fleet.some(site=>site.node?.provisioned&&!site.node.online) && <Alert type="error" showIcon
-        title="Agent 离线" description={fleet.filter(site=>site.node?.provisioned&&!site.node.online).map(site=>site.name).join('、')}
-        action={<Button onClick={()=>{const offline=fleet.find(site=>site.node?.provisioned&&!site.node.online);if(offline){setSiteId(offline.id);setDetailsOpen(true);}}}>查看站点</Button>}/>}
-      </>}/>}
-
-      {!!activity.length&&<Card size="small" title="最近运维动态"
-        extra={<Button type="link" onClick={()=>navigate('/events')}>查看事件中心</Button>}>
-        <div className="v2-activity-list">
-          {activity.slice(0,5).map(item=><div className="v2-activity-row" key={item.id}>
-            <Tag>{item.siteName}</Tag><strong>{item.detail.title||item.detail.label||activityLabels[item.kind]||item.kind}</strong>
-            <time>{formatTime(item.at)}</time>
-          </div>)}
-        </div>
-      </Card>}
-
-      {/* 3. 首屏直显：当前选中站点的交互式拓扑图 + 慢接口耗时拆解 */}
+      {/* 3. 当前聚焦站点：统一选择器 + 实时链路拓扑与慢请求拆解 */}
       {!loadingSites && currentSite && (
-        <section className="ops-home-focus-grid" aria-label="选中站点实时拓扑与性能">
-          <Card
-            size="small"
-            className="ops-focus-topo-card"
-            title={
-              <Space size={8} wrap>
-                <DeploymentUnitOutlined />
-                <span>实时链路拓扑 · {currentSite.name}</span>
-                {topologyUpdatedAt && (
-                  <Tag className="mono">更新 {formatTime(topologyUpdatedAt)}</Tag>
-                )}
-              </Space>
-            }
-            extra={
-              <Space size={6}>
-                <Button size="small" type="link" onClick={() => setDetailsOpen(true)}>
-                  完整态势
+        <section className="ops-focus-section" aria-label="选中站点实时拓扑与性能">
+          <div className="ops-focus-bar">
+            <div className="ops-focus-bar-left">
+              <h2 className="ops-focus-bar-title">聚焦站点</h2>
+              <Select
+                aria-label="选择工作台站点"
+                value={siteId}
+                loading={loadingSites}
+                placeholder="选择纳管站点"
+                size="middle"
+                style={{ minWidth: 200 }}
+                onChange={setSiteId}
+                options={sites.map(item => ({
+                  value: item.id,
+                  label: (
+                    <Space size={8}>
+                      <span>{item.name}</span>
+                      {incidents.some(
+                        i => i.site_id === item.id && (i.status === 'open' || i.status === 'awaiting_approval'),
+                      ) && <Badge status="error" />}
+                    </Space>
+                  ),
+                }))}
+              />
+              {currentSite.url && (
+                <Typography.Text type="secondary" className="v2-site-url" copyable={{ text: currentSite.url }}>
+                  {currentSite.url}
+                </Typography.Text>
+              )}
+            </div>
+            <Space wrap size={6}>
+              {canWrite && node?.online && (
+                <Button size="small" icon={<FileTextOutlined />} onClick={() => setLogsOpen(true)}>
+                  远程日志
                 </Button>
+              )}
+              {canWrite && (
+                <Button
+                  size="small"
+                  icon={<ApiOutlined />}
+                  onClick={() =>
+                    node?.provisioned
+                      ? modal.confirm({
+                          title: '轮换 Node Agent 凭据？',
+                          content: '旧连接将失效，需要用新配置更新目标机 /etc/opspilot-agent/agent.yaml。',
+                          okText: '确认轮换',
+                          onOk: provisionAgent,
+                        })
+                      : void provisionAgent()
+                  }
+                >
+                  {node?.provisioned ? '轮换 Agent' : '接入 Agent'}
+                </Button>
+              )}
+              <Button size="small" onClick={() => setDetailsOpen(true)}>
+                完整态势
+              </Button>
+            </Space>
+          </div>
+
+          <div className="ops-home-focus-grid">
+            <Card
+              size="small"
+              className="ops-focus-topo-card"
+              title={
+                <Space size={8} wrap>
+                  <DeploymentUnitOutlined />
+                  <span>实时链路拓扑</span>
+                  {topologyUpdatedAt && <span className="muted">更新 {formatTime(topologyUpdatedAt)}</span>}
+                </Space>
+              }
+              extra={
                 <Button
                   size="small"
                   type="link"
                   icon={<RobotOutlined />}
-                  onClick={() => triggerCopilot(`请结合 ${currentSite.name} 当前拓扑和容器状态，评估潜在单点或配置风险。`, true)}
+                  onClick={() =>
+                    triggerCopilot(`请结合 ${currentSite.name} 当前拓扑和容器状态，评估潜在单点或配置风险。`, true)
+                  }
                 >
                   拓扑体检
                 </Button>
-              </Space>
-            }
-          >
-            <SiteTopologyGraph
-              siteName={currentSite.name}
-              siteUrl={currentSite.url}
-              latestProbe={latestProbe}
-              node={node}
-              topology={activeTopology}
-              containers={containers}
-              dependencies={currentSite.dependencies}
-              techTags={[currentSite.framework, currentSite.deployment, currentSite.database, currentSite.versions].filter(
-                (val): val is string => Boolean(val),
-              )}
-              showContainerList={false}
-            />
-          </Card>
-
-          <Card
-            size="small"
-            className="ops-focus-slow-card"
-            title={
-              <Space size={8}>
-                <CodeOutlined />
-                <span>慢请求 P95 拆解 · {currentSite.name}</span>
-              </Space>
-            }
-            extra={
-              node?.online && canWrite ? (
-                <Button
-                  size="small"
-                  icon={<ReloadOutlined />}
-                  loading={refreshingSlow}
-                  onClick={() => void refreshSlowMetrics()}
-                >
-                  采集慢请求
-                </Button>
-              ) : null
-            }
-          >
-            {(() => {
-              const focusHttp = httpStats || fleet.find(item => item.id === currentSite.id)?.http;
-              const focusSlow = focusHttp?.slow_routes || [];
-              if (focusSlow.length > 0) {
-                return (
-                  <SlowRoutesBarList
-                    httpStats={focusHttp}
-                    slowRoutes={focusSlow}
-                    onAskCopilot={row =>
-                      triggerCopilot(
-                        `接口 ${row.path} 当前 P95 为 ${row.p95_seconds.toFixed(3)} 秒${
-                          typeof row.upstream_fraction === 'number'
-                            ? `（上游耗时占比 ${Math.round(row.upstream_fraction * 100)}%）`
-                            : ''
-                        }，请帮我分析性能瓶颈与具体优化方向。`,
-                        true,
-                      )
-                    }
-                  />
-                );
               }
-              return (
-                <div className="v2-placeholder-box">
-                  <p className="muted">
-                    {node?.online && canWrite
-                      ? '点击右上角「采集慢请求」或直接提问运维助手，将从 Nginx 访问日志提取 P95/P99 与上游耗时占比。'
-                      : '接入在线 Node Agent 并配置 nginx_access 日志源后，可在此实时拆解慢接口耗时瓶颈。'}
-                  </p>
-                  {node?.online && canWrite && (
-                    <Button
-                      size="small"
-                      type="primary"
-                      ghost
-                      icon={<RobotOutlined />}
-                      onClick={() => triggerCopilot(`请分析 ${currentSite.name} 当前最慢接口及耗时分布。`, true)}
-                    >
-                      让助手分析慢接口
-                    </Button>
-                  )}
-                </div>
-              );
-            })()}
-          </Card>
+            >
+              <SiteTopologyGraph
+                siteName={currentSite.name}
+                siteUrl={currentSite.url}
+                latestProbe={latestProbe}
+                node={node}
+                topology={activeTopology}
+                containers={containers}
+                dependencies={currentSite.dependencies}
+                techTags={[
+                  currentSite.framework,
+                  currentSite.deployment,
+                  currentSite.database,
+                  currentSite.versions,
+                ].filter((val): val is string => Boolean(val))}
+                showContainerList={false}
+              />
+            </Card>
+
+            <Card
+              size="small"
+              className="ops-focus-slow-card"
+              title={
+                <Space size={8}>
+                  <CodeOutlined />
+                  <span>慢请求 P95 拆解</span>
+                </Space>
+              }
+              extra={
+                node?.online && canWrite ? (
+                  <Button
+                    size="small"
+                    icon={<ReloadOutlined />}
+                    loading={refreshingSlow}
+                    onClick={() => void refreshSlowMetrics()}
+                  >
+                    采集慢请求
+                  </Button>
+                ) : null
+              }
+            >
+              {(() => {
+                const focusHttp = httpStats || fleet.find(item => item.id === currentSite.id)?.http;
+                const focusSlow = focusHttp?.slow_routes || [];
+                if (focusSlow.length > 0) {
+                  return (
+                    <SlowRoutesBarList
+                      httpStats={focusHttp}
+                      slowRoutes={focusSlow}
+                      onAskCopilot={row =>
+                        triggerCopilot(
+                          `接口 ${row.path} 当前 P95 为 ${row.p95_seconds.toFixed(3)} 秒${
+                            typeof row.upstream_fraction === 'number'
+                              ? `（上游耗时占比 ${Math.round(row.upstream_fraction * 100)}%）`
+                              : ''
+                          }，请帮我分析性能瓶颈与具体优化方向。`,
+                          true,
+                        )
+                      }
+                    />
+                  );
+                }
+                return (
+                  <div className="v2-placeholder-box">
+                    <p className="muted">
+                      {node?.online && canWrite
+                        ? '点击右上角「采集慢请求」或直接提问运维助手，将从 Nginx 访问日志提取 P95/P99 与上游耗时占比。'
+                        : '接入在线 Node Agent 并配置 nginx_access 日志源后，可在此实时拆解慢接口耗时瓶颈。'}
+                    </p>
+                    {node?.online && canWrite && (
+                      <Button
+                        size="small"
+                        type="primary"
+                        ghost
+                        icon={<RobotOutlined />}
+                        onClick={() => triggerCopilot(`请分析 ${currentSite.name} 当前最慢接口及耗时分布。`, true)}
+                      >
+                        让助手分析慢接口
+                      </Button>
+                    )}
+                  </div>
+                );
+              })()}
+            </Card>
+          </div>
         </section>
+      )}
+
+      {!!activity.length && (
+        <Card
+          size="small"
+          title="最近运维动态"
+          extra={
+            <Button type="link" size="small" onClick={() => navigate('/events')}>
+              查看事件中心
+            </Button>
+          }
+        >
+          <div className="v2-activity-list">
+            {activity.slice(0, 5).map(item => (
+              <div className="v2-activity-row" key={item.id}>
+                <Tag>{item.siteName}</Tag>
+                <strong>{item.detail.title || item.detail.label || activityLabels[item.kind] || item.kind}</strong>
+                <time>{formatTime(item.at)}</time>
+              </div>
+            ))}
+          </div>
+        </Card>
       )}
       <Drawer title={currentSite?`${currentSite.name} · 站点态势`:'站点态势'} open={detailsOpen} onClose={()=>setDetailsOpen(false)} size="large" destroyOnHidden>
           <div className="v2-telemetry-col">
@@ -773,10 +839,12 @@ export default function Home({
                   description="还没有纳管任何网站。登记首个 Nginx + Docker Compose 站点后，即可实时观测水位、拓扑与 AI 自动排障。"
                 >
                   <Space>
-                    <Button type="primary" disabled={!canWrite} onClick={() => setRegisterOpen(true)}>
-                      登记第一个站点
-                    </Button>
-                    <Button onClick={() => navigate('/knowledge')}>浏览 20 篇排障手册</Button>
+                    {canWrite && (
+                      <Button type="primary" onClick={() => setRegisterOpen(true)}>
+                        登记第一个站点
+                      </Button>
+                    )}
+                    <Button onClick={() => navigate('/knowledge')}>浏览排障手册</Button>
                   </Space>
                 </Empty>
               </Card>
@@ -851,11 +919,11 @@ export default function Home({
                     extra={
                       metrics ? (
                         <Tag color="green">每 10s 心跳</Tag>
-                      ) : (
-                        <Button size="small" type="link" disabled={!canWrite} onClick={() => void provisionAgent()}>
+                      ) : canWrite ? (
+                        <Button size="small" type="link" onClick={() => void provisionAgent()}>
                           去接入
                         </Button>
-                      )
+                      ) : null
                     }
                   >
                     {metrics ? (

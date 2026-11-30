@@ -117,7 +117,7 @@ test('v2.1 首页下钻、四种助手形态与访客只读态', async ({browser
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog',{name:/站点态势/})).toBeHidden();
 
-  await page.getByRole('button',{name:'打开运维助手',exact:true}).click();
+  await page.getByRole('button',{name:'智能维护助手',exact:true}).click();
   await expect(page.getByLabel('助手绑定站点')).toBeVisible();
   await page.getByLabel('给维护助手发消息').fill('请查看当前站点接口耗时与水位情况');
   await page.getByRole('button', {name: '发送', exact: true}).click();
@@ -150,13 +150,13 @@ test('v2.1 首页下钻、四种助手形态与访客只读态', async ({browser
       await guestPage.getByRole('button', {name: '访客直接进入', exact: true}).click();
       await expect(guestPage.getByText('当前为访客浏览模式', {exact: false})).toBeVisible({timeout: 15000});
       await expect(guestPage.getByLabel('站点 SLA 脉冲条')).toBeVisible();
-      await expect(guestPage.getByRole('button', {name: /登记站点/})).toBeDisabled();
-      await guestPage.getByRole('button',{name:'打开运维助手',exact:true}).click();
+      await expect(guestPage.getByRole('button', {name: /接入新服务器/})).toHaveCount(0);
+      await guestPage.getByRole('button',{name:'智能维护助手',exact:true}).click();
       await expect(guestPage.getByRole('switch',{name:'只分析'})).toBeDisabled();
       await expect(guestPage.getByRole('switch',{name:'只分析'})).toBeChecked();
       await guestPage.goto('/managed?view=incidents');
       await expect(guestPage.getByRole('tab', {name: '告警与审批'})).toBeVisible();
-      await expect(guestPage.getByRole('button', {name: '租户凭据'})).toBeDisabled();
+      await expect(guestPage.getByRole('button', {name: '租户凭据'})).toHaveCount(0);
     } finally {
       await guestContext.close();
     }

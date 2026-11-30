@@ -13,7 +13,7 @@ def readable_namespaces(user):
     return (user.tenant_id, personal_namespace(user.user_id))
 
 
-def kb_fingerprint(db, user):
+def kb_summary(db, user):
     from app.services.official_library import BY_ID, OFFICIAL_TENANT
 
     rows = db.query(Document.id, Document.active_version_id).filter(
@@ -24,4 +24,8 @@ def kb_fingerprint(db, user):
     ).order_by(Document.id).all()
     payload = json.dumps([(doc_id, version or hashlib.sha256(BY_ID.get(doc_id, {}).get(
         "content", "").encode()).hexdigest()) for doc_id, version in rows], separators=(",", ":"))
-    return hashlib.sha256(payload.encode()).hexdigest()[:8]
+    return {"version": hashlib.sha256(payload.encode()).hexdigest()[:8], "doc_count": len(rows)}
+
+
+def kb_fingerprint(db, user):
+    return kb_summary(db, user)["version"]

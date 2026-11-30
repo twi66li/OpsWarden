@@ -224,7 +224,7 @@ small, .muted { color: var(--text-3); font-size: 12px; }
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; }
 }
 
-/* 居中的登录与注册表单，为确认密码和隐私说明保留相同高度。 */
+/* 居中的登录表单。 */
 .mono { font-family:var(--mono); }
 .home-ledger-grid { display:grid; grid-template-columns:minmax(0,1fr) 260px; align-items:start; gap:36px; }
 .home-ledger, .home-overview { min-width:0; }

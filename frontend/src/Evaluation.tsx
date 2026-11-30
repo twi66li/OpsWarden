@@ -39,7 +39,7 @@ export default function Evaluation({demo=false}:{demo?:boolean}) {
     return () => {active = false;};
   }, [runId,showRuns]);
   const questions = report?.questions.filter(item => `${item.id} ${item.question}`.toLowerCase().includes(query.toLowerCase())) || [];
-  return <div className="page-stack"><div className="page-title"><h2>评测记录</h2></div>
+  return <div className="page-stack"><div className="page-title"><div><h2>效果评测中心</h2><p>检索召回率基线、Token 节省与自愈审批统计</p></div></div>
     {overviewError&&<Alert type="error" title={overviewError}/>}
     <div className="operations-two-col">
       <Card title="冻结离线检索基线" loading={!overview&&!overviewError}>

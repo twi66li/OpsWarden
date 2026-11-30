@@ -1,9 +1,9 @@
-import { Button, Card, Empty, Progress, Space, Tag } from 'antd';
+import { Button, Card, Empty, Progress, Space } from 'antd';
 import {
   AlertOutlined,
   ArrowRightOutlined,
+  BookOutlined,
   CloudServerOutlined,
-  HeartOutlined,
   RobotOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
@@ -42,6 +42,7 @@ export default function SiteFleet({
   sites,
   incidents,
   selectedSiteId,
+  canWrite = true,
   onSelectSite,
   onDetail,
   onOpenIncident,
@@ -52,6 +53,7 @@ export default function SiteFleet({
   sites: FleetSite[];
   incidents: ManagedIncident[];
   selectedSiteId?: string;
+  canWrite?: boolean;
   onSelectSite?: (siteId: string) => void;
   onDetail: (siteId: string) => void;
   onOpenIncident?: (incidentId: string) => void;
@@ -95,11 +97,9 @@ export default function SiteFleet({
             ? '外部探针异常'
             : degraded
               ? '上游慢响应退化'
-              : site.node?.online
-                ? '双通道健康'
-                : latest && state(latest) === 'normal'
-                  ? '外部探针正常'
-                  : '等待采集';
+              : uptime !== null
+                ? `近 32 次 SLA ${uptime.toFixed(1)}%`
+                : '等待首次采样';
 
     return {
       ...site,
@@ -128,7 +128,7 @@ export default function SiteFleet({
         {[
           {
             label: 'Node Agent 在线',
-            value: `${control.online ?? online}/${control.total ?? agentCount}`,
+            value: `${control.online ?? online} / ${control.total ?? agentCount}`,
             sub: '节点管理 · 出站 WSS',
             icon: <CloudServerOutlined />,
             to: '/nodes',
@@ -143,64 +143,72 @@ export default function SiteFleet({
             tone: rows.some(row => row.abnormal) || pendingApprovals ? 'err' : 'ok',
           },
           {
-            label: '知识库版本',
-            value: control.kb_version || '—',
-            sub: '当前可见的生效文档',
-            icon: <HeartOutlined />,
+            label: '知识库',
+            value: control.kb_doc_count !== undefined ? `${control.kb_doc_count} 篇` : (control.kb_version || '—'),
+            sub: control.kb_version ? `指纹 ${control.kb_version} · 混合检索` : '生效排障文档',
+            icon: <BookOutlined />,
             to: '/knowledge?tab=hybrid',
             tone: 'accent',
           },
           {
             label: '今日 Token',
-            value: control.tokens?.toLocaleString() || '—',
+            value: control.tokens?.toLocaleString() ?? '0',
             sub: control.daily_token_limit ? `日额度 ${control.daily_token_limit.toLocaleString()}` : '查看模型账本',
             icon: <RobotOutlined />,
             to: '/aiops/config',
             tone: 'accent',
           },
         ].map((kpi, index) => (
-          <Link key={kpi.to} to={kpi.to} className="ops-kpi-link"><Card className={`fleet-kpi fleet-kpi-${index} is-${kpi.tone}`}>
-            <span className="fleet-kpi-icon">{kpi.icon}</span>
-            <span className="fleet-kpi-label">{kpi.label}</span>
-            <strong className="mono">{kpi.value}</strong>
-            <span className="fleet-kpi-sub mono">{kpi.sub}</span>
-            {index===3&&!!control.daily_token_limit&&<Progress showInfo={false}
-              percent={Math.min(100,100*(control.tokens||0)/control.daily_token_limit)} size="small"/>}
-          </Card></Link>
+          <Link key={kpi.to} to={kpi.to} className="ops-kpi-link">
+            <Card className={`fleet-kpi fleet-kpi-${index} is-${kpi.tone}`}>
+              <span className="fleet-kpi-icon">{kpi.icon}</span>
+              <span className="fleet-kpi-label">{kpi.label}</span>
+              <strong>{kpi.value}</strong>
+              <span className="fleet-kpi-sub">{kpi.sub}</span>
+              {index === 3 && !!control.daily_token_limit && (
+                <Progress
+                  showInfo={false}
+                  percent={Math.min(100, (100 * (control.tokens || 0)) / control.daily_token_limit)}
+                  size="small"
+                />
+              )}
+            </Card>
+          </Link>
         ))}
       </section>
 
       {priority}
 
-      {/* 高密度双通道 SRE 站点态势卡片网格 */}
+      {/* 精简双通道站点态势卡片网格 */}
       <section className="fleet-sites ops-sre-grid" aria-label="站点健康态势">
         {rows.map(row => {
           const isSelected = selectedSiteId === row.id;
           const cardTone = row.abnormal ? 'err' : row.degraded ? 'warn' : row.healthy ? 'ok' : 'muted';
           const probeState = row.latest ? state(row.latest) : 'unknown';
           const probeText = row.latest?.http_status
-            ? `HTTP ${row.latest.http_status}${typeof row.latest.elapsed_ms === 'number' ? ` (${Math.round(row.latest.elapsed_ms)}ms)` : ''}`
+            ? `HTTP ${row.latest.http_status}${typeof row.latest.elapsed_ms === 'number' ? ` · ${Math.round(row.latest.elapsed_ms)}ms` : ''}`
             : row.latest?.timed_out
               ? '请求超时'
               : probeState === 'normal'
-                ? '探针正常'
+                ? '响应正常'
                 : probeState === 'abnormal'
-                  ? '探针异常'
+                  ? '响应异常'
                   : '待采样';
           const probeTone =
             probeState === 'abnormal' ? 'err' : row.degraded ? 'warn' : probeState === 'normal' ? 'ok' : 'muted';
           const agentTone = row.node?.online ? 'ok' : row.node?.provisioned ? 'err' : 'muted';
           const agentText = row.node?.online
-            ? `WSS 在线${row.node.last_heartbeat_at ? ` · ${formatTime(row.node.last_heartbeat_at)}` : ''}`
+            ? `在线${row.node.last_heartbeat_at ? ` · ${formatTime(row.node.last_heartbeat_at)}` : ''}`
             : row.node?.provisioned
-              ? 'Agent 离线'
-              : '未接入 Agent';
+              ? '离线'
+              : '未接入';
 
           const metricsList: [string, number | undefined][] = [
             ['CPU', row.node?.metrics?.cpu_pct],
             ['内存', row.node?.metrics?.mem_pct],
             ['磁盘', row.node?.metrics?.disk_pct],
           ];
+          const muted = Boolean(row.guardrails?.mute_until && Date.parse(row.guardrails.mute_until) > Date.now());
 
           return (
             <div
@@ -212,81 +220,106 @@ export default function SiteFleet({
                 <div className="ops-site-card-title">
                   <div className="ops-site-name-row">
                     <strong>{row.name}</strong>
-                    {row.uptime !== null && <span className="ops-uptime-chip mono">SLA {percent(row.uptime)}</span>}
                   </div>
-                  <div className={`ops-site-verdict mono is-${cardTone}`}>判定: {row.verdict}</div>
+                  <div className={`ops-site-verdict is-${cardTone}`}>{row.verdict}</div>
                 </div>
-                <span className={`ops-status-pill is-${cardTone}`}>
-                  <i className="ops-status-dot" />
-                  {row.abnormal ? '告警异常' : row.degraded ? '慢响应' : row.healthy ? '运行健康' : '待采样'}
-                </span>
+                <div className="ops-site-badges">
+                  {row.guardrails &&
+                    (canWrite ? (
+                      <button
+                        type="button"
+                        className={`ops-autonomy-chip ${muted ? 'is-muted' : ''}`}
+                        title="配置自治等级、维护静默与 AI 运维须知"
+                        onClick={e => {
+                          e.stopPropagation();
+                          onGuardrails?.(row.id);
+                        }}
+                      >
+                        {row.guardrails.autonomy_level}
+                        {muted ? ' · 静默' : ''}
+                      </button>
+                    ) : (
+                      <span className={`ops-autonomy-chip ${muted ? 'is-muted' : ''}`} title="站点自治等级">
+                        {row.guardrails.autonomy_level}
+                      </span>
+                    ))}
+                  <span className={`ops-status-pill is-${cardTone}`}>
+                    <i className="ops-status-dot" />
+                    {row.abnormal ? '告警异常' : row.degraded ? '慢响应' : row.healthy ? '运行健康' : '待采样'}
+                  </span>
+                </div>
               </div>
 
-              {row.guardrails&&<div className="ops-site-guardrails">
-                <Space wrap size={4}><Tag>{row.guardrails.autonomy_level}</Tag>
-                  {row.guardrails.mute_until&&Date.parse(row.guardrails.mute_until)>Date.now()&&<Tag color="gold">维护静默</Tag>}
-                  <Button type="link" size="small" onClick={e=>{e.stopPropagation();onGuardrails?.(row.id);}}>自治与静默</Button>
-                </Space>
-                {row.guardrails.ops_notes&&<p className="muted" title={row.guardrails.ops_notes}>{row.guardrails.ops_notes}</p>}
-              </div>}
+              {row.guardrails?.ops_notes && (
+                <div className="ops-site-note" title={row.guardrails.ops_notes}>
+                  <span>AI 须知</span>
+                  <p>{row.guardrails.ops_notes}</p>
+                </div>
+              )}
 
-              {/* 双通道实时状态条 */}
-              <div className="ops-dual-channels mono">
-                <div className={`ops-channel-row is-${probeTone}`}>
+              {/* 双通道核心指标（紧凑两列） */}
+              <div className="ops-site-kv">
+                <div className={`ops-kv-item is-${probeTone}`}>
                   <span>外部 HTTP 探针</span>
                   <strong>{probeText}</strong>
                 </div>
-                <div className={`ops-channel-row is-${agentTone}`}>
+                <div className={`ops-kv-item is-${agentTone}`}>
                   <span>Node Agent</span>
                   <strong>{agentText}</strong>
                 </div>
               </div>
 
-              {/* 宿主机三列紧凑水位条 */}
-              <div className="ops-metrics-row">
-                {metricsList.map(([label, value]) => {
-                  const pct = row.node?.online && typeof value === 'number' ? Math.min(100, Math.max(0, value)) : null;
-                  const tone = pct === null ? 'muted' : barTone(pct);
-                  return (
-                    <div key={label} className="ops-metric-col">
-                      <div className="ops-metric-head mono">
-                        <span>{label}</span>
-                        <strong>{pct === null ? '—' : `${pct.toFixed(0)}%`}</strong>
-                      </div>
-                      <div className="ops-metric-track">
-                        <div className={`ops-metric-fill is-${tone}`} style={{ width: `${pct ?? 0}%` }} />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* 白名单容器与慢接口速览 */}
-              <div className="ops-site-containers">
-                <div className="ops-site-sec-label">
-                  <span>白名单容器</span>
-                  <span className="mono">
-                    {row.slowTop ? `最慢 P95 ${row.slowTop.p95_seconds.toFixed(2)}s` : `${row.containers.filter(c => c.status === 'running').length}/${row.containers.length} 运行`}
-                  </span>
-                </div>
-                {row.containers.length > 0 ? (
-                  <div className="ops-container-chips mono">
-                    {row.containers.slice(0, 4).map(c => {
-                      const ok = c.status === 'running';
+              {/* 仅在 Agent 在线时展示宿主机水位和容器芯片，未接入时不画空进度条 */}
+              {row.node?.online ? (
+                <>
+                  <div className="ops-metrics-row">
+                    {metricsList.map(([label, value]) => {
+                      const pct = typeof value === 'number' ? Math.min(100, Math.max(0, value)) : null;
+                      const tone = pct === null ? 'muted' : barTone(pct);
                       return (
-                        <span key={c.name} className={`ops-container-chip ${ok ? 'is-ok' : 'is-err'}`}>
-                          <i />
-                          {`${c.name} · ${c.oom_killed ? 'OOM' : c.status}`}
-                        </span>
+                        <div key={label} className="ops-metric-col">
+                          <div className="ops-metric-head">
+                            <span>{label}</span>
+                            <strong>{pct === null ? '—' : `${pct.toFixed(0)}%`}</strong>
+                          </div>
+                          <div className="ops-metric-track">
+                            <div className={`ops-metric-fill is-${tone}`} style={{ width: `${pct ?? 0}%` }} />
+                          </div>
+                        </div>
                       );
                     })}
                   </div>
-                ) : (
-                  <div className="ops-container-empty mono">
-                    {row.node?.online ? '未配置白名单容器' : '接入 Node Agent 后实时上报容器状态'}
-                  </div>
-                )}
-              </div>
+                  {row.containers.length > 0 && (
+                    <div className="ops-site-containers">
+                      <div className="ops-site-sec-label">
+                        <span>白名单容器</span>
+                        <span>
+                          {row.slowTop
+                            ? `最慢 P95 ${row.slowTop.p95_seconds.toFixed(2)}s`
+                            : `${row.containers.filter(c => c.status === 'running').length}/${row.containers.length} 运行`}
+                        </span>
+                      </div>
+                      <div className="ops-container-chips">
+                        {row.containers.slice(0, 4).map(c => {
+                          const ok = c.status === 'running';
+                          return (
+                            <span key={c.name} className={`ops-container-chip ${ok ? 'is-ok' : 'is-err'}`}>
+                              <i />
+                              {`${c.name} · ${c.oom_killed ? 'OOM' : c.status}`}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="ops-site-offline-hint">
+                  {row.node?.provisioned
+                    ? 'Node Agent 已离线，主机水位与容器状态暂不可用'
+                    : '仅外部探针监测 · 接入 Node Agent 后上报主机与容器状态'}
+                </div>
+              )}
 
               {/* 底栏操作动作 */}
               <div className="ops-site-card-foot" onClick={e => e.stopPropagation()}>
@@ -330,7 +363,7 @@ export default function SiteFleet({
       </section>
 
       {!!rows.length && (
-        <Card size="small" title="站点 SLA 脉冲" extra={<Tag className="mono">近 32 个探针样本 · 目标 99.9%</Tag>}>
+        <Card size="small" title="站点 SLA 脉冲" extra={<span className="muted">近 32 次探针 · 目标 99.9%</span>}>
           <div className="sla-list" aria-label="站点 SLA 脉冲条">
             {rows.map(row => (
               <div className="sla-row" key={row.id}>
@@ -350,10 +383,7 @@ export default function SiteFleet({
                     <span className="muted">待采样</span>
                   )}
                 </div>
-                <Space wrap size={6}>
-                  <strong className="mono">{percent(row.uptime)}</strong>
-                  <Tag>目标 99.9%</Tag>
-                </Space>
+                <span className="sla-pct">{percent(row.uptime)}</span>
               </div>
             ))}
           </div>

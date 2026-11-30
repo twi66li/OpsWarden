@@ -220,15 +220,17 @@ export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
 
   return (
     <div className="page-stack">
-      <PageHero title="站点运维" icon={<RadarChartOutlined/>} description="查看站点运行指标、告警和自愈审批。" actions={<Space wrap>
+      <PageHero title="站点运维" description="查看站点运行指标、告警历史与受控自愈审批。" actions={<Space wrap>
           <Button icon={<RobotOutlined/>} disabled={!siteId} onClick={()=>openAssistant({
             siteId,incidentId:incident?.id,snapshotId:incident?.snapshot_available?incident.id:undefined,telemetry:true,
             question:incident?`请分析告警「${incident.classification}」的原因和待核对证据。`:undefined,
           })}>交给助手</Button>
-          <Button disabled={readOnly || !node?.online} onClick={() => setLogsOpen(true)}>
-            远程日志
-          </Button>
-          <Button disabled={readOnly} onClick={() => setSettings(true)}>租户凭据</Button>
+          {!readOnly && node?.online && (
+            <Button onClick={() => setLogsOpen(true)}>远程日志</Button>
+          )}
+          {!readOnly && (
+            <Button onClick={() => setSettings(true)}>租户凭据</Button>
+          )}
         </Space>}/>
       {error && <Alert type="error" title={error} closable onClose={() => setError('')} />}
       <Tabs
@@ -243,9 +245,11 @@ export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
                 <Card
                   title="纳管站点"
                   extra={
-                    <Button type="primary" disabled={readOnly} onClick={() => setRegistration(true)}>
-                      登记站点
-                    </Button>
+                    !readOnly ? (
+                      <Button type="primary" onClick={() => setRegistration(true)}>
+                        登记站点
+                      </Button>
+                    ) : null
                   }
                 >
                   {sites.length ? (
@@ -261,20 +265,21 @@ export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
                       <Tag color={node?.online ? 'green' : 'default'}>
                         {node?.online ? 'Agent 在线' : node?.provisioned ? 'Agent 离线' : '等待接入'}
                       </Tag>
-                      <Button
-                        disabled={readOnly || !site}
-                        onClick={() =>
-                          node?.provisioned
-                            ? modal.confirm({
-                                title: '轮换 Agent 凭据',
-                                content: '需更新站点上的 agent.yaml。',
-                                onOk: provision,
-                              })
-                            : void provision()
-                        }
-                      >
-                        {node?.provisioned ? '轮换接入凭据' : '生成 Agent 配置'}
-                      </Button>
+                      {!readOnly && site && (
+                        <Button
+                          onClick={() =>
+                            node?.provisioned
+                              ? modal.confirm({
+                                  title: '轮换 Agent 凭据',
+                                  content: '需更新站点上的 agent.yaml。',
+                                  onOk: provision,
+                                })
+                              : void provision()
+                          }
+                        >
+                          {node?.provisioned ? '轮换接入凭据' : '生成 Agent 配置'}
+                        </Button>
+                      )}
                       {site?.url && <Typography.Text type="secondary">{site.url}</Typography.Text>}
                     </Space>
                   ) : (

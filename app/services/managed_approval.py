@@ -144,7 +144,8 @@ def decide(container, db, ticket_id, user, approved):
     if result is None:
         raise HTTPException(404, "审批单不存在")
     ticket, incident = result
-    require_writes(db, user.tenant_id)
+    if approved:
+        require_writes(db, user.tenant_id)
     if ticket.status != "pending":
         if ticket.decided_by and approved != (ticket.status != "rejected"):
             raise HTTPException(409, "已有审批决定，请刷新工单")

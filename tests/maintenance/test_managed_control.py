@@ -43,12 +43,17 @@ def test_emergency_stop_hard_blocks_approval_and_dispatch(client):
     tenant, _, incident = make_incident(site)
     ticket = managed_approval._create(get_container(), incident, "restart_container", {"target": "app"}, "before")
     assert ticket["status"] == "pending"
+    _, _, reject_incident = make_incident(site)
+    reject_ticket = managed_approval._create(get_container(), reject_incident, "restart_container",
+                                             {"target": "app"}, "before")
     settings = ROOT + "/settings"
     assert client.put(settings, headers=guest, json={"global_readonly": True}).status_code == 403
     assert client.put(settings, headers=owner, json={"global_readonly": True}).json()["global_readonly"]
     assert not client.get(settings, headers=outsider).json()["global_readonly"]
     assert client.post(f"{ROOT}/approvals/{ticket['id']}/decision", headers=owner,
                        json={"approved": True}).status_code == 423
+    assert client.post(f"{ROOT}/approvals/{reject_ticket['id']}/decision", headers=owner,
+                       json={"approved": False}).json()["status"] == "rejected"
 
     async def dispatch():
         async def unexpected_frame(_frame):

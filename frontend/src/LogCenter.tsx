@@ -76,8 +76,8 @@ export default function LogCenter({readOnly}:{readOnly:boolean}) {
     return text.split(new RegExp(`(${literal})`,'gi')).map((part,index)=>index%2?<mark key={index}>{part}</mark>:part);
   }
   return <div className="page-stack v21-page">
-    <PageHero title="日志中心" icon={<FileSearchOutlined/>} description="查看已脱敏的网关日志，筛选后直接交给助手。"/>
-    {!readOnly&&site&&!incident&&<Link to={`/managed?view=operations&site=${encodeURIComponent(site.id)}`}>查看站点历史与采集</Link>}
+    <PageHero title="日志查询" description="查看已脱敏的网关日志，筛选后直接交给助手诊断。"
+      actions={!readOnly&&site&&!incident?<Link to={`/managed?view=operations&site=${encodeURIComponent(site.id)}`}>查看站点历史与采集</Link>:undefined}/>
     {incident&&<Alert type="info" title="故障证据快照" description={snapshot?
       `${formatTime(snapshot.from)} 至 ${formatTime(snapshot.until)}`:undefined}
       action={<Link to={`/managed?incident=${encodeURIComponent(incident)}`}>返回告警</Link>}/>}
@@ -89,25 +89,27 @@ export default function LogCenter({readOnly}:{readOnly:boolean}) {
         : [{value:'nginx_error',label:'Nginx 错误日志'},{value:'nginx_access',label:'Nginx 访问日志'}]}/>
       {!incident&&<><Select aria-label="日志行数" value={size} onChange={setSize} options={[50,100,200].map(value=>({value,label:`${value} 行`}))}/>
       <Button icon={<ReloadOutlined/>} loading={loading} disabled={!canRead} onClick={()=>setRefresh(value=>value+1)}>刷新</Button>
-      <label><Switch size="small" aria-label="自动刷新日志" checked={polling} disabled={readOnly||!canRead} onChange={setPolling}/> 每 10 秒刷新</label></>}
+      {!readOnly&&canRead&&<label><Switch size="small" aria-label="自动刷新日志" checked={polling} onChange={setPolling}/> 每 10 秒刷新</label>}</>}
     </div></Card>
-    {readOnly&&<Alert type="info" title="访客可查看演示日志样本"/>}
+    {readOnly&&<div className="ops-guest-inline"><i className="ops-guest-inline-dot" aria-hidden="true"/><span>访客模式可查看演示日志样本。</span></div>}
     {!incident&&!readOnly&&site&&!canRead&&<Alert type="warning" title="站点 Agent 离线，实时日志不可用"/>}
     {snapshotLog?.reason&&<Alert type="info" title={snapshotLog.reason}/>}
     {error&&<Alert type="error" title={error}/>}
-    <Card title="日志记录" extra={<Tag>{filtered.length} 行 · 已脱敏</Tag>}>
+    <Card title="日志记录" extra={<Space size={8}>
+      <Tag>{filtered.length} 行 · 已脱敏</Tag>
+      {!!excerpt&&<>
+        <Button size="small" icon={<CopyOutlined/>} onClick={()=>void copyText(excerpt).then(()=>message.success('已复制日志')).catch(e=>message.error(e.message))}>复制</Button>
+        <Button size="small" type="primary" icon={<RobotOutlined/>} onClick={()=>open({siteId:snapshot?.site_id||site?.id,telemetry:true,
+          incidentId:incident||undefined,snapshotId:incident||undefined,
+          question:'请根据所选日志判断目前可确认的异常和下一步只读检查。',evidence:incident?undefined:excerpt.slice(-7500)})}>交给助手诊断</Button>
+      </>}
+    </Space>}>
       <div className="operations-filters">
         <Input aria-label="搜索日志" placeholder="查找关键字" maxLength={100} allowClear value={keyword} onChange={e=>setKeyword(e.target.value)}/>
         <Segmented value={level} options={[...filters]} onChange={setLevel}/>
       </div>
       {filtered.length?<div className="log-stream" aria-label="筛选后的日志">{filtered.map(row=><div key={row.index}>
         <span>{row.index+1}</span><code>{highlight(row.text)}</code></div>)}</div>:<Empty description={loading?'正在拉取日志':'暂无符合条件的日志'}/>}
-      <Space wrap className="section-gap">
-        <Button icon={<CopyOutlined/>} disabled={!excerpt} onClick={()=>void copyText(excerpt).then(()=>message.success('已复制日志')).catch(e=>message.error(e.message))}>复制筛选结果</Button>
-        <Button type="primary" icon={<RobotOutlined/>} disabled={!excerpt} onClick={()=>open({siteId:snapshot?.site_id||site?.id,telemetry:true,
-          incidentId:incident||undefined,snapshotId:incident||undefined,
-          question:'请根据所选日志判断目前可确认的异常和下一步只读检查。',evidence:incident?undefined:excerpt.slice(-7500)})}>交给助手诊断</Button>
-      </Space>
     </Card>
   </div>;
 }

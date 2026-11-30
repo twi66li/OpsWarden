@@ -117,9 +117,9 @@ export default function AIOpsConfig({readOnly}:{readOnly:boolean}) {
   },[open]);
   const quotas=[['今日模型额度',config?.usage.tokens],['今日新对话',config?.usage.chats]] as const;
   return <div className="page-stack v21-page">
-    <PageHero title="智能体配置" icon={<SettingOutlined/>} description="查看生效模型、租户凭据和节点动作权限。"
-      actions={<Button icon={<KeyOutlined/>} type="primary" disabled={readOnly} onClick={()=>setOpen(true)}>租户凭据</Button>}/>
-    {readOnly&&<Alert type="info" title="访客只能查看模型额度和节点能力"/>}
+    <PageHero title="模型与系统设置" description="查看生效模型、租户凭据与节点动作权限边界。"
+      actions={!readOnly?<Button icon={<KeyOutlined/>} type="primary" onClick={()=>setOpen(true)}>租户凭据</Button>:undefined}/>
+    {readOnly&&<div className="ops-guest-inline"><i className="ops-guest-inline-dot" aria-hidden="true"/><span>访客模式可查看模型额度和节点能力边界，修改配置需使用普通账号登录。</span></div>}
     {error&&<Alert type="error" title={error}/>}
     <ModelGovernance readOnly={readOnly}/>
     <div className="operations-two-col">

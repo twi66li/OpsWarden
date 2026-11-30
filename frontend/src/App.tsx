@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, App as AntApp, Button, Drawer, Dropdown, Layout, Menu, Space, Spin, Tag } from 'antd';
-import { BookOutlined, CloseOutlined, CommentOutlined, DashboardOutlined, ExperimentOutlined, FileSearchOutlined, GlobalOutlined, LockOutlined, LogoutOutlined, MenuFoldOutlined, MenuOutlined, MenuUnfoldOutlined, PushpinOutlined, RobotOutlined, SettingOutlined, SearchOutlined, SafetyCertificateOutlined, UnorderedListOutlined, UserOutlined } from '@ant-design/icons';
+import { Alert, App as AntApp, Button, Drawer, Dropdown, Layout, Menu, Space, Spin, type MenuProps } from 'antd';
+import { ApiOutlined, AuditOutlined, BarChartOutlined, BookOutlined, BranchesOutlined, CloseOutlined, CloudServerOutlined, CommentOutlined, ControlOutlined, DashboardOutlined, DatabaseOutlined, ExperimentOutlined, FileSearchOutlined, FileTextOutlined, GlobalOutlined, LockOutlined, LogoutOutlined, MenuFoldOutlined, MenuOutlined, MenuUnfoldOutlined, PushpinOutlined, RobotOutlined, SafetyCertificateOutlined, SearchOutlined, SettingOutlined, SlidersOutlined, UnorderedListOutlined, UserOutlined } from '@ant-design/icons';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { api, post, savedAuth, saveAuth, setActivePersonalModel } from './api';
 import type { Auth, Hit, SupportEntry } from './types';
@@ -15,7 +15,6 @@ import Capabilities from './Capabilities';
 import CommandPalette from './CommandPalette';
 import ErrorBoundary from './ErrorBoundary';
 import { BrandMark, ThemeToggleButton } from './themeMode';
-import PageHero from './PageHero';
 import { AssistantContext, type AssistantRequest } from './assistantContext';
 import { ControlContext, type ControlState } from './controlState';
 
@@ -108,14 +107,20 @@ export default function App() {
   useEffect(()=>{if(mobile)setDrawer(false);},[mobile]);
   useEffect(()=>{const key=(event:KeyboardEvent)=>{if(auth&&(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){event.preventDefault();setSearchOpen(value=>!value);}};window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key);},[auth]);
   const allowed = (key:Page) => (key !== 'evaluation' || canReadEvaluation) && (key !== 'operations' || canReadOperations) && (key !== 'investigation' || drillEnabled === true);
-  const icons={home:<DashboardOutlined/>,websites:<GlobalOutlined/>,managed:<SafetyCertificateOutlined/>,issues:<UnorderedListOutlined/>,support:<CommentOutlined/>,knowledge:<BookOutlined/>,investigation:<ExperimentOutlined/>,operations:<SafetyCertificateOutlined/>,evaluation:<FileSearchOutlined/>,aiopsChat:<RobotOutlined/>,aiopsConfig:<SettingOutlined/>,aiopsAudit:<FileSearchOutlined/>,logs:<FileSearchOutlined/>,events:<UnorderedListOutlined/>,nodes:<GlobalOutlined/>,collect:<SettingOutlined/>,rules:<SafetyCertificateOutlined/>,backups:<BookOutlined/>};
-  const item = (key:Page,label=pages[key]) => ({key,label,icon:icons[key]});
-  const group = (key:string,label:string,keys:Page[]) => ({key,label,children:keys.filter(allowed).map(key=>item(key))});
-  const menuItems = [item('home'),group('aiops-domain','AI 智能体',['aiopsChat','knowledge','nodes']),
-    group('observability-domain','日志与采集',['logs','collect']),
-    {key:'alerts-domain',label:'告警与工单',children:[item('rules'),{key:'incidents',label:'告警历史与审批',icon:<SafetyCertificateOutlined/>},item('operations')]},
-    item('backups'),group('system-domain','系统与可观测',['aiopsAudit','evaluation','aiopsConfig','investigation']),
-    group('assets-domain','资产与问题',['websites','issues'])];
+  const icons={home:<DashboardOutlined/>,websites:<GlobalOutlined/>,managed:<CloudServerOutlined/>,issues:<UnorderedListOutlined/>,support:<CommentOutlined/>,knowledge:<BookOutlined/>,investigation:<ExperimentOutlined/>,operations:<AuditOutlined/>,evaluation:<BarChartOutlined/>,aiopsChat:<CommentOutlined/>,aiopsConfig:<SlidersOutlined/>,aiopsAudit:<BranchesOutlined/>,logs:<FileSearchOutlined/>,events:<UnorderedListOutlined/>,nodes:<CloudServerOutlined/>,collect:<ApiOutlined/>,rules:<ControlOutlined/>,backups:<DatabaseOutlined/>};
+  type MenuItem = NonNullable<MenuProps['items']>[number];
+  const item = (key:Page,label=pages[key]): MenuItem => ({key,label,icon:icons[key]});
+  // 按使用频率排序：站点 → 告警 → AI → 观测 → 系统；分组平铺展示，不再需要展开折叠。
+  const section = (key:string,label:string,children:MenuItem[]): MenuItem => ({key,type:'group',label,children});
+  const group = (key:string,label:string,keys:Page[]) => section(key,label,keys.filter(allowed).map(key=>item(key)));
+  const menuItems: MenuProps['items'] = [
+    item('home'),
+    group('assets-domain','站点',['websites','managed','issues']),
+    section('alerts-domain','告警与工单',[item('rules'),{key:'incidents',label:'告警历史与审批',icon:<SafetyCertificateOutlined/>},...(allowed('operations')?[item('operations')]:[])]),
+    group('aiops-domain','AI 与知识',['aiopsChat','knowledge','nodes']),
+    group('observability-domain','日志与采集',['logs','collect','backups']),
+    group('system-domain','系统',['aiopsAudit','evaluation','aiopsConfig','investigation']),
+  ];
   function setPage(target:Page) {navigate(routes[target] || '/'+target);setDrawer(false);}
   const openAssistant = useCallback((request?: AssistantRequest)=>{
     const siteId=request?.siteId || currentSite;
@@ -161,40 +166,35 @@ export default function App() {
   },[]);
   if(!auth)return <AuthPanel signedIn={setAuth}/>;
   const roleLabel=auth.is_guest?'访客':'普通用户';
-  const navigation=<><div className="brand" title="OpsPilot"><BrandMark size={26}/><span className="brand-copy"><strong>OpsPilot</strong><small>一屏观测，全程闭环</small></span></div>
-    <Menu theme="dark" mode="inline" inlineCollapsed={collapsed} defaultOpenKeys={['aiops-domain','observability-domain','alerts-domain','system-domain']} selectedKeys={[plainChat?'aiopsChat':page==='managed'&&new URLSearchParams(location.search).get('view')==='incidents'?'incidents':page]} onClick={({key})=>{if(key==='incidents'){navigate('/managed?view=incidents');setDrawer(false);}else setPage(key as Page);}} items={menuItems}/></>;
+  const navigation=<><div className="brand" title="OpsPilot"><BrandMark size={28}/><span className="brand-copy"><strong>OpsPilot</strong><small>AI 网站守护工作台</small></span></div>
+    <Menu mode="inline" inlineCollapsed={collapsed} selectedKeys={[plainChat?'aiopsChat':page==='managed'&&new URLSearchParams(location.search).get('view')==='incidents'?'incidents':page]} onClick={({key})=>{if(key==='incidents'){navigate('/managed?view=incidents');setDrawer(false);}else setPage(key as Page);}} items={menuItems}/></>;
   return <ControlContext.Provider value={control}><AssistantContext.Provider value={{open:openAssistant,setSite:setAssistantSite}}><Layout className="app-layout ops-v22">
-    {!mobile&&<Layout.Sider width={220} collapsedWidth={64} collapsed={collapsed} className="main-sidebar">{navigation}
-      {!collapsed&&<button type="button" className="ops-sidebar-guard" onClick={()=>setCapabilitiesOpen(true)}>
-        <div className="ops-sidebar-guard-head">
-          <span>控制面安全底座</span>
-          <span className={`ops-guard-pill ${healthy===false?'is-err':'is-ok'}`}>{healthy===false?'异常':'受保护'}</span>
-        </div>
-        <div className="ops-sidebar-guard-rows mono">
-          <div><span>通道模式</span><strong>出站 WSS</strong></div>
-          <div><span>指令护栏</span><strong>shell=False</strong></div>
-          <div><span>变更校验</span><strong>Hash 防漂移</strong></div>
-        </div>
-      </button>}
-      <div className="sidebar-controls"><button className={`capability-trigger ${healthy===false?'unhealthy':''}`} onClick={()=>setCapabilitiesOpen(true)} aria-label="查看能力状态" title="查看能力与连接状态"><span className="status-dot"/><span>{healthy===false?'服务依赖异常':healthy?'服务已就绪':'正在连接服务'}</span></button><Button type="text" aria-label={collapsed?'展开导航':'折叠导航'} title={collapsed?'展开导航':'折叠导航'} icon={collapsed?<MenuUnfoldOutlined/>:<MenuFoldOutlined/>} disabled={windowWidth<=1000} onClick={()=>setNavCollapsed(value=>!value)}/></div></Layout.Sider>}
+    {!mobile&&<Layout.Sider width={224} collapsedWidth={64} collapsed={collapsed} className="main-sidebar">{navigation}
+      <div className="sidebar-controls"><button className={`capability-trigger ${healthy===false?'unhealthy':''}`} onClick={()=>setCapabilitiesOpen(true)} aria-label="查看能力状态" title="查看能力与连接状态"><span className="status-dot"/><span>{healthy===false?'服务依赖异常':healthy?'服务已就绪':'正在连接服务'}</span></button><Button type="text" className="ops-collapse-btn" aria-label={collapsed?'展开导航':'折叠导航'} title={collapsed?'展开导航':'折叠导航'} icon={collapsed?<MenuUnfoldOutlined/>:<MenuFoldOutlined/>} disabled={windowWidth<=1000} onClick={()=>setNavCollapsed(value=>!value)}/></div></Layout.Sider>}
     <Drawer className="navigation-drawer" open={drawer} onClose={()=>setDrawer(false)} placement="left" title="功能导航" size={280} styles={{body:{padding:0,background:'var(--panel)'}}}>{navigation}</Drawer>
-    <Layout><Layout.Header className="app-header"><Space size="middle">{mobile&&<Button type="text" className="navigation-trigger" aria-label="打开功能导航" icon={<MenuOutlined />} onClick={()=>setDrawer(true)} />}{page==='websites'&&resourceId?<nav className="page-breadcrumb" aria-label="面包屑"><Link to="/websites">我的网站</Link><span aria-hidden="true">/</span><strong aria-current="page">{resourceTitle?.id===resourceId?resourceTitle.name:'网站详情'}</strong></nav>:<strong className="header-page-title">{pages[page]}</strong>}</Space>
-      <Button className="global-search-trigger" aria-label="全局搜索" icon={<SearchOutlined/>} onClick={()=>setSearchOpen(true)}><span>搜索网站、问题、资料</span><kbd>Ctrl K</kbd></Button>
-      <Space className="app-header-actions" size="small">
+    <Layout><Layout.Header className="app-header"><Space size="middle" className="app-header-left">{mobile&&<Button type="text" className="navigation-trigger" aria-label="打开功能导航" icon={<MenuOutlined />} onClick={()=>setDrawer(true)} />}{page==='websites'&&resourceId?<nav className="page-breadcrumb" aria-label="面包屑"><Link to="/websites">纳管站点</Link><span aria-hidden="true">/</span><strong aria-current="page">{resourceTitle?.id===resourceId?resourceTitle.name:'网站详情'}</strong></nav>:mobile&&<strong className="header-page-title">{pages[page]}</strong>}
+      <Button className="global-search-trigger" aria-label="全局搜索" icon={<SearchOutlined/>} onClick={()=>setSearchOpen(true)}><span>搜索网站、问题、资料</span><kbd>Ctrl K</kbd></Button></Space>
+      <Space className="app-header-actions" size={6}>
         <div className="ops-header-status">
-          <Link to="/nodes" title={control.last_heartbeat_at?'最近心跳 '+new Date(control.last_heartbeat_at).toLocaleString('zh-CN'):'暂无节点心跳'}>
-            <Tag color={control.online?'green':'default'}>WSS {control.online??'—'}/{control.total??'—'}</Tag></Link>
-          <Link to="/knowledge"><Tag key={control.kb_version} className="ops-kb-version">KB {control.kb_version||'—'}</Tag></Link>
+          <Link to="/nodes" className="ops-status-seg" title={control.last_heartbeat_at?'最近心跳 '+new Date(control.last_heartbeat_at).toLocaleString('zh-CN'):'暂无节点心跳'}>
+            <i className={`ops-live-dot ${control.online?'is-on':''}`}/>
+            <span>Agent {control.online??'—'}/{control.total??'—'}</span>
+          </Link>
+          <span className="ops-status-sep" aria-hidden="true"/>
+          <Link to="/knowledge" className="ops-status-seg ops-kb-version" key={control.kb_version} title={`知识库指纹 ${control.kb_version||'—'}`}>
+            <span>知识库 {control.kb_doc_count!==undefined?`${control.kb_doc_count} 篇`:(control.kb_version||'—')}</span>
+          </Link>
         </div>
-        <Button size="small" aria-label="全局只读急停" aria-pressed={Boolean(control.global_readonly)}
-          danger={control.global_readonly} disabled={!canWrite||control.global_readonly===undefined} onClick={toggleGuard}
-          icon={<LockOutlined/>}><span className="ops-guard-label">{control.global_readonly?'只读中':'急停'}</span></Button>
+        {canWrite&&<Button size="small" className={`ops-guard-btn ${control.global_readonly?'is-locked':''}`} aria-label="全局只读急停" aria-pressed={Boolean(control.global_readonly)}
+          danger={control.global_readonly} disabled={control.global_readonly===undefined} onClick={toggleGuard}
+          icon={<LockOutlined/>}><span className="ops-guard-label">{control.global_readonly?'只读中':'急停'}</span></Button>}
         <ThemeToggleButton compact />
-        <Button className={`assistant-icon ${plainChat?'selected':''}`} aria-label="智能维护助手" title="智能维护助手" type="primary"
-          aria-current={plainChat?'page':undefined} icon={<RobotOutlined aria-hidden="true"/>} onClick={()=>setPage('aiopsChat')}>
-          <span className="assistant-label">智能助手</span>
-        </Button>
         <TodoCenter canWrite={canWrite}/>
+        {/* 唯一的助手入口：普通页面打开上下文抽屉，对话页标记为当前页。 */}
+        <Button className={`assistant-icon ${plainChat?'selected':''}`} aria-label="智能维护助手" title="智能维护助手" type="primary"
+          aria-current={plainChat?'page':undefined} icon={<RobotOutlined aria-hidden="true"/>} onClick={()=>plainChat?undefined:openAssistant()}>
+          <span className="assistant-label">AI 助手</span>
+        </Button>
         <Dropdown trigger={['click']} menu={{items:[
           {key:'identity',label:<span className="account-identity">{auth.username} · {roleLabel}</span>,disabled:true},
           {type:'divider' as const},
@@ -211,7 +211,6 @@ export default function App() {
       </Space>
     </Layout.Header>{control.global_readonly&&<Alert className="ops-readonly-banner" type="warning" showIcon title="租户处于全局只读急停，远程变更与审批已锁定"/>}<div className={`operations-surface ${pinned&&!plainChat?'has-pinned-assistant':''}`}><Layout.Content hidden={plainChat} className={`app-content ${page==='investigation'?'chat-content':''} ${page==='support'||(page==='issues'&&resourceId)?'support-content':''}`}>
       <ErrorBoundary resetKey={location.pathname}><Suspense fallback={<div className="page-loading"><Spin tip="正在加载工作区" /></div>}>
-        {['websites','issues','knowledge','operations'].includes(page)&&!resourceId&&<PageHero title={pages[page]} icon={icons[page]}/> }
         {page==='home'&&<Home navigate={path=>navigate(path)} canWrite={canWrite} openPin={toggleAssistantPin} pinned={pinned}/>}
         {page==='events'&&<EventCenter/>}
         {page==='logs'&&<LogCenter readOnly={!canWrite}/>}
@@ -232,19 +231,17 @@ export default function App() {
       </Suspense></ErrorBoundary>
     </Layout.Content>
     {(assistantMounted || displayAssistant!=='hidden')&&<aside className={`assistant-surface is-${displayAssistant}`} aria-label="OpsPilot 运维助手" hidden={displayAssistant==='hidden'}>
-      <div className="assistant-surface-title"><span><BrandMark size={25}/> <strong>OpsPilot 运维助手</strong></span><Space wrap size={4}>
+      {!plainChat&&<div className="assistant-surface-title"><span><BrandMark size={24}/> <strong>OpsPilot 运维助手</strong></span><Space wrap size={4}>
         {page==='home'&&windowWidth>=1160&&<Button type="text" icon={<PushpinOutlined aria-hidden="true"/>} onClick={toggleAssistantPin}>{pinned?'恢复抽屉':'钉选右侧'}</Button>}
-        {!plainChat&&<Button type="text" onClick={()=>navigate('/aiops/chat'+(assistantThread?'/'+assistantThread:''))}>全屏打开</Button>}
+        <Button type="text" onClick={()=>navigate('/aiops/chat'+(assistantThread?'/'+assistantThread:''))}>全屏打开</Button>
         {displayAssistant==='drawer'&&<Button type="text" icon={<CloseOutlined/>} aria-label="关闭运维助手" onClick={()=>setAssistantOpen(false)}/>}
-      </Space></div>
+      </Space></div>}
       <Suspense fallback={<Spin/>}><AssistantChat id={plainChat?parts[2]:assistantThread} open={id=>{
         setAssistantThread(id);
         if(plainChat)navigate(page==='support'?(id?'/support/chat/'+id:'/support'):(id?'/aiops/chat/'+id:'/aiops/chat'));
       }} model={model} configure={()=>setModelOpen(true)} onSource={setSource} onIssues={id=>navigate('/issues/'+id)}
         request={assistantRequest} contextSite={currentSite} compact={displayAssistant==='pinned'} active={displayAssistant!=='hidden'}/></Suspense>
     </aside>}
-    {!plainChat&&<button type="button" className={`assistant-fab ${page==='support'||(page==='issues'&&resourceId)?'is-on-conversation':''}`}
-      onClick={()=>openAssistant()} aria-label="打开运维助手" title="打开运维助手"><BrandMark size={29}/><i className={healthy?'online':''}/></button>}
   </div></Layout><SourceDrawer hit={source} close={()=>setSource(null)} ask={hit=>{setSource(null);askHere({workflow:'consult',question:`请解释资料「${hit.doc_title}」${hit.applicable_version?`（适用版本 ${hit.applicable_version}）`:''}中的检查方法、适用条件和证据要求。`});}}/><PasswordDialog open={passwordOpen} close={()=>setPasswordOpen(false)} changed={clearAuth}/>
     <Capabilities open={capabilitiesOpen} close={()=>setCapabilitiesOpen(false)} navigate={url=>navigate(url)}/>
     {modelOpen&&<AssistantSettings value={model} save={value=>{setActivePersonalModel(value);setModel(value);setModelOpen(false);}} close={()=>setModelOpen(false)}/>}

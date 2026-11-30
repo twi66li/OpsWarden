@@ -6,6 +6,8 @@ from pathlib import Path
 
 import httpx
 
+from scripts.init_admin import provision_account
+
 
 def main():
     path = Path("/managed/agent.json")
@@ -13,7 +15,8 @@ def main():
         login = {"username": "sandbox-owner", "password": os.environ["SANDBOX_PASSWORD"]}
         response = client.post("/auth/login", json=login)
         if response.status_code == 401:
-            response = client.post("/auth/register", json=login)
+            provision_account(login["username"], login["password"])
+            response = client.post("/auth/login", json=login)
         response.raise_for_status()
         client.headers["Authorization"] = "Bearer " + response.json()["access_token"]
         sites = client.get("/api/support/sites")

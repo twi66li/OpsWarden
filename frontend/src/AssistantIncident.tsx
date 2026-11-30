@@ -39,7 +39,7 @@ export default function AssistantIncident({id, readOnly}: {id: string; readOnly:
       {ticket.status==='pending'&&<Space wrap>
         {readonlyGuard&&<Tag color="gold">全局只读急停</Tag>}
         <Button type="primary" disabled={readOnly||readonlyGuard} onClick={()=>modal.confirm({title:'批准此修复动作？',okText:'确认批准',onOk:()=>decide(true)})}>批准修复</Button>
-        <Button disabled={readOnly||readonlyGuard} onClick={()=>void decide(false)}>拒绝</Button>
+        <Button disabled={readOnly} onClick={()=>void decide(false)}>拒绝</Button>
       </Space>}
       {!!ticket.result?.trace?.length&&<details><summary>查看复测与回滚轨迹</summary><pre className="evidence-lines">{JSON.stringify(ticket.result.trace,null,2)}</pre></details>}
     </>}

@@ -1,6 +1,5 @@
 import {useEffect,useState} from 'react';
 import {Alert,Button,Card,Empty,Select,Space,Tabs,Tag} from 'antd';
-import {CloudServerOutlined} from '@ant-design/icons';
 import {Link,useSearchParams} from 'react-router-dom';
 import {api,formatTime} from './api';
 import PageHero from './PageHero';
@@ -47,10 +46,10 @@ export default function NodeWorkspace({page,readOnly}:{page:keyof typeof titles;
     {node?.last_heartbeat_at&&<span className="muted">最近心跳 {formatTime(node.last_heartbeat_at)}</span>}
   </Space>;
   return <div className="page-stack">
-    <PageHero title={titles[page]} icon={<CloudServerOutlined/>} actions={<Space wrap>
+    <PageHero title={titles[page]} actions={<Space wrap>
       <Select aria-label="工作区站点" placeholder="选择站点" value={id} options={sites.map(row=>({value:row.id,label:row.name}))}
         onChange={value=>setSearch({site:value})} style={{minWidth:156,maxWidth:'100%'}}/>
-      {page==='nodes'&&<Button type="primary" disabled={readOnly} onClick={()=>setWizard(true)}>接入新服务器</Button>}
+      {page==='nodes'&&!readOnly&&<Button type="primary" onClick={()=>setWizard(true)}>接入新服务器</Button>}
     </Space>}/>
     {error&&<Alert type="error" title={error} closable onClose={()=>setError('')}/>}
     {!site&&<Empty description="暂无站点"/>}

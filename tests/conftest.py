@@ -33,7 +33,6 @@ os.environ["REMEDIATION_ENABLED"] = "false"
 os.environ["MCP_ENABLED"] = "false"
 os.environ["RETRIEVAL_SUBAGENT_ENABLED"] = "false"
 os.environ["AUTH_RATE_LIMIT_PER_MINUTE"] = "10000"
-os.environ["REGISTRATION_ENABLED"] = "true"
 os.environ["VISITOR_ENABLED"] = "true"
 
 from app.main import app  # noqa: E402
@@ -91,10 +90,11 @@ def login_guest(client: TestClient) -> dict:
 
 
 def register(client: TestClient, username: str, password: str) -> dict:
-    """公开注册：服务端创建隔离租户，不再接受租户参数（修复后不能注册进既有租户）。"""
-    resp = client.post("/auth/register", json={"username": username, "password": password})
-    assert resp.status_code == 200, resp.text
-    return {"Authorization": f"Bearer {resp.json()['access_token']}"}
+    """通过服务端建号流程准备独立租户，再按正常入口登录。"""
+    from scripts.init_admin import provision_account
+
+    assert provision_account(username, password)
+    return login(client, username, password)
 
 
 def admin_create_user(

@@ -6,7 +6,7 @@ OpsPilot 将日常运维问答、知识库检索、网站巡检、日志脱敏�
 
 > **在线体验**：[https://47.107.106.89/](https://47.107.106.89/)
 > - **免注册体验**：点击登录页「访客直接进入」，可浏览内置的多站点巡检趋势、历史对话、排障记录、审批工单、评测记录与故障演练回放，并可直接向助手提问。
-> - **注册个人空间**：支持公开注册独立账号，拥有隔离的网站档案、私人手册库与排障记录。
+> - **普通账号**：由部署者开通。账号可登录独立工作区，管理网站档案、私人手册和排障记录。
 > - **切换自带模型**：登录后可在右上角「模型设置」接入自己的 OpenAI 兼容模型，整套 Agent 工作流（聊天、手册检索、诊断、复测）统一生效，API Key 仅在内存临时使用，不落库、不记录日志。
 
 文档导航：[架构设计](docs/ARCHITECTURE.md) · [接口说明](docs/API.md) · [评测说明](docs/EVAL.md)
@@ -54,7 +54,7 @@ flowchart LR
 - **问题全生命周期**：状态流转、严重度与标签管理、维护时间线、同工作区交接复核、Markdown 排障报告导出与批量归档/移除。
 
 ### 4. 安全治理与受控故障演练
-- **多租户认证与权限**：JWT 服务端可撤销登录会话（退出/改密即吊销）、`admin / engineer / viewer` 角色隔离、公开注册自动分配独立私人租户、只读访客中间件拦截写操作、Nginx 按 IP 限流。
+- **多租户认证与权限**：JWT 登录会话可撤销，普通账号各自拥有独立工作区。服务端拦截访客写操作，Nginx 按 IP 限流。
 - **全链路成本与安全防护**：
   - Fail-closed Token 预算账本（支持 PostgreSQL / JSONL，按保守字节上界预留并按实际用量结算，防止死循环或异常调用打穿账单）；
   - 日志脱敏自动遮蔽密码、Token、数据库连接串、API Key 与邮箱，并提示人工核对公网 IP；
@@ -162,14 +162,14 @@ docker compose -f compose.local.yml --profile app --profile observability up -d 
 
 ### 方式三：生产部署
 
-生产环境启用 `APP_ENV=production` 时会自动执行安全门禁（拒绝弱 `JWT_SECRET` 与默认管理员密码，要求独立初始化管理员账号）：
+生产环境启用 `APP_ENV=production` 时会检查 JWT 密钥和依赖配置。工作台账号由部署者在服务端开通。
 
 ```bash
-# 1. 准备 .env（至少 32 字符 JWT_SECRET、至少 12 字符管理员密码与模型/预算配置）
+# 1. 准备 .env（至少 32 字符 JWT_SECRET、数据库和模型预算配置）
 docker build -t opspilot:prod .
 
-# 2. 首次启动显式初始化管理员并执行 Alembic 迁移
-docker compose -f compose.demo.yml run --rm api python -m scripts.init_admin
+# 2. 开通普通账号（命令提示输入密码），并执行 Alembic 迁移
+docker compose -f compose.demo.yml run --rm api python -m scripts.init_admin operator
 
 # 3. 启动服务（PostgreSQL + Redis + Milvus + API + 可选演练与 Prometheus）
 docker compose -f compose.demo.yml up -d --wait --wait-timeout 180
@@ -194,7 +194,7 @@ docker compose -f compose.demo.yml up -d --wait --wait-timeout 180
 | `EMBEDDING_PROVIDER` / `EMBEDDING_MODEL` / `RERANK_ENABLED` | 向量嵌入与可选重排模型配置 |
 | `PDF_PARSER_MODE` / `MINERU_API_KEY` | `auto` / `pypdf` / `mineru`；配置 Key 后自动调用 MinerU 云端解析复杂 PDF |
 | `BUDGET_LEDGER_BACKEND` / `BUDGET_TOKEN_LIMIT` | Token 预算账本后端（`postgres` / `jsonl`）与上限，保护平台模型账单 |
-| `REGISTRATION_ENABLED` / `VISITOR_ENABLED` | 控制公开自助注册入口与只读访客体验入口 |
+| `VISITOR_ENABLED` | 控制免密访客体验入口 |
 | `DRILL_ENABLED` / `REMEDIATION_ENABLED` / `MCP_ENABLED` | 可选故障演练靶场、受控复位审批与只读 MCP 总开关 |
 
 ---

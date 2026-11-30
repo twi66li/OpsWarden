@@ -100,7 +100,7 @@ def save_control_settings(body: SettingsIn, user: AuthUser = Depends(require_wor
 @router.get("/control")
 def control(user: AuthUser = Depends(authenticated_user), db: Session = Depends(get_db)):
     from app.services.assistant_quota import tenant_usage, usage
-    from app.services.knowledge_access import kb_fingerprint
+    from app.services.knowledge_access import kb_summary
     from app.services.managed_activity import owned_sites, tickets
 
     viewer = workspace_viewer(user)
@@ -110,11 +110,12 @@ def control(user: AuthUser = Depends(authenticated_user), db: Session = Depends(
     limit = 0 if user.is_guest else config["daily_token_limit"]
     ledger = tenant_usage(db, user.tenant_id) if limit else personal
     agents = [_site_agent(site) for site in sites]
+    kb = kb_summary(db, viewer)
     return {**config, "online": sum(node["online"] for node in agents), "total": len(sites),
             "last_heartbeat_at": max((node["last_heartbeat_at"] for node in agents if node["last_heartbeat_at"]),
                                      default=None),
             "pending_approvals": tickets(db, viewer).filter(ApprovalTicket.status == "pending").count(),
-            "kb_version": kb_fingerprint(db, viewer), "tokens": ledger["used"],
+            "kb_version": kb["version"], "kb_doc_count": kb["doc_count"], "tokens": ledger["used"],
             "daily_token_limit": limit or personal["limit"]}
 
 

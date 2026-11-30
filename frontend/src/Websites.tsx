@@ -106,12 +106,32 @@ export default function Websites({assist, ask, knowledge, initialId, opened,onTi
 
   return <div className="page-stack websites-page">
     {!initialId ? <>
-      <div className="page-title"><h2>我的网站 <InfoTip label="网站运行状态说明">网站运行状态以你提交的证据为准，尚未接入持续监控。</InfoTip></h2><Button type="primary" disabled={guest} onClick={() => {setEditing(undefined); setEditor(true);}}>添加网站</Button></div>
+      <div className="page-title">
+        <div><h2>纳管站点 <InfoTip label="网站运行状态说明">网站运行状态以你提交的证据或已接入探针为准。</InfoTip></h2><p>管理已纳管的业务网站、技术栈档案与关联排障资料</p></div>
+        {!guest && <Button type="primary" onClick={() => {setEditing(undefined); setEditor(true);}}>添加网站</Button>}
+      </div>
       <div className="site-filters"><Input.Search aria-label="搜索网站" placeholder="搜索网站或环境" onSearch={v=>{setSearch(v);setPage(1);}} allowClear /><Select aria-label="按运行环境筛选网站" allowClear placeholder="全部环境" value={environment} onChange={value=>{setEnvironment(value);setPage(1);}} options={Object.entries(siteEnvironments).map(([value,label])=>({value,label}))}/><Input aria-label="按业务分组筛选网站" placeholder="业务分组" allowClear value={group} onChange={e=>{setGroup(e.target.value);setPage(1);}}/><Input aria-label="按负责人筛选网站" placeholder="负责人" allowClear value={owner} onChange={e=>{setOwner(e.target.value);setPage(1);}}/></div>
-      {!sites.length && <Card><Empty description="还没有符合条件的网站"><Button disabled={guest} onClick={() => {setEditing(undefined); setEditor(true);}}>添加我的网站</Button></Empty></Card>}
-      <div className="home-cards">{sites.map(s => <Card key={s.id} title={s.name}>
-        <Space wrap className="section-bottom"><Tag>{siteEnvironments[s.environment||'unknown']||'未分类'}</Tag>{s.group&&<Tag>{s.group}</Tag>}{s.owner&&<span className="muted">负责人：{s.owner}</span>}</Space><p>{[s.framework, s.deployment, s.database].filter(Boolean).join(' · ') || '环境信息尚未填写'}</p><Space wrap><Tag>{s.problem_count || 0} 个问题</Tag><Tag color={s.open_count ? 'orange' : 'default'}>{s.open_count || 0} 个待处理</Tag><Tag>{s.doc_ids.length} 份关联资料</Tag><Tag>未接入实时监控</Tag></Space>
-        <p className="muted">最近活动：{s.last_activity_at?formatTime(s.last_activity_at):'暂无'}<br/>最近提交检查：{s.last_check_at?formatTime(s.last_check_at):'暂无结果'} · 入库失败 {s.document_tasks?.failed || 0}</p><div className="section-gap"><Space wrap><Button onClick={() => openSite(s.id)}>打开网站</Button><Button type="link" disabled={guest} onClick={() => assist({siteId: s.id, workflow: 'diagnose'})}>排查新问题</Button><Button danger type="text" disabled={guest||busy} onClick={()=>{setDeleting(s);setDeleteRecords(false);}}>删除网站</Button></Space></div>
+      {!sites.length && <Card><Empty description="还没有符合条件的网站">{!guest && <Button onClick={() => {setEditing(undefined); setEditor(true);}}>添加我的网站</Button>}</Empty></Card>}
+      <div className="home-cards">{sites.map(s => <Card key={s.id} title={s.name} extra={<Tag>{siteEnvironments[s.environment||'unknown']||'未分类'}</Tag>}>
+        <div className="ops-website-meta">
+          {s.group && <span>分组：{s.group}</span>}
+          {s.owner && <span>负责人：{s.owner}</span>}
+          {!s.group && !s.owner && <span>未填写分组与负责人</span>}
+        </div>
+        <p className="ops-website-stack">{[s.framework, s.deployment, s.database].filter(Boolean).join(' · ') || '环境信息尚未填写'}</p>
+        <div className="ops-website-stats">
+          <span><strong>{s.problem_count || 0}</strong> 个问题</span>
+          <span className={s.open_count ? 'is-warn' : ''}><strong>{s.open_count || 0}</strong> 待处理</span>
+          <span><strong>{s.doc_ids.length}</strong> 份资料</span>
+        </div>
+        <p className="muted" style={{marginBottom: 12}}>最近活动：{s.last_activity_at?formatTime(s.last_activity_at):'暂无'}</p>
+        <div className="ops-website-foot">
+          <Button size="small" onClick={() => openSite(s.id)}>打开网站</Button>
+          {!guest && <Space size={4}>
+            <Button size="small" type="link" onClick={() => assist({siteId: s.id, workflow: 'diagnose'})}>排查新问题</Button>
+            <Button size="small" danger type="text" disabled={busy} onClick={()=>{setDeleting(s);setDeleteRecords(false);}}>删除</Button>
+          </Space>}
+        </div>
       </Card>)}</div>
       {total>6&&<Pagination current={page} total={total} pageSize={6} onChange={setPage} />}
     </> : <>
@@ -119,7 +139,7 @@ export default function Websites({assist, ask, knowledge, initialId, opened,onTi
       {loadError && <Alert type="error" showIcon title="网站详情加载失败" description={loadError} action={<Button onClick={() => void loadSite(initialId)}>重试</Button>}/>}
       {site && <>
         <div className="page-title site-heading"><div><h2>{site.name}</h2><Space wrap>{[site.framework,site.deployment,site.database].filter(Boolean).map((value,index)=><Tag key={index}>{value}</Tag>)}</Space></div>
-          <Space wrap>{ask&&<Button onClick={()=>ask({siteId:site.id,workflow:'diagnose'})}>在旁边提问</Button>}<Button disabled={guest} onClick={() => {setEditing(site); setEditor(true);}}>编辑网站</Button><Button type="primary" disabled={guest} onClick={() => assist({siteId:site.id,workflow:'diagnose'})}>分析这个网站</Button></Space>
+          <Space wrap>{ask&&<Button onClick={()=>ask({siteId:site.id,workflow:'diagnose'})}>在旁边提问</Button>}{!guest&&<><Button onClick={() => {setEditing(site); setEditor(true);}}>编辑网站</Button><Button type="primary" onClick={() => assist({siteId:site.id,workflow:'diagnose'})}>分析这个网站</Button></>}</Space>
         </div>
         <div className="site-stats" aria-label="网站记录概况">
           {[['问题记录',problems.length],['未归档问题',unarchived.length],['等待操作反馈',awaiting.length],['维护资料',site.documents.length]].map(([label,value])=><div className="site-stat" key={label}><span>{label}</span><strong>{value}</strong></div>)}
