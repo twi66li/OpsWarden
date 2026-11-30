@@ -24,6 +24,7 @@ from app.api import (
     router_node,
     router_remediation,
     router_session,
+    router_site_operations,
     router_support,
     router_ticket,
     router_workspace,
@@ -43,7 +44,7 @@ async def lifespan(_: FastAPI):
     from app.container import get_container, reset_container
     from app.services import background_runs, website_monitor
 
-    managed_monitor = None
+    managed_tasks = []
     try:
         init_db()
         lock = postgres_lock("opspilot:bootstrap") if get_settings().multi_replica_enabled else nullcontext()
@@ -55,14 +56,19 @@ async def lifespan(_: FastAPI):
         container = get_container()
         background_runs.start_worker(container)
         website_monitor.start_worker(container)
+        from app.services.incident_notifications import run_notifications
         from app.services.managed_monitor import run_monitor
+        from app.services.site_automation import run_operations
+        from app.services.site_history import collect_forever
 
-        managed_monitor = asyncio.create_task(run_monitor(container))
+        managed_tasks = [asyncio.create_task(run_monitor(container)),
+                         asyncio.create_task(run_notifications(container.settings)),
+                         asyncio.create_task(collect_forever()), asyncio.create_task(run_operations())]
         yield
     finally:
-        if managed_monitor is not None:
-            managed_monitor.cancel()
-            await asyncio.gather(managed_monitor, return_exceptions=True)
+        for task in managed_tasks:
+            task.cancel()
+        await asyncio.gather(*managed_tasks, return_exceptions=True)
         from app.services.ingestion_service import stop_worker
 
         website_monitor.stop_worker()
@@ -160,6 +166,7 @@ app.include_router(router_ticket.router)
 app.include_router(router_remediation.router)
 app.include_router(router_support.router)
 app.include_router(router_managed.router)
+app.include_router(router_site_operations.router)
 app.include_router(router_node.router)
 
 

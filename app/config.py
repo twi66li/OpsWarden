@@ -104,6 +104,15 @@ class Settings(BaseSettings):
     checkpoint_pool_min_size: int = 1
     checkpoint_pool_max_size: int = 4
     kb_storage_path: str = "./data/knowledge"
+    operations_backup_path: str = "./data/operations-backups"
+    operations_mysql_site_id: str = ""
+    operations_mysql_database: str = ""
+    operations_mysql_option_file: str = ""
+    operations_oss_site_id: str = ""
+    operations_oss_prefix: str = ""
+    operations_mcp_site_id: str = ""
+    operations_mcp_url: str = ""
+    operations_mcp_tool: str = ""
     pdf_parser_mode: Literal["auto", "pypdf", "mineru"] = "auto"
     mineru_api_key: SecretStr = SecretStr("")
     mineru_api_base: str = "https://mineru.net/api/v4"

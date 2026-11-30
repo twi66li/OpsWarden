@@ -1,13 +1,17 @@
 import { useEffect, useState } from 'react';
-import { Alert, App, Button, Card, Col, Descriptions, Empty, Form, Input, Modal, Row, Select, Space, Statistic, Table, Tabs, Tag, Typography } from 'antd';
+import { Alert, App, Button, Card, Col, Empty, Form, Input, Modal, Row, Select, Space, Statistic, Table, Tabs, Tag, Typography } from 'antd';
 import { Link, useSearchParams } from 'react-router-dom';
 import { RadarChartOutlined, RobotOutlined } from '@ant-design/icons';
 import { api, post, savedAuth } from './api';
 import { useAssistant } from './assistantContext';
 import PageHero from './PageHero';
 import { AgentConfigModal, RemoteLogsModal, TenantCredentialsModal } from './ManagedCredentialsModal';
+import ManagedIncidentDetail from './ManagedIncidentDetail';
+import IncidentWorkflow from './IncidentWorkflow';
+import { SiteCheckup, SiteReports } from './SiteOperations';
+import SiteOperationsCenter from './SiteOperationsCenter';
+import { SiteTopologyGraph } from './SiteTopologyView';
 import {
-  MANAGED_ACTIONS,
   MANAGED_API,
   managedStateColor,
   managedStateLabel,
@@ -43,7 +47,6 @@ export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
   const [asking, setAsking] = useState(false);
   const [evidence, setEvidence] = useState<Record<string, unknown>>();
   const [proposing, setProposing] = useState(false);
-  const [proposalForm] = Form.useForm();
   useEffect(()=>{setAssistantSite(siteId);},[siteId,setAssistantSite]);
   const querySite = params.get('site');
   useEffect(()=>{if(querySite)setSiteId(querySite);},[querySite]);
@@ -160,7 +163,6 @@ export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
         target: values.target || undefined,
       });
       setIncident(previous => (previous ? { ...previous, status: 'awaiting_approval', ticket: created } : previous));
-      proposalForm.resetFields();
       message.success('已发起受控自愈审批单');
     } catch (e) {
       message.error((e as Error).message);
@@ -213,12 +215,14 @@ export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
 
   const site = sites.find(item => item.id === siteId);
   const containers = node?.containers?.length ? node.containers : topology?.containers || [];
+  const workflowSite = <Select aria-label="工作流站点" value={siteId} placeholder="选择站点" onChange={setSiteId}
+    options={sites.map(item=>({value:item.id,label:item.name}))} style={{minWidth:180,maxWidth:'100%'}}/>;
 
   return (
     <div className="page-stack">
       <PageHero title="站点运维" icon={<RadarChartOutlined/>} description="查看站点运行指标、告警和自愈审批。" actions={<Space wrap>
           <Button icon={<RobotOutlined/>} disabled={!siteId} onClick={()=>openAssistant({
-            siteId,incidentId:incident?.id,telemetry:true,
+            siteId,incidentId:incident?.id,snapshotId:incident?.snapshot_available?incident.id:undefined,telemetry:true,
             question:incident?`请分析告警「${incident.classification}」的原因和待核对证据。`:undefined,
           })}>交给助手</Button>
           <Button disabled={readOnly || !node?.online} onClick={() => setLogsOpen(true)}>
@@ -229,7 +233,7 @@ export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
       {error && <Alert type="error" title={error} closable onClose={() => setError('')} />}
       <Tabs
         activeKey={view}
-        onChange={key => setParams({ view: key })}
+        onChange={key => setParams({ view: key, ...(siteId ? {site: siteId} : {}) })}
         items={[
           {
             key: 'sites',
@@ -297,20 +301,15 @@ export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
                     ))}
                   </Row>
                 )}
-                {topology && (
-                  <Card title="站点拓扑">
-                    {(topology.routes || []).map(route => (
-                      <div key={route.path}>
-                        <code>{route.path}</code> → <code>{route.upstream}</code>
-                      </div>
-                    ))}
-                    <Space wrap style={{ marginTop: 8 }}>
-                      {(topology.containers || []).map(container => (
-                        <Tag key={container.name} color={container.status === 'running' ? 'green' : 'red'}>
-                          {container.name} · {container.status}
-                        </Tag>
-                      ))}
-                    </Space>
+                {(topology || containers.length > 0) && (
+                  <Card title="站点拓扑与白名单容器">
+                    <SiteTopologyGraph
+                      siteName={site?.name}
+                      siteUrl={site?.url}
+                      node={node}
+                      topology={topology}
+                      containers={containers}
+                    />
                   </Card>
                 )}
               </div>
@@ -319,119 +318,29 @@ export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
           {
             key: 'incidents',
             label: '告警与审批',
-            children: incidentId ? (
-              <div className="page-stack">
-                <Button style={{ width: 'fit-content' }} onClick={() => setParams({ view: 'incidents' })}>
-                  返回告警列表
-                </Button>
-                {incident && (
-                  <Card title={incident.site_name} extra={<Tag color="orange">{incident.severity}</Tag>}>
-                    <Descriptions
-                      column={1}
-                      items={[
-                        { key: 'classification', label: '告警定性', children: incident.classification },
-                        {
-                          key: 'status',
-                          label: '状态',
-                          children: <Tag color={managedStateColor(incident.status)}>{managedStateLabel(incident.status)}</Tag>,
-                        },
-                        { key: 'summary', label: '诊断', children: incident.report?.summary || '暂无诊断报告' },
-                        { key: 'mail', label: '邮件', children: incident.email_sent ? '已发送' : '暂无发送记录' },
-                      ]}
-                    />
-                    {incident.case_id && <Link to={'/issues/' + incident.case_id}>查看诊断报告与引用</Link>}
-                  </Card>
-                )}
-                {incident?.ticket ? (
-                  <Card
-                    title="修复审批"
-                    extra={
-                      <Tag color={managedStateColor(incident.ticket.status)}>{managedStateLabel(incident.ticket.status)}</Tag>
-                    }
-                  >
-                    <p>{MANAGED_ACTIONS[incident.ticket.action] || incident.ticket.action}</p>
-                    {incident.ticket.params.target && (
-                      <p>
-                        目标容器 <Typography.Text code>{incident.ticket.params.target}</Typography.Text>
-                      </p>
-                    )}
-                    <Typography.Text code copyable>
-                      {incident.ticket.expected_state_hash}
-                    </Typography.Text>
-                    {incident.ticket.status === 'pending' && (
-                      <Space style={{ display: 'flex', marginTop: 12 }}>
-                        <Button
-                          type="primary"
-                          disabled={readOnly}
-                          onClick={() =>
-                            modal.confirm({
-                              title: '批准此修复动作？',
-                              content: '执行前系统会重新核对故障和现场版本。',
-                              okText: '确认批准',
-                              onOk: () => decide(incident.ticket!, true),
-                            })
-                          }
-                        >
-                          批准修复
-                        </Button>
-                        <Button disabled={readOnly} onClick={() => void decide(incident.ticket!, false)}>拒绝</Button>
-                      </Space>
-                    )}
-                    {incident.ticket.result?.trace && (
-                      <pre className="evidence-lines">{JSON.stringify(incident.ticket.result.trace, null, 2)}</pre>
-                    )}
-                  </Card>
-                ) : (
-                  incident &&
-                  incident.kind === 'application' &&
-                  incident.status === 'open' && (
-                    <Card title="手动发起白名单自愈审批">
-                      <Form
-                        form={proposalForm}
-                        disabled={readOnly}
-                        layout="inline"
-                        initialValues={{ action: 'restart_container' }}
-                        onFinish={values => void proposeAction(values)}
-                      >
-                        <Form.Item name="action" rules={[{ required: true }]}>
-                          <Select
-                            style={{ minWidth: 220 }}
-                            options={Object.entries(MANAGED_ACTIONS).map(([value, label]) => ({
-                              value,
-                              label: `${label} (${value})`,
-                            }))}
-                          />
-                        </Form.Item>
-                        <Form.Item noStyle shouldUpdate={(a, b) => a.action !== b.action}>
-                          {({ getFieldValue }) => {
-                            const act = getFieldValue('action');
-                            if (act !== 'restart_container' && act !== 'rollback_container') return null;
-                            return (
-                              <Form.Item name="target" rules={[{ required: true, message: '请选择目标容器' }]}>
-                                <Select
-                                  placeholder="选择目标容器"
-                                  style={{ minWidth: 180 }}
-                                  options={containers.map(c => ({ value: c.name, label: `${c.name} (${c.status})` }))}
-                                />
-                              </Form.Item>
-                            );
-                          }}
-                        </Form.Item>
-                        <Form.Item>
-                          <Button type="primary" htmlType="submit" loading={proposing}>
-                            生成审批单
-                          </Button>
-                        </Form.Item>
-                      </Form>
-                    </Card>
-                  )
-                )}
-                {incident?.evidence?.map(item => (
-                  <Card key={item.id} title={item.label}>
-                    <pre className="evidence-lines">{item.text}</pre>
-                  </Card>
-                ))}
-              </div>
+            children: incidentId ? (<div className="page-stack">
+              <ManagedIncidentDetail
+                incident={incident}
+                containers={containers}
+                readOnly={readOnly}
+                proposing={proposing}
+                onBack={() => setParams({ view: 'incidents' })}
+                onDecide={decide}
+                onPropose={proposeAction}
+                onAskAssistant={() =>
+                  openAssistant({
+                    siteId: incident?.site_id || siteId,
+                    incidentId: incident?.id,
+                    snapshotId: incident?.snapshot_available?incident.id:undefined,
+                    telemetry: true,
+                    question: incident
+                      ? `请结合现场脱敏证据，帮我深入分析告警「${incident.classification}」的根因与自愈风险。`
+                      : undefined,
+                  })
+                }
+              />
+              {incident&&<IncidentWorkflow key={incident.id} incident={incident} readOnly={readOnly}/>}
+            </div>
             ) : (
               <Card title="告警记录">
                 <Table
@@ -458,6 +367,21 @@ export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
                 />
               </Card>
             ),
+          },
+          {
+            key:'checkup',label:'接入检查',
+            children:<div className="page-stack">{workflowSite}
+              {siteId&&<SiteCheckup key={siteId} siteId={siteId} readOnly={readOnly}/>}</div>,
+          },
+          {
+            key:'reports',label:'巡检报告',
+            children:<div className="page-stack">{workflowSite}
+              {siteId&&<SiteReports key={siteId} siteId={siteId} readOnly={readOnly}/>}</div>,
+          },
+          {
+            key:'operations',label:'站点任务',
+            children:<div className="page-stack">{workflowSite}
+              {siteId&&<SiteOperationsCenter key={siteId} siteId={siteId} readOnly={readOnly} incidents={alerts}/>}</div>,
           },
           {
             key: 'assist',

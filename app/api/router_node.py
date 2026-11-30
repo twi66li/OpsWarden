@@ -63,6 +63,9 @@ def _heartbeat(site_id, digest, heartbeat):
             ).values(last_heartbeat_at=current, agent_status="online")
         ).rowcount
         if updated:
+            from app.services.site_history import record_metrics
+
+            record_metrics(db, site_id, heartbeat.metrics, current)
             get_cache().set(online_key(site_id), heartbeat.model_dump_json(), ttl=ONLINE_TTL)
         db.commit()
     return bool(updated)

@@ -13,6 +13,7 @@ from app.executor import NodeExecutor, NodeUnavailable
 READ_ACTIONS = {
     "get_host_metrics", "list_containers", "tail_log", "inspect_site_topology",
     "query_nginx_slow_summary", "get_action_state",
+    "collect_log_history", "list_log_sources",
 }
 WRITE_ACTIONS = {"restart_container", "reload_nginx_safe", "rollback_container", "cleanup_temp_logs", "restore_snapshot"}
 

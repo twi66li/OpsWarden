@@ -40,10 +40,9 @@ def alert_endpoint(value, site_url):
     return value.split("?", 1)[0].split("#", 1)[0]
 
 
-def record_incident(db, site, signal, evidence, *, title, symptom, actor, severity, recovered=False):
-    """调用方先锁站点，串行归并同一接口和故障信号。"""
-    key = json.dumps([evidence["endpoint"], signal], ensure_ascii=False)
-    case = (
+def open_incident_case(db, site, endpoint, signal, *, lock=False):
+    key = json.dumps([endpoint, signal], ensure_ascii=False)
+    query = (
         db.query(SupportCase)
         .join(ChatSession, ChatSession.id == SupportCase.session_id)
         .filter(
@@ -57,9 +56,13 @@ def record_incident(db, site, signal, evidence, *, title, symptom, actor, severi
             ~func.coalesce(SupportCase.data["saved"].as_boolean(), False),
             ChatSession.deleted_at.is_(None),
         )
-        .with_for_update(of=SupportCase)
-        .first()
     )
+    return key, (query.with_for_update(of=SupportCase) if lock else query).first()
+
+
+def record_incident(db, site, signal, evidence, *, title, symptom, actor, severity, recovered=False):
+    """调用方先锁站点，串行归并同一接口和故障信号。"""
+    key, case = open_incident_case(db, site, evidence["endpoint"], signal, lock=True)
     if case is None:
         if recovered:
             return None, False, False

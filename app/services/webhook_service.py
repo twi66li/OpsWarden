@@ -14,7 +14,7 @@ import secrets
 from datetime import datetime, timezone
 
 from app.db.models import WebsiteProfile, _now
-from app.services.incident_service import alert_endpoint, record_incident
+from app.services.incident_service import alert_endpoint, open_incident_case, record_incident
 from app.services.maintenance_service import record_event
 from app.services.support_evidence import redact
 
@@ -28,7 +28,8 @@ def _hash_token(token: str) -> str:
 
 def public_site_data(data: dict) -> dict:
     """对外序列化网站资料时剥离 Webhook 令牌哈希，仅暴露只读摘要。"""
-    cleaned = dict(data or {})
+    internal = {"inspection_reports", "inspection_sample_at", "inspection_last_scheduled"}
+    cleaned = {key: value for key, value in (data or {}).items() if key not in internal}
     webhook = cleaned.get("webhook")
     if isinstance(webhook, dict):
         cleaned["webhook"] = {
@@ -92,7 +93,7 @@ def parse_alert_payload(payload: dict) -> dict:
         title = str(
             annotations.get("summary")
             or labels.get("alertname")
-            or payload.get("commonLabels", {}).get("alertname")
+            or (payload["commonLabels"].get("alertname") if isinstance(payload.get("commonLabels"), dict) else None)
             or "Alertmanager 告警"
         )[:120]
         lines = []
@@ -103,7 +104,7 @@ def parse_alert_payload(payload: dict) -> dict:
             an = item.get("annotations") if isinstance(item.get("annotations"), dict) else {}
             at = str(item.get("startsAt") or now_iso)
             name = al.get("alertname", "alert")
-            st = item.get("status", status)
+            st = str(item.get("status") or status)
             desc = an.get("summary") or an.get("description") or al.get("instance") or ""
             lines.append(f"{at} [{st.upper()}] {name} {desc}".strip())
         severity = _normalize_severity(labels.get("severity"))
@@ -166,7 +167,7 @@ def _normalize_severity(value) -> str:
     return "P2"
 
 
-def ingest_webhook_alert(db, site: WebsiteProfile, payload: dict) -> dict:
+def _normalize_for_site(site, payload):
     parsed = parse_alert_payload(payload)
     redacted_lines = redact(parsed["lines"])["text"]
     redacted_title = redact(parsed["title"])["text"]
@@ -178,6 +179,21 @@ def ingest_webhook_alert(db, site: WebsiteProfile, payload: dict) -> dict:
             signal = f"http:{codes.pop()}"
         elif not codes and _HTTP_TIMEOUT.search(redacted_lines):
             signal = "http:timeout"
+    return parsed, redacted_lines, redacted_title, endpoint, signal
+
+
+def preview_webhook_alert(db, site, payload):
+    parsed, _lines, title, endpoint, signal = _normalize_for_site(site, payload)
+    _key, case = open_incident_case(db, site, endpoint, signal)
+    recovery = parsed["status"].strip().lower() == "resolved"
+    return {"site_id": site.id, "site_name": site.data.get("name", "站点"), "format": parsed["format"],
+            "severity": parsed["severity"], "title": title, "endpoint": endpoint, "signal": signal,
+            "status": "resolved" if recovery else "firing", "case_id": case.session_id if case else None,
+            "action": ("recover" if case else "no_active_case") if recovery else ("merge" if case else "create")}
+
+
+def ingest_webhook_alert(db, site: WebsiteProfile, payload: dict) -> dict:
+    parsed, redacted_lines, redacted_title, endpoint, signal = _normalize_for_site(site, payload)
     event_key = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
     now_iso = _now().isoformat() + "Z"
     evidence_item = {

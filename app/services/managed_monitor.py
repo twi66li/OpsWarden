@@ -14,24 +14,34 @@ from app.api.router_node import node_events, online_key
 from app.api.schemas import ChatIn
 from app.auth.deps import USER_ROLE, AuthUser
 from app.db.base import SessionLocal
-from app.db.models import AgentRun, Incident, SiteTopology, SupportCase, WebsiteProfile, _now, _uuid
+from app.db.models import (
+    AgentRun,
+    Incident,
+    IncidentEvidence,
+    IncidentNotification,
+    SiteTopology,
+    SupportCase,
+    WebsiteProfile,
+    _now,
+)
 from app.executor import NodeUnavailable
 from app.executor.wss import executor
-from app.notify.smtp import notifier
 from app.services import background_runs
 from app.services.case_service import create_case_record
 from app.services.http_probe import probe_url
+from app.services.incident_evidence import capture, case_evidence
+from app.services.incident_notifications import enqueue
 from app.services.incident_service import lock_site
 from app.services.maintenance_timeline import _utc_event_time, record_event
+from app.services.site_reports import record_sample, run_due_reports
 from app.services.support_evidence import redact
 
 logger = logging.getLogger(__name__)
 CLASSIFICATIONS = {"application": "站点 HTTP 异常，Agent 在线",
                    "unreachable": "HTTP 与 Agent 均失联，需核查主机或网络",
-                   "agent_offline": "站点 HTTP 正常，Agent 离线"}
+                   "agent_offline": "站点 HTTP 正常，Agent 离线", "rule": "站点规则告警"}
 PROBE_PERIOD = 5
 AGGREGATION_SECONDS = 60
-COOLDOWN_SECONDS = 900
 
 
 def _agg_key(site_id):
@@ -61,15 +71,19 @@ def observe(container, site_id, result):
             return
         _record_probe(db, site, result)
         online = bool(cache.get(online_key(site_id)))
+        record_sample(db, site, result, online)
         rows = db.query(Incident).filter(
             Incident.tenant_id == site.tenant_id, Incident.site_id == site.id,
-            Incident.status.in_(("open", "awaiting_approval")),
-        ).all()
+            Incident.status.in_(("open", "awaiting_approval", "needs_review")),
+            Incident.kind.in_(("application", "unreachable", "agent_offline")),
+        ).with_for_update().all()
         for row in rows:
             recovered = online if row.kind == "agent_offline" else success
-            if recovered and row.status == "open":
+            if recovered and row.status in ("open", "needs_review"):
                 row.status = "resolved"
                 row.resolved_at = _now()
+                if db.get(IncidentNotification, (row.id, "initial")) or row.data.get("email_sent"):
+                    enqueue(db, row, "recovery", f"{CLASSIFICATIONS[row.kind]}\n观测已恢复。")
         kind = classify(success, consecutive, online, site.last_heartbeat_at is not None)
         if kind:
             current = next((row for row in rows if row.kind == kind and row.status != "resolved"), None)
@@ -79,10 +93,15 @@ def observe(container, site_id, result):
             observation = {"probe": result, "agent_online": online, "events": events, "consecutive_failures": consecutive}
             if current:
                 current.data = {**current.data, **observation}
-            elif cache.begin_window(f"opspilot:incident:cool:{site.id}:{fingerprint}", COOLDOWN_SECONDS):
-                db.add(Incident(tenant_id=site.tenant_id, site_id=site.id, fingerprint=fingerprint,
-                                kind=kind, severity="P0" if kind == "unreachable" else "P1" if kind == "application" else "P2",
-                                data=observation))
+            else:
+                stamp = _utc_event_time(result.get("collected_at")) or _utc_event_time(_now())
+                opening = {**result, "collected_at": stamp.isoformat()}
+                row = Incident(tenant_id=site.tenant_id, site_id=site.id, fingerprint=fingerprint, kind=kind,
+                               severity="P0" if kind == "unreachable" else "P1" if kind == "application" else "P2",
+                               data={**observation, "opening_probe": opening})
+                db.add(row)
+                db.flush()
+                enqueue(db, row, "initial", f"{row.severity} · {CLASSIFICATIONS[kind]}\n证据采集与研判将在详情页更新。")
         db.commit()
 
 
@@ -126,42 +145,31 @@ def _sites_with_work():
         rows = (
             db.query(Incident, WebsiteProfile)
             .join(WebsiteProfile, WebsiteProfile.id == Incident.site_id)
-            .filter(Incident.status.in_(("open", "awaiting_approval")), WebsiteProfile.deleted_at.is_(None))
+            .filter(Incident.status.in_(("open", "awaiting_approval", "resolved")),
+                    Incident.kind.in_(CLASSIFICATIONS), WebsiteProfile.deleted_at.is_(None))
             .all()
         )
         return [(incident.id, site.id, site.tenant_id, site.data.get("name", "站点"), incident.kind)
-                for incident, site in rows if not incident.data.get("notified")]
+                for incident, site in rows if not incident.data.get("notified") and not incident.data.get("analysis_complete")
+                and (incident.status != "resolved" or incident.data.get("opening_probe") or incident.kind == "rule")]
 
 
-def _attach_case(incident_id, logs, topology):
+def _attach_case(incident_id, topology):
     with SessionLocal() as db:
         incident = db.get(Incident, incident_id, with_for_update=True)
         if incident.case_id:
             return
         site = db.get(WebsiteProfile, incident.site_id)
-        probe = incident.data["probe"]
+        snapshot = db.get(IncidentEvidence, incident_id)
+        if snapshot is None:
+            return
+        probe = incident.data.get("opening_probe") or incident.data.get("probe", {})
         at = probe.get("collected_at") or _now().isoformat() + "Z"
-        endpoint = urlsplit(site.data.get("url", "")).path or "/"
-        status = probe.get("http_status")
-        observed = f"HTTP/1.1 {status}" if status else "请求失败"
-        evidence = [{
-            "id": _uuid(), "kind": "initial", "source_kind": "managed_http_probe", "label": "纳管站点外部探针",
-            "text": f"{at} GET {endpoint} {observed}", "endpoint": endpoint, "collected_at": at,
-        }]
-        if logs:
-            evidence.append({
-                "id": _uuid(), "kind": "initial", "source_kind": "remote_agent_log", "label": "站点 Agent 网关日志",
-                "text": redact(str(logs.get("text", ""))[:32000])["text"], "endpoint": endpoint, "collected_at": at,
-            })
-        if incident.data.get("events"):
-            evidence.append({
-                "id": _uuid(), "kind": "initial", "source_kind": "node_event", "label": "站点 Agent 观测",
-                "text": redact(json.dumps(incident.data["events"], ensure_ascii=False))["text"],
-                "endpoint": endpoint, "collected_at": at,
-            })
+        endpoint = incident.data.get("endpoint") or (urlsplit(site.data.get("url", "")).path or "/")
+        evidence = [{**item, "endpoint": endpoint} for item in case_evidence(snapshot.data)]
         title = f"{site.data.get('name', '站点')} · 纳管告警"
         case = create_case_record(db, site.tenant_id, site.user_id, title, {
-            "symptom": CLASSIFICATIONS[incident.kind], "endpoint": endpoint, "started_at": at,
+            "symptom": incident.data.get("rule_name") or CLASSIFICATIONS[incident.kind], "endpoint": endpoint, "started_at": at,
         }, actor="纳管站点监控", site=site, evidence=evidence)
         profile = {k: v for k, v in case.data["profile"].items() if k != "webhook"}
         if topology:
@@ -176,19 +184,17 @@ def _attach_case(incident_id, logs, topology):
 def _case_state(incident_id, container):
     with SessionLocal() as db:
         incident = db.get(Incident, incident_id)
-        if incident is None or incident.status not in ("open", "awaiting_approval"):
+        if incident is None or incident.status not in ("open", "awaiting_approval", "resolved"):
             return None
         case = db.get(SupportCase, incident.case_id) if incident.case_id else None
         if case is None:
-            return {"needs_case": incident.kind == "application", "data": incident.data}
+            return {"needs_case": incident.kind in ("application", "rule"), "data": incident.data, "status": incident.status}
         request_id = "managed-incident-diagnosis"
         run = db.query(AgentRun).filter_by(
             session_id=case.session_id, tenant_id=case.tenant_id, request_id=request_id,
         ).first()
         if run is not None and (case.data.get("report") or run.status not in background_runs.ACTIVE):
-            return {"report": case.data.get("report") or {}, "data": incident.data,
-                    "log_text": next((item["text"] for item in case.data["evidence"]
-                                      if item.get("source_kind") == "remote_agent_log"), "")}
+            return {"report": case.data.get("report") or {}, "data": incident.data, "status": incident.status}
         if run is not None:
             return None
         user = AuthUser(case.user_id, "", case.tenant_id, USER_ROLE)
@@ -215,35 +221,49 @@ def _topology(site_id, tenant_id):
         return row.data if row is not None and row.tenant_id == tenant_id else {}
 
 
-def _mark_notified(incident_id, sent):
+def _ensure_initial(incident_id):
     with SessionLocal() as db:
         row = db.get(Incident, incident_id, with_for_update=True)
-        row.data = {**row.data, "notified": True, "email_sent": sent}
+        enqueue(db, row, "initial", f"{row.severity} · {CLASSIFICATIONS[row.kind]}\n证据采集与研判将在详情页更新。")
+        db.commit()
+
+
+def _finish_analysis(incident_id, body):
+    with SessionLocal() as db:
+        row = db.get(Incident, incident_id, with_for_update=True)
+        if body:
+            enqueue(db, row, "analysis", redact(body[:2000])["text"])
+        row.data = {**row.data, "analysis_complete": True}
         db.commit()
 
 
 async def _advance(container, item):
-    incident_id, site_id, tenant_id, name, kind = item
+    incident_id, site_id, tenant_id, _name, kind = item
+    await asyncio.to_thread(_ensure_initial, incident_id)
+    await capture(incident_id)
     state = await asyncio.to_thread(_case_state, incident_id, container)
     if state is None:
         return
     if state.get("needs_case"):
-        logs = await _read(tenant_id, site_id, "tail_log", {"source_id": "nginx_error", "lines": 50})
         topology = await asyncio.to_thread(_topology, site_id, tenant_id)
-        await asyncio.to_thread(_attach_case, incident_id, logs, topology)
+        await asyncio.to_thread(_attach_case, incident_id, topology)
         await asyncio.to_thread(_case_state, incident_id, container)
         return
-    title = CLASSIFICATIONS[kind]
-    summary = state.get("report", {}).get("summary", "当前观测需要人工核对。")
-    url = f"{container.settings.managed_console_url.rstrip('/')}/managed?incident={incident_id}"
     from app.services.managed_approval import suggest
 
-    ticket = await suggest(container, incident_id, tenant_id, site_id, state["data"]) if kind == "application" else None
-    action = ticket["action"] if ticket else "人工核查"
-    message = f"{name}\n{title}\n{summary}\n{state.get('log_text', '')[:2000]}\n拟执行动作 {action}\n{url}"
-    send = notifier.send_approval_request if ticket else notifier.send_incident_alert
-    sent = await send(tenant_id, name, message)
-    await asyncio.to_thread(_mark_notified, incident_id, sent)
+    ticket = None
+    if kind == "application" and state["status"] in ("open", "awaiting_approval"):
+        ticket = await suggest(container, incident_id, tenant_id, site_id, state["data"])
+    if kind == "rule" and state["status"] == "open" and state["data"].get("skill"):
+        from app.services.site_automation import run_rule_skill
+
+        ticket = await run_rule_skill(container, incident_id, tenant_id, site_id, state["data"])
+    summary = state.get("report", {}).get("summary", "")
+    if state["status"] == "resolved" and summary:
+        summary = "研判期间站点已恢复。\n" + summary
+    if ticket:
+        summary = f"待审批动作 {ticket['action']}\n{summary}"
+    await asyncio.to_thread(_finish_analysis, incident_id, summary)
 
 
 async def _poll_site(container, site_id, url, slots):
@@ -295,6 +315,7 @@ async def run_monitor(container):
 
     await asyncio.to_thread(reconcile_interrupted)
     slots = asyncio.Semaphore(8)
+    next_report_check = 0.0
     while True:
         try:
             while not node_events.empty():
@@ -310,6 +331,9 @@ async def run_monitor(container):
                 except Exception as exc:
                     logger.warning("managed_incident_processing_failed incident_id=%s type=%s", item[0], type(exc).__name__)
             await process_pending(container)
+            if time.monotonic() >= next_report_check:
+                next_report_check = time.monotonic() + 60
+                await asyncio.to_thread(run_due_reports)
         except Exception as exc:
             logger.warning("managed_monitor_tick_failed type=%s", type(exc).__name__)
         await asyncio.sleep(PROBE_PERIOD)

@@ -138,7 +138,19 @@ export default function App() {
   const navigation=<><div className="brand" title="OpsPilot"><BrandMark size={26}/><span className="brand-copy"><strong>OpsPilot</strong><small>一屏观测，全程闭环</small></span></div>
     <Menu mode="inline" inlineCollapsed={collapsed} defaultOpenKeys={['aiops-domain','observability-domain','events-domain']} selectedKeys={[plainChat?'aiopsChat':page==='managed'&&new URLSearchParams(location.search).get('view')==='incidents'?'incidents':page]} onClick={({key})=>{if(key==='incidents'){navigate('/managed?view=incidents');setDrawer(false);}else setPage(key as Page);}} items={menuItems}/></>;
   return <AssistantContext.Provider value={{open:openAssistant,setSite:setAssistantSite}}><Layout className="app-layout">
-    {!mobile&&<Layout.Sider width={196} collapsedWidth={64} collapsed={collapsed} className="main-sidebar">{navigation}<div className="sidebar-controls"><button className={`capability-trigger ${healthy===false?'unhealthy':''}`} onClick={()=>setCapabilitiesOpen(true)} aria-label="查看能力状态" title="查看能力与连接状态"><span className="status-dot"/><span>{healthy===false?'服务依赖异常':healthy?'服务已就绪':'正在连接服务'}</span></button><Button type="text" aria-label={collapsed?'展开导航':'折叠导航'} title={collapsed?'展开导航':'折叠导航'} icon={collapsed?<MenuUnfoldOutlined/>:<MenuFoldOutlined/>} disabled={windowWidth<=1000} onClick={()=>setNavCollapsed(value=>!value)}/></div></Layout.Sider>}
+    {!mobile&&<Layout.Sider width={212} collapsedWidth={64} collapsed={collapsed} className="main-sidebar">{navigation}
+      {!collapsed&&<button type="button" className="ops-sidebar-guard" onClick={()=>setCapabilitiesOpen(true)}>
+        <div className="ops-sidebar-guard-head">
+          <span>控制面安全底座</span>
+          <span className={`ops-guard-pill ${healthy===false?'is-err':'is-ok'}`}>{healthy===false?'异常':'受保护'}</span>
+        </div>
+        <div className="ops-sidebar-guard-rows mono">
+          <div><span>通道模式</span><strong>出站 WSS</strong></div>
+          <div><span>指令护栏</span><strong>shell=False</strong></div>
+          <div><span>变更校验</span><strong>Hash 防漂移</strong></div>
+        </div>
+      </button>}
+      <div className="sidebar-controls"><button className={`capability-trigger ${healthy===false?'unhealthy':''}`} onClick={()=>setCapabilitiesOpen(true)} aria-label="查看能力状态" title="查看能力与连接状态"><span className="status-dot"/><span>{healthy===false?'服务依赖异常':healthy?'服务已就绪':'正在连接服务'}</span></button><Button type="text" aria-label={collapsed?'展开导航':'折叠导航'} title={collapsed?'展开导航':'折叠导航'} icon={collapsed?<MenuUnfoldOutlined/>:<MenuFoldOutlined/>} disabled={windowWidth<=1000} onClick={()=>setNavCollapsed(value=>!value)}/></div></Layout.Sider>}
     <Drawer className="navigation-drawer" open={drawer} onClose={()=>setDrawer(false)} placement="left" title="功能导航" size={280} styles={{body:{padding:0,background:'var(--panel)'}}}>{navigation}</Drawer>
     <Layout><Layout.Header className="app-header"><Space size="middle">{mobile&&<Button type="text" className="navigation-trigger" aria-label="打开功能导航" icon={<MenuOutlined />} onClick={()=>setDrawer(true)} />}{page==='websites'&&resourceId?<nav className="page-breadcrumb" aria-label="面包屑"><Link to="/websites">我的网站</Link><span aria-hidden="true">/</span><strong aria-current="page">{resourceTitle?.id===resourceId?resourceTitle.name:'网站详情'}</strong></nav>:<strong className="header-page-title">{pages[page]}</strong>}</Space>
       <Button className="global-search-trigger" aria-label="全局搜索" icon={<SearchOutlined/>} onClick={()=>setSearchOpen(true)}><span>搜索网站、问题、资料</span><kbd>Ctrl K</kbd></Button>

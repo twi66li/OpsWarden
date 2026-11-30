@@ -77,7 +77,7 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
   const [modalBusy, setModalBusy] = useState(false);
   const current = useRef<string | undefined>(undefined);
   const controller = useRef<AbortController | null>(null);
-  const retry = useRef<{id: string; text: string; evidence?: string; direct: PersonalModel | null} | null>(null);
+  const retry = useRef<{id: string; text: string; evidence?: string; snapshotId?: string; direct: PersonalModel | null} | null>(null);
   const timeline = useRef<HTMLDivElement>(null);
   const [boundSite, setBoundSite] = useState<string>();
   const [analyzeOnly, setAnalyzeOnly] = useState(guest);
@@ -87,6 +87,7 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
   const [traceStatus, setTraceStatus] = useState('已完成');
   const [liveEvidence, setLiveEvidence] = useState<unknown>(null);
   const selectedSite = boundSite || (guest ? sites[0]?.id : undefined);
+  const snapshotId = request?.siteId===selectedSite?request?.snapshotId:undefined;
   const title = threads.find(thread => thread.id === id)?.title;
 
   useEffect(() => {
@@ -195,7 +196,7 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
   async function send() {
     const text = question.trim();
     if (!text || busy || !!diagCaseId || readOnly) return;
-    const useSite = guest || telemetry || !!attachment;
+    const useSite = guest || telemetry || !!attachment || !!snapshotId;
     if (useSite && !selectedSite) {setError('请先选择站点');return;}
     if (model?.key && (text.includes(model.key) || attachment?.includes(model.key))) {
       setError('消息包含当前模型凭据，请移除后再发送。');
@@ -204,8 +205,9 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
     const request = new AbortController();
     controller.current = request;
     const {signal} = request;
-    const turn = retry.current?.text === text && retry.current.evidence === attachment && retry.current.direct === model
-      ? retry.current : {id: newRequestId(), text, evidence:attachment, direct: model};
+    const turn = retry.current?.text === text && retry.current.evidence === attachment &&
+      retry.current.snapshotId === snapshotId && retry.current.direct === model
+      ? retry.current : {id: newRequestId(), text, evidence:attachment, snapshotId, direct: model};
     retry.current = turn;
     setBusy(true); setError(''); setDraft(''); setRunId(''); setPending(text); setQuestion('');
     setTrace(['请求已提交']);setTraceStatus('运行中');setLiveEvidence(null);
@@ -222,7 +224,7 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
           if(event.type==='retrieval')hits=event.hits;
           if(event.type==='token'){answer+=event.text || '';setDraft(answer);}
           if(event.type==='error')throw new Error(event.message || '站点排查失败');
-        },signal,attachment);
+        },signal,attachment,snapshotId);
         if(signal.aborted)return;
         if(threadId)await read(threadId, signal);
         else setMessages(previous=>[...previous,{role:'user',content:text},{role:'assistant',content:answer,meta:{hits}}]);
@@ -414,6 +416,7 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
           options={sites.map(site=>({value:site.id,label:site.name}))} disabled={working} onChange={site=>{setBoundSite(site);setAttachment(undefined);}}/>
         {!guest&&<label><Switch size="small" aria-label="站点实时排查" checked={telemetry} disabled={working} onChange={setTelemetry}/> 实时排查</label>}
         <label><Switch size="small" aria-label="只分析" checked={analyzeOnly} disabled={guest||working} onChange={setAnalyzeOnly}/> 只分析</label>
+        {snapshotId&&<Tag>使用故障证据快照</Tag>}
       </div>
       <div className="support-chat-scroll" ref={timeline} role="log" aria-label="聊天记录" aria-live="polite">
         {!messages.length && !pending && !working && (

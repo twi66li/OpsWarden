@@ -1,8 +1,93 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Alert, App, Button, Form, Input, Modal, Select, Space, Spin, Tabs, Tag, Typography } from 'antd';
-import { CopyOutlined, ReloadOutlined, RobotOutlined } from '@ant-design/icons';
+import {
+  CheckCircleOutlined,
+  CodeOutlined,
+  CopyOutlined,
+  KeyOutlined,
+  LockOutlined,
+  MailOutlined,
+  ReloadOutlined,
+  RobotOutlined,
+  SafetyCertificateOutlined,
+} from '@ant-design/icons';
 import { api, copyText } from './api';
 import { MANAGED_API, type TenantCredentials } from './managedTypes';
+
+const SYSTEMD_UNIT_TEMPLATE = `[Unit]
+Description=OpsPilot Node Agent
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=opspilot-agent
+SupplementaryGroups=docker
+ExecStartPre=/opt/opspilot-agent/venv/bin/opspilot-agent --config /etc/opspilot-agent/agent.yaml --check-config
+ExecStart=/opt/opspilot-agent/venv/bin/opspilot-agent --config /etc/opspilot-agent/agent.yaml
+Restart=always
+RestartSec=3
+OOMScoreAdjust=-500
+MemoryMax=128M
+StateDirectory=opspilot-agent
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target`;
+
+const INSTALL_CMD_SNIPPET = `sudo sh node_agent/scripts/install.sh`;
+
+function formatAgentYaml(rawJson: string): string {
+  try {
+    const parsed = JSON.parse(rawJson) as {
+      site_id?: string;
+      control_plane_url?: string;
+      site_token?: string;
+      site_secret?: string;
+      whitelist?: {
+        allowed_containers?: string[];
+        nginx_container?: string;
+        nginx_conf_paths?: string[];
+        log_sources?: Record<string, string>;
+        temp_log_cleanup_dirs?: string[];
+      };
+    };
+    const wl = parsed.whitelist || {};
+    const confPaths = wl.nginx_conf_paths?.length ? wl.nginx_conf_paths : ['/etc/nginx/conf.d/site.conf'];
+    const logSources = wl.log_sources || {
+      nginx_error: '/var/log/nginx/error.log',
+      nginx_access: '/var/log/nginx/access.log',
+    };
+    const quote = (v: string) => JSON.stringify(v);
+    const listLine = (items?: string[]) =>
+      items && items.length ? `[${items.map(quote).join(', ')}]` : '[]';
+
+    const logLines = Object.entries(logSources)
+      .map(([k, v]) => `    ${k}: ${quote(v)}`)
+      .join('\n');
+
+    return [
+      `control_plane_url: ${quote(parsed.control_plane_url || '')}`,
+      `site_id: ${quote(parsed.site_id || '')}`,
+      `site_token: ${quote(parsed.site_token || '')}`,
+      `site_secret: ${quote(parsed.site_secret || '')}`,
+      '',
+      '# 严格限定允许 Agent 接触的容器与文件路径，超出白名单一律拒绝',
+      'whitelist:',
+      `  allowed_containers: ${listLine(wl.allowed_containers)}`,
+      `  nginx_container: ${quote(wl.nginx_container || '')}`,
+      `  nginx_conf_paths: ${listLine(confPaths)}`,
+      '  log_sources:',
+      logLines,
+      `  temp_log_cleanup_dirs: ${listLine(wl.temp_log_cleanup_dirs)}`,
+    ].join('\n');
+  } catch {
+    return rawJson;
+  }
+}
 
 export function TenantCredentialsModal({
   open,
@@ -17,6 +102,7 @@ export function TenantCredentialsModal({
   const [credentials, setCredentials] = useState<TenantCredentials>();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState<'model' | 'smtp' | null>(null);
+  const [activeTab, setActiveTab] = useState<'model' | 'smtp'>('model');
   const [modelForm] = Form.useForm();
   const [smtpForm] = Form.useForm();
 
@@ -48,7 +134,7 @@ export function TenantCredentialsModal({
       });
       setCredentials(prev => (prev ? { ...prev, [key]: data } : { model: { configured: false }, smtp: { configured: false }, [key]: data }));
       reset();
-      message.success('凭据已使用 AES-256-GCM 加密保存');
+      message.success('凭据已使用 AES-256-GCM 独立信封加密落库');
     } catch (e) {
       message.error((e as Error).message);
     } finally {
@@ -70,7 +156,7 @@ export function TenantCredentialsModal({
   }
 
   return (
-    <Modal open={open} destroyOnHidden title="租户加密凭据（BYOK / SMTP）" footer={null} onCancel={onClose}>
+    <Modal open={open} width={620} destroyOnHidden title="租户加密凭据（BYOK / SMTP）" footer={null} onCancel={onClose}>
       {readOnly ? (
         <Alert
           type="info"
@@ -84,107 +170,160 @@ export function TenantCredentialsModal({
           <span>正在读取凭据配置状态</span>
         </div>
       ) : (
-        <Tabs
-          items={[
-            {
-              key: 'model',
-              label: (
+        <div className="ops-cred-wrap">
+          <div className="ops-cred-security-bar">
+            <Space size={8} wrap>
+              <Tag icon={<LockOutlined />} color="cyan" className="mono">
+                AES-256-GCM 信封加密
+              </Tag>
+              <span className="muted">主密钥由环境变量注入，凭据仅调用瞬间内存解密，接口永不回显明文</span>
+            </Space>
+          </div>
+
+          <div className="ops-cred-cards">
+            <button
+              type="button"
+              className={`ops-cred-card ${activeTab === 'model' ? 'is-active' : ''}`}
+              onClick={() => setActiveTab('model')}
+            >
+              <div className="ops-cred-card-head">
                 <Space size={6}>
-                  <span>模型网关</span>
-                  {credentials?.model.configured && <Tag color="green">已配置</Tag>}
+                  <KeyOutlined />
+                  <strong>模型网关 (BYOK)</strong>
                 </Space>
-              ),
-              children: (
-                <Form
-                  form={modelForm}
-                  layout="vertical"
-                  onFinish={values => void save('model', values, modelForm.resetFields)}
-                >
-                  <p className="muted">
-                    {credentials?.model.configured
-                      ? '已配置租户自带模型（后台告警诊断与工作台助手自动按需解密调用，不回显明文）。'
-                      : '尚未配置租户模型网关。保存后可用于无人值守告警自动诊断。'}
-                  </p>
-                  <Form.Item label="Base URL" name="endpoint" rules={[{ required: true, message: '请输入模型网关地址' }]}>
-                    <Input placeholder="https://api.deepseek.com/v1" />
-                  </Form.Item>
-                  <Form.Item label="模型 ID" name="model" rules={[{ required: true, message: '请输入模型 ID' }]}>
-                    <Input placeholder="deepseek-v4.1-flash" />
-                  </Form.Item>
-                  <Form.Item label="API Key" name="api_key" rules={[{ required: true, message: '请输入 API Key' }]}>
-                    <Input.Password autoComplete="off" placeholder="sk-..." />
-                  </Form.Item>
-                  <Space>
-                    <Button htmlType="submit" type="primary" loading={saving === 'model'}>
-                      加密保存模型凭据
-                    </Button>
-                    {credentials?.model.configured && (
-                      <Button danger onClick={() => void remove('model')} loading={saving === 'model'}>
-                        清除配置
-                      </Button>
-                    )}
-                  </Space>
-                </Form>
-              ),
-            },
-            {
-              key: 'smtp',
-              label: (
+                <Tag color={credentials?.model.configured ? 'green' : 'default'}>
+                  {credentials?.model.configured ? '已加密落库' : '走平台默认'}
+                </Tag>
+              </div>
+              <div className="mono muted">
+                {credentials?.model.configured ? 'enc_v1: •••••• (AAD 租户隔离)' : '未配置自定义网关'}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              className={`ops-cred-card ${activeTab === 'smtp' ? 'is-active' : ''}`}
+              onClick={() => setActiveTab('smtp')}
+            >
+              <div className="ops-cred-card-head">
                 <Space size={6}>
-                  <span>SMTP 告警邮件</span>
-                  {credentials?.smtp.configured && <Tag color="green">已配置</Tag>}
+                  <MailOutlined />
+                  <strong>SMTP 告警邮件</strong>
                 </Space>
-              ),
-              children: (
-                <Form
-                  form={smtpForm}
-                  layout="vertical"
-                  initialValues={{ port: '587', mode: 'starttls' }}
-                  onFinish={values => void save('smtp', { ...values, port: Number(values.port) }, smtpForm.resetFields)}
-                >
-                  <p className="muted">
-                    {credentials?.smtp.configured
-                      ? '已配置 SMTP 邮件通道，故障告警、审批请求与复测结果将自动发信。'
-                      : '尚未配置 SMTP 邮件服务器。本地沙箱支持 mailpit:1025（PLAIN）。'}
-                  </p>
-                  <Form.Item label="SMTP 主机" name="host" rules={[{ required: true, message: '请输入 SMTP 主机' }]}>
-                    <Input placeholder="smtp.example.com" />
-                  </Form.Item>
-                  <Space style={{ width: '100%' }} size={12}>
-                    <Form.Item label="端口" name="port" rules={[{ required: true }]} style={{ flex: 1 }}>
-                      <Input inputMode="numeric" />
-                    </Form.Item>
-                    <Form.Item label="加密方式" name="mode" style={{ flex: 1 }}>
-                      <Select options={['starttls', 'tls', 'plain'].map(value => ({ value, label: value.toUpperCase() }))} />
-                    </Form.Item>
+                <Tag color={credentials?.smtp.configured ? 'green' : 'default'}>
+                  {credentials?.smtp.configured ? '已加密落库' : '未配置'}
+                </Tag>
+              </div>
+              <div className="mono muted">
+                {credentials?.smtp.configured ? 'enc_v1: •••••• (告警/审批自动投递)' : '配置后发送审批与复测通知'}
+              </div>
+            </button>
+          </div>
+
+          <Tabs
+            activeKey={activeTab}
+            onChange={key => setActiveTab(key as 'model' | 'smtp')}
+            items={[
+              {
+                key: 'model',
+                label: (
+                  <Space size={6}>
+                    <span>模型网关</span>
+                    {credentials?.model.configured && <Tag color="green">已配置</Tag>}
                   </Space>
-                  <Form.Item label="账号（可选）" name="username">
-                    <Input />
-                  </Form.Item>
-                  <Form.Item label="密码（可选）" name="password">
-                    <Input.Password autoComplete="off" />
-                  </Form.Item>
-                  <Form.Item label="发件地址" name="sender" rules={[{ type: 'email', required: true }]}>
-                    <Input placeholder="opspilot@example.com" />
-                  </Form.Item>
-                  <Form.Item label="收件地址" name="recipient" rules={[{ type: 'email', required: true }]}>
-                    <Input placeholder="ops@example.com" />
-                  </Form.Item>
-                  <Space>
-                    <Button htmlType="submit" type="primary" loading={saving === 'smtp'}>
-                      加密保存 SMTP 凭据
-                    </Button>
-                    {credentials?.smtp.configured && (
-                      <Button danger onClick={() => void remove('smtp')} loading={saving === 'smtp'}>
-                        清除配置
+                ),
+                children: (
+                  <Form
+                    form={modelForm}
+                    layout="vertical"
+                    onFinish={values => void save('model', values, modelForm.resetFields)}
+                  >
+                    <p className="muted">
+                      {credentials?.model.configured
+                        ? '已配置租户自带模型（后台告警诊断与工作台助手自动按需解密调用，不回显明文）。'
+                        : '尚未配置租户模型网关。保存后可用于无人值守告警自动诊断。'}
+                    </p>
+                    <Form.Item label="Base URL" name="endpoint" rules={[{ required: true, message: '请输入模型网关地址' }]}>
+                      <Input placeholder="https://api.deepseek.com/v1" />
+                    </Form.Item>
+                    <Form.Item label="模型 ID" name="model" rules={[{ required: true, message: '请输入模型 ID' }]}>
+                      <Input placeholder="deepseek-v4.1-flash" />
+                    </Form.Item>
+                    <Form.Item label="API Key" name="api_key" rules={[{ required: true, message: '请输入 API Key' }]}>
+                      <Input.Password autoComplete="off" placeholder="sk-..." />
+                    </Form.Item>
+                    <Space>
+                      <Button htmlType="submit" type="primary" loading={saving === 'model'}>
+                        加密保存模型凭据
                       </Button>
-                    )}
+                      {credentials?.model.configured && (
+                        <Button danger onClick={() => void remove('model')} loading={saving === 'model'}>
+                          清除配置
+                        </Button>
+                      )}
+                    </Space>
+                  </Form>
+                ),
+              },
+              {
+                key: 'smtp',
+                label: (
+                  <Space size={6}>
+                    <span>SMTP 告警邮件</span>
+                    {credentials?.smtp.configured && <Tag color="green">已配置</Tag>}
                   </Space>
-                </Form>
-              ),
-            },
-          ]}
-        />
+                ),
+                children: (
+                  <Form
+                    form={smtpForm}
+                    layout="vertical"
+                    initialValues={{ port: '587', mode: 'starttls' }}
+                    onFinish={values => void save('smtp', { ...values, port: Number(values.port) }, smtpForm.resetFields)}
+                  >
+                    <p className="muted">
+                      {credentials?.smtp.configured
+                        ? '已配置 SMTP 邮件通道，故障告警、审批请求与复测结果将自动发信。'
+                        : '尚未配置 SMTP 邮件服务器。本地沙箱支持 mailpit:1025（PLAIN）。'}
+                    </p>
+                    <Form.Item label="SMTP 主机" name="host" rules={[{ required: true, message: '请输入 SMTP 主机' }]}>
+                      <Input placeholder="smtp.example.com" />
+                    </Form.Item>
+                    <Space style={{ width: '100%' }} size={12}>
+                      <Form.Item label="端口" name="port" rules={[{ required: true }]} style={{ flex: 1 }}>
+                        <Input inputMode="numeric" />
+                      </Form.Item>
+                      <Form.Item label="加密方式" name="mode" style={{ flex: 1 }}>
+                        <Select options={['starttls', 'tls', 'plain'].map(value => ({ value, label: value.toUpperCase() }))} />
+                      </Form.Item>
+                    </Space>
+                    <Form.Item label="账号（可选）" name="username">
+                      <Input />
+                    </Form.Item>
+                    <Form.Item label="密码（可选）" name="password">
+                      <Input.Password autoComplete="off" />
+                    </Form.Item>
+                    <Form.Item label="发件地址" name="sender" rules={[{ type: 'email', required: true }]}>
+                      <Input placeholder="opspilot@example.com" />
+                    </Form.Item>
+                    <Form.Item label="收件地址" name="recipient" rules={[{ type: 'email', required: true }]}>
+                      <Input placeholder="ops@example.com" />
+                    </Form.Item>
+                    <Space>
+                      <Button htmlType="submit" type="primary" loading={saving === 'smtp'}>
+                        加密保存 SMTP 凭据
+                      </Button>
+                      {credentials?.smtp.configured && (
+                        <Button danger onClick={() => void remove('smtp')} loading={saving === 'smtp'}>
+                          清除配置
+                        </Button>
+                      )}
+                    </Space>
+                  </Form>
+                ),
+              },
+            ]}
+          />
+        </div>
       )}
     </Modal>
   );
@@ -192,11 +331,19 @@ export function TenantCredentialsModal({
 
 export function AgentConfigModal({ config, onClose }: { config: string; onClose: () => void }) {
   const { message } = App.useApp();
+  const [fileTab, setFileTab] = useState<'yaml' | 'systemd' | 'json'>('yaml');
 
-  async function copy() {
+  const yamlText = useMemo(() => (config ? formatAgentYaml(config) : ''), [config]);
+  const activeContent = fileTab === 'yaml' ? yamlText : fileTab === 'systemd' ? SYSTEMD_UNIT_TEMPLATE : config;
+
+  useEffect(() => {
+    if (config) setFileTab('yaml');
+  }, [config]);
+
+  async function copy(text: string, label: string) {
     try {
-      await copyText(config);
-      message.success('已复制 Agent 配置内容');
+      await copyText(text);
+      message.success(`已复制${label}`);
     } catch (e) {
       message.error((e as Error).message);
     }
@@ -205,12 +352,18 @@ export function AgentConfigModal({ config, onClose }: { config: string; onClose:
   return (
     <Modal
       open={!!config}
-      title="Node Agent 接入配置（一次性签发）"
+      width={720}
+      title={
+        <Space size={8}>
+          <CodeOutlined />
+          <span>Node Agent 接入配置（一次性签发）</span>
+        </Space>
+      }
       onCancel={onClose}
       footer={
-        <Space>
-          <Button icon={<CopyOutlined />} onClick={() => void copy()}>
-            复制配置
+        <Space wrap>
+          <Button icon={<CopyOutlined />} onClick={() => void copy(activeContent, fileTab === 'yaml' ? ' agent.yaml' : fileTab === 'systemd' ? ' systemd 配置' : ' JSON 配置')}>
+            复制当前文件
           </Button>
           <Button type="primary" onClick={onClose}>
             完成
@@ -218,14 +371,88 @@ export function AgentConfigModal({ config, onClose }: { config: string; onClose:
         </Space>
       }
     >
-      <Alert
-        type="warning"
-        showIcon
-        style={{ marginBottom: 12 }}
-        title="接入令牌与签名密钥仅本次展示"
-        description="请保存至目标服务器 /etc/opspilot-agent/agent.yaml（chmod 600），核对 allowed_containers、nginx_conf_paths 与 log_sources 白名单后再启动服务。"
-      />
-      <Input.TextArea aria-label="Agent 配置" readOnly rows={11} value={config} style={{ fontFamily: 'var(--mono)', fontSize: 12 }} />
+      <div className="ops-agent-modal-stack">
+        <Alert
+          type="warning"
+          showIcon
+          title="接入令牌与 HMAC 签名密钥仅本次展示"
+          description="请将 agent.yaml 写入目标机 /etc/opspilot-agent/agent.yaml（chmod 600），核对白名单后经 --check-config 自检启动。"
+        />
+
+        {/* 安全基线徽章 */}
+        <div className="ops-security-badges mono">
+          <Tag icon={<CheckCircleOutlined />} color="green">
+            零入站端口 · 主动出站 WSS
+          </Tag>
+          <Tag icon={<SafetyCertificateOutlined />} color="cyan">
+            独立 venv + systemd
+          </Tag>
+          <Tag>OOMScoreAdjust=-500</Tag>
+          <Tag>MemoryMax=128M</Tag>
+          <Tag color="orange">shell=False 白名单</Tag>
+        </div>
+
+        {/* 一键安装命令 */}
+        <div className="ops-cmd-box">
+          <div className="ops-cmd-head">
+            <span>目标服务器安装命令（自动创建独立 venv 与权限自检）</span>
+            <Button size="small" icon={<CopyOutlined />} onClick={() => void copy(INSTALL_CMD_SNIPPET, '安装命令')}>
+              复制命令
+            </Button>
+          </div>
+          <code className="mono">{INSTALL_CMD_SNIPPET}</code>
+        </div>
+
+        {/* 配置文件多标签预览 */}
+        <div className="ops-code-tabs">
+          <Tabs
+            size="small"
+            activeKey={fileTab}
+            onChange={key => setFileTab(key as 'yaml' | 'systemd' | 'json')}
+            items={[
+              {
+                key: 'yaml',
+                label: '/etc/opspilot-agent/agent.yaml',
+                children: (
+                  <Input.TextArea
+                    aria-label="Agent 配置"
+                    readOnly
+                    rows={13}
+                    value={yamlText}
+                    className="ops-code-textarea mono"
+                  />
+                ),
+              },
+              {
+                key: 'systemd',
+                label: 'opspilot-agent.service',
+                children: (
+                  <Input.TextArea
+                    aria-label="systemd 服务配置"
+                    readOnly
+                    rows={13}
+                    value={SYSTEMD_UNIT_TEMPLATE}
+                    className="ops-code-textarea mono"
+                  />
+                ),
+              },
+              {
+                key: 'json',
+                label: '原始 JSON',
+                children: (
+                  <Input.TextArea
+                    aria-label="Agent 原始 JSON 配置"
+                    readOnly
+                    rows={13}
+                    value={config}
+                    className="ops-code-textarea mono"
+                  />
+                ),
+              },
+            ]}
+          />
+        </div>
+      </div>
     </Modal>
   );
 }

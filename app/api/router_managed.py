@@ -3,9 +3,11 @@
 import hashlib
 import json
 import secrets
+from dataclasses import replace
+from io import BytesIO
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
 from fastapi.routing import APIRoute
@@ -24,6 +26,8 @@ from app.db.models import (
     ChatSession,
     EncryptedCredential,
     Incident,
+    IncidentEvidence,
+    IncidentNotification,
     Message,
     SiteTopology,
     SupportCase,
@@ -205,6 +209,80 @@ def _site_agent(site):
             "last_heartbeat_at": site.last_heartbeat_at, **(json.loads(snapshot) if snapshot else {})}
 
 
+@router.post("/sites/{site_id}/checkup")
+async def site_checkup(site_id: str, user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)):
+    from app.services.managed_setup import checks
+
+    site = owned_site(db, user, site_id)
+    url, node = site.data.get("url"), _site_agent(site)
+    smtp_configured = db.get(EncryptedCredential, (user.tenant_id, SMTP_CREDENTIAL, "")) is not None
+    db.rollback()
+    return await checks(user.tenant_id, site_id, url, node, smtp_configured)
+
+
+@router.post("/sites/{site_id}/test-notification")
+async def test_notification(site_id: str, user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)):
+    import asyncio
+
+    from app.notify.smtp import notifier
+    from app.services.cache import check_rate_limit
+
+    site = owned_site(db, user, site_id)
+    if not check_rate_limit(get_cache(), "smtp-test:" + user.tenant_id, 3):
+        raise HTTPException(429, "测试邮件发送过于频繁，请稍后再试")
+    name = site.data.get("name", "站点")
+    db.rollback()
+    try:
+        sent = await asyncio.wait_for(notifier.send(user.tenant_id, f"OpsPilot 通知测试 · {name}",
+                                                    "这是一条站点接入检查测试通知。"), timeout=20)
+    except Exception as exc:
+        raise HTTPException(502, "SMTP 未确认送达，请核对配置与接收箱") from exc
+    if not sent:
+        raise HTTPException(409, "当前租户尚未配置 SMTP")
+    return {"status": "ok", "detail": "SMTP 已接受测试邮件，请核对接收箱"}
+
+
+@router.post("/sites/{site_id}/webhook-preview")
+def webhook_preview(site_id: str, payload: dict, user: AuthUser = Depends(require_workspace_user),
+                    db: Session = Depends(get_db)):
+    from app.services.webhook_service import preview_webhook_alert
+
+    site = owned_site(db, user, site_id)
+    if not payload or len(json.dumps(payload, ensure_ascii=False).encode()) > 65536:
+        raise HTTPException(422, "请输入 64KB 以内的非空告警 JSON")
+    return preview_webhook_alert(db, site, payload)
+
+
+class ReportSchedule(BaseModel):
+    period: Literal["off", "daily", "weekly"]
+
+
+@router.get("/sites/{site_id}/reports")
+def reports(site_id: str, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    site = owned_site(db, user, site_id)
+    return {"schedule": site.data.get("inspection_schedule", "off"), "items": site.data.get("inspection_reports", [])}
+
+
+@router.put("/sites/{site_id}/reports/schedule")
+def report_schedule(site_id: str, body: ReportSchedule, user: AuthUser = Depends(require_workspace_user),
+                    db: Session = Depends(get_db)):
+    owned_site(db, user, site_id)
+    site = lock_site(db, site_id)
+    if site.data.get("inspection_schedule") != body.period:
+        site.data = {**site.data, "inspection_schedule": body.period, "inspection_last_scheduled": None}
+        db.commit()
+    return {"schedule": body.period}
+
+
+@router.post("/sites/{site_id}/reports/{period}")
+def generate_report(site_id: str, period: Literal["daily", "weekly"], user: AuthUser = Depends(require_workspace_user),
+                    db: Session = Depends(get_db)):
+    from app.services.site_reports import generate
+
+    owned_site(db, user, site_id)
+    return generate(db, lock_site(db, site_id), period)
+
+
 @router.get("/sites/{site_id}/logs")
 async def remote_logs(site_id: str, source_id: str = Query(pattern=r"^[a-zA-Z0-9_.-]{1,64}$"),
                       lines: int = Query(default=50, ge=1, le=200),
@@ -257,9 +335,16 @@ def _incident_dict(incident, site):
     from app.services.managed_monitor import CLASSIFICATIONS
 
     return {"id": incident.id, "site_id": incident.site_id, "site_name": site.data.get("name", "站点"),
-            "kind": incident.kind, "classification": CLASSIFICATIONS[incident.kind], "severity": incident.severity,
+            "kind": incident.kind, "classification": incident.data.get("rule_name", CLASSIFICATIONS[incident.kind]), "severity": incident.severity,
             "status": incident.status, "opened_at": incident.opened_at.isoformat() + "Z",
             "case_id": incident.case_id, "email_sent": bool(incident.data.get("email_sent"))}
+
+
+def _owned_incident(db, user, incident_id):
+    row = _owned_incidents(db, user).filter(Incident.id == incident_id).first()
+    if row is None:
+        raise HTTPException(404, "站点告警不存在")
+    return row
 
 
 @router.get("/incidents")
@@ -268,23 +353,81 @@ def incidents(site_id: str | None = None, user: AuthUser = Depends(get_current_u
     if site_id:
         owned_site(db, user, site_id)
         query = query.filter(Incident.site_id == site_id)
-    return [_incident_dict(incident, site) for incident, site in query.order_by(Incident.opened_at.desc()).limit(100)]
+    rows = query.order_by(Incident.opened_at.desc()).limit(100).all()
+    sent = {row.incident_id for row in db.query(IncidentNotification.incident_id).filter(
+        IncidentNotification.incident_id.in_([incident.id for incident, _site in rows]),
+        IncidentNotification.phase == "initial", IncidentNotification.status == "sent",
+    )}
+    return [{**_incident_dict(incident, site), "email_sent": incident.id in sent or bool(incident.data.get("email_sent"))}
+            for incident, site in rows]
 
 
 @router.get("/incidents/{incident_id}")
 def incident_detail(incident_id: str, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    from app.services.incident_notifications import list_notices
     from app.services.managed_approval import ticket_dict
 
-    row = _owned_incidents(db, user).filter(Incident.id == incident_id).first()
-    if row is None:
-        raise HTTPException(404, "站点告警不存在")
-    incident, site = row
+    incident, site = _owned_incident(db, user, incident_id)
     ticket = db.query(ApprovalTicket).filter_by(tenant_id=user.tenant_id, incident_id=incident.id).first()
     case = (db.query(SupportCase).filter_by(session_id=incident.case_id, tenant_id=user.tenant_id, user_id=user.user_id)
             .first()) if incident.case_id else None
-    return {**_incident_dict(incident, site), "ticket": ticket_dict(ticket) if ticket else None,
+    notices = list_notices(db, incident_id)
+    snapshot = db.get(IncidentEvidence, incident_id)
+    return {**_incident_dict(incident, site), "ticket": ticket_dict(ticket) if ticket else None, "notices": notices,
+            "email_sent": bool(incident.data.get("email_sent")) or any(
+                row["phase"] == "initial" and row["status"] == "sent" for row in notices),
+            "snapshot_available": snapshot is not None,
             "probe": incident.data.get("probe"), "report": case.data.get("report") if case else None,
             "evidence": case.data.get("evidence", []) if case else []}
+
+
+@router.get("/incidents/{incident_id}/snapshot")
+def incident_snapshot(incident_id: str, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    from app.services.incident_evidence import get_snapshot
+
+    _owned_incident(db, user, incident_id)
+    return get_snapshot(db, incident_id, guest=user.is_guest)
+
+
+@router.post("/incidents/{incident_id}/notifications/{phase}/retry")
+def retry_notice(incident_id: str, phase: Literal["initial", "analysis", "recovery", "outcome",
+                 "webhook_initial", "webhook_analysis", "webhook_recovery", "webhook_outcome"],
+                 user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)):
+    from app.services.incident_notifications import retry
+
+    _owned_incident(db, user, incident_id)
+    retry(db, incident_id, phase)
+    return {"queued": True}
+
+
+class RunbookIn(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    markdown: str = Field(min_length=1, max_length=16000)
+
+
+@router.get("/incidents/{incident_id}/runbook")
+def runbook_draft(incident_id: str, user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)):
+    from app.services.incident_runbook import draft
+
+    return draft(db, *_owned_incident(db, user, incident_id))
+
+
+@router.post("/incidents/{incident_id}/runbook", status_code=202)
+def publish_runbook(incident_id: str, body: RunbookIn, user: AuthUser = Depends(require_workspace_user),
+                    db: Session = Depends(get_db)):
+    from app.api.router_kb import store_upload
+    from app.services.incident_runbook import draft
+    from app.services.knowledge_access import personal_namespace
+
+    incident, site = _owned_incident(db, user, incident_id)
+    draft(db, incident, site)
+    title = redact(body.title.strip())["text"]
+    markdown = redact(body.markdown.strip())["text"]
+    if not title or not markdown:
+        raise HTTPException(422, "请填写手册标题和正文")
+    file = UploadFile(BytesIO(markdown.encode("utf-8")), filename=f"runbook-{incident_id}.md")
+    return store_upload(file, title, "", None, replace(user, tenant_id=personal_namespace(user.user_id)), db,
+                        bind_site_id=site.id)
 
 
 class ApprovalIn(BaseModel):
@@ -315,7 +458,7 @@ async def propose(incident_id: str, body: ProposalIn, user: AuthUser = Depends(r
     if row is None:
         raise HTTPException(404, "站点告警不存在")
     incident, site = row
-    if incident.kind != "application" or incident.status != "open":
+    if incident.status != "open" or not (incident.kind == "application" or incident.data.get("endpoint")):
         raise HTTPException(409, "当前问题不接受新处置申请")
     if body.action in ("restart_container", "rollback_container") and not body.target:
         raise HTTPException(422, "请选择目标容器")
@@ -329,6 +472,7 @@ async def propose(incident_id: str, body: ProposalIn, user: AuthUser = Depends(r
 class AssistIn(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     evidence: str | None = Field(default=None, max_length=8000)
+    incident_id: str | None = Field(default=None, max_length=64)
     session_id: str | None = Field(default=None, max_length=64)
     request_id: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
 
@@ -340,7 +484,8 @@ def _save_assist(user, site_id, body, output, steps, hits):
         if thread is None or db.query(AgentRun.id).filter_by(session_id=thread.id, request_id=body.request_id).first():
             return
         run = AgentRun(id=_uuid(), tenant_id=user.tenant_id, session_id=thread.id, request_id=body.request_id, mode="site_assist",
-                       status="completed", data={"managed_site_id": site_id}, event_seq=len(steps))
+                       status="completed", data={"managed_site_id": site_id, "incident_id": body.incident_id},
+                       event_seq=len(steps))
         db.add(run)
         db.flush()
         for index, step in enumerate(steps, 1):
@@ -359,11 +504,18 @@ async def assist(site_id: str, body: AssistIn, user: AuthUser = Depends(authenti
     from app.container import get_container
     from app.services.assistant_quota import claim_chat
     from app.services.chat_service import get_session
+    from app.services.incident_evidence import get_snapshot
     from app.services.managed_assist import stream
 
     viewer = workspace_viewer(user)
     site = owned_site(db, viewer, site_id)
     profile = site.data
+    snapshot = None
+    if body.incident_id:
+        incident, _site = _owned_incident(db, viewer, body.incident_id)
+        if incident.site_id != site_id:
+            raise HTTPException(404, "该告警不属于当前站点")
+        snapshot = get_snapshot(db, incident.id, site_id, guest=user.is_guest)
     if body.session_id:
         if user.is_guest or not body.request_id:
             raise HTTPException(403, "该会话无法保存站点诊断")
@@ -380,7 +532,7 @@ async def assist(site_id: str, body: AssistIn, user: AuthUser = Depends(authenti
     async def events():
         output, steps, hits = [], [], []
         async for event in stream(get_container(), user, site_id, body.question, evidence=body.evidence,
-                                  profile=profile, viewer_id=viewer.user_id):
+                                  profile=profile, viewer_id=viewer.user_id, snapshot=snapshot):
             if event["type"] == "token":
                 output.append(event["text"])
             if event["type"] in ("tool", "phase", "model_call"):

@@ -73,6 +73,12 @@ def execute(config, action, params, approval=None):
         return {"containers": containers(config)}
     if action == "tail_log":
         return tail(config, params.get("source_id"), params.get("lines", 50))
+    if action == "collect_log_history":
+        from .history import collect
+
+        return collect(config, params.get("source_id"), params.get("acknowledgement"))
+    if action == "list_log_sources":
+        return {"sources": list(config.logs)}
     if action == "get_action_state":
         from .remediation import state
 

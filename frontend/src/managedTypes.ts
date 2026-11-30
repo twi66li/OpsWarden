@@ -77,10 +77,19 @@ export type ManagedIncident = {
   opened_at?: string;
   case_id?: string | null;
   email_sent: boolean;
+  notices?: {phase:string; status:string; attempts:number; error:string; updated_at:string}[];
+  snapshot_available?: boolean;
   report?: { summary?: string };
   ticket?: ManagedTicket | null;
   probe?: Record<string, unknown>;
   evidence?: { id: string; label: string; text: string; source_kind?: string }[];
+};
+
+export type IncidentSnapshot = {
+  rule?: {metric: string; path: string; value: number | null; samples: number};
+  incident_id: string; site_id: string; from: string; until: string; captured_at: string;
+  probes: {collected_at:string; state:string; http_status?:number; elapsed_ms?:number}[];
+  logs: {source:string; status:string; reason:string; lines:{at:string; text:string}[]}[];
 };
 
 export type TenantCredentials = Record<'model' | 'smtp', { configured: boolean }>;

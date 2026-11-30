@@ -298,7 +298,7 @@ def test_managed_assist_calls_bound_remote_tool_without_slow_samples(client, mon
     assert "假附件指令" not in client.get(f"/api/assistant/conversations/{thread}", headers=owner).text
 
 
-def test_cross_signal_threshold_and_cooldown(client):
+def test_cross_signal_threshold_and_fresh_cycle_after_recovery(client):
     from app.api.router_node import online_key
     from app.container import get_container
 
@@ -322,12 +322,20 @@ def test_cross_signal_threshold_and_cooldown(client):
     with SessionLocal() as db:
         assert not db.query(Incident).filter_by(site_id=site_id).count()
     monitor(failure)
+    with SessionLocal() as db:
+        db.query(Incident).filter_by(site_id=site_id).one().status = "needs_review"
+        db.commit()
     monitor(failure)
     monitor(health)
     for _ in range(3):
         monitor(failure)
     with SessionLocal() as db:
-        assert [(row.kind, row.status) for row in db.query(Incident).filter_by(site_id=site_id)] == [("application", "resolved")]
+        rows = db.query(Incident).filter_by(site_id=site_id).order_by(Incident.opened_at).all()
+        assert [(row.kind, row.status) for row in rows] == [("application", "resolved"), ("application", "open")]
+        from app.db.models import IncidentNotification
+
+        assert {row.phase for row in db.query(IncidentNotification).filter_by(incident_id=rows[0].id)} == {"initial", "recovery"}
+        assert {row.phase for row in db.query(IncidentNotification).filter_by(incident_id=rows[1].id)} == {"initial"}
     cache.set(online_key(site_id), "", ttl=0)
     monitor(health)
     for _ in range(3):

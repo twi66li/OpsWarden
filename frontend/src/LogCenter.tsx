@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Alert, App, Button, Card, Empty, Input, Segmented, Select, Space, Switch, Tag } from 'antd';
 import { CopyOutlined, FileSearchOutlined, ReloadOutlined, RobotOutlined } from '@ant-design/icons';
-import { useSearchParams } from 'react-router-dom';
-import { api, copyText } from './api';
+import { Link, useSearchParams } from 'react-router-dom';
+import { api, copyText, formatTime } from './api';
 import { useAssistant } from './assistantContext';
 import PageHero from './PageHero';
 import type { FleetSite } from './SiteFleet';
+import type { IncidentSnapshot } from './managedTypes';
 
 const filters=['ALL','ERROR','WARN','5xx','4xx'] as const;
 type Level=typeof filters[number];
@@ -19,11 +20,15 @@ function levelMatches(line:string,level:Level) {
 export default function LogCenter({readOnly}:{readOnly:boolean}) {
   const {message}=App.useApp(), {open,setSite}=useAssistant();
   const [params,setParams]=useSearchParams();
-  const [sites,setSites]=useState<FleetSite[]>([]), [source,setSource]=useState('nginx_error');
+  const incident=params.get('incident');
+  const [sites,setSites]=useState<FleetSite[]>([]), [source,setSource]=useState(()=>incident
+    ? params.get('source') || 'nginx_error' : params.get('source')==='nginx_access'?'nginx_access':'nginx_error');
   const [size,setSize]=useState(50),[polling,setPolling]=useState(false),[refresh,setRefresh]=useState(0);
   const [keyword,setKeyword]=useState(''),[level,setLevel]=useState<Level>('ALL');
   const [lines,setLines]=useState<string[]>([]),[loading,setLoading]=useState(false),[error,setError]=useState('');
-  const site=sites.find(row=>row.id===params.get('site')) || sites[0];
+  const [snapshot,setSnapshot]=useState<IncidentSnapshot>();
+  const snapshotLog=snapshot?.logs.find(row=>row.source===source);
+  const site=sites.find(row=>row.id===(snapshot?.site_id||params.get('site'))) || (!incident?sites[0]:undefined);
   useEffect(()=>{setSite(site?.id);},[setSite,site?.id]);
   useEffect(()=>{
     const request=new AbortController();
@@ -34,6 +39,18 @@ export default function LogCenter({readOnly}:{readOnly:boolean}) {
   },[]);
   const canRead=readOnly||!!site?.node?.online;
   useEffect(()=>{
+    setSnapshot(undefined);
+    if(!incident)return;
+    const controller=new AbortController();
+    setError('');setLoading(true);
+    void api<IncidentSnapshot>(`/api/managed/incidents/${encodeURIComponent(incident)}/snapshot`,{signal:controller.signal})
+      .then(value=>{if(!controller.signal.aborted)setSnapshot(value);})
+      .catch(error=>{if(!controller.signal.aborted)setError(error.message);})
+      .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
+    return ()=>controller.abort();
+  },[incident]);
+  useEffect(()=>{
+    if(incident)return;
     setLines([]);setError('');setLoading(false);
     if(!site||!canRead)return;
     const controller=new AbortController();let pending=false;
@@ -48,8 +65,10 @@ export default function LogCenter({readOnly}:{readOnly:boolean}) {
     };
     void load();const timer=polling?window.setInterval(load,10000):undefined;
     return ()=>{controller.abort();window.clearInterval(timer);};
-  },[site?.id,canRead,readOnly,source,size,polling,refresh]);
-  const filtered=useMemo(()=>lines.flatMap((text,index)=>levelMatches(text,level)&&text.toLowerCase().includes(keyword.toLowerCase())?[{text,index}]:[]),[lines,level,keyword]);
+  },[site?.id,canRead,readOnly,source,size,polling,refresh,incident]);
+  const filtered=useMemo(()=>(incident?snapshotLog?.lines.map(line=>line.text)||[]:lines)
+    .flatMap((text,index)=>levelMatches(text,level)&&text.toLowerCase().includes(keyword.toLowerCase())?[{text,index}]:[]),
+    [lines,level,keyword,incident,snapshotLog]);
   const excerpt=filtered.map(row=>`${row.index+1} ${row.text}`).join('\n');
   function highlight(text:string) {
     if(!keyword)return text;
@@ -58,16 +77,23 @@ export default function LogCenter({readOnly}:{readOnly:boolean}) {
   }
   return <div className="page-stack v21-page">
     <PageHero title="日志中心" icon={<FileSearchOutlined/>} description="查看已脱敏的网关日志，筛选后直接交给助手。"/>
+    {!readOnly&&site&&!incident&&<Link to={`/managed?view=operations&site=${encodeURIComponent(site.id)}`}>查看站点历史与采集</Link>}
+    {incident&&<Alert type="info" title="故障证据快照" description={snapshot?
+      `${formatTime(snapshot.from)} 至 ${formatTime(snapshot.until)}`:undefined}
+      action={<Link to={`/managed?incident=${encodeURIComponent(incident)}`}>返回告警</Link>}/>}
     <Card size="small"><div className="operations-filters">
-      <Select aria-label="日志站点" value={site?.id} placeholder="选择站点" onChange={id=>setParams({site:id})}
+      <Select aria-label="日志站点" value={site?.id} placeholder="选择站点" disabled={!!incident} onChange={id=>setParams({site:id})}
         options={sites.map(row=>({value:row.id,label:`${row.name} · ${row.node?.online?'在线':'离线'}`}))}/>
-      <Select aria-label="日志源" value={source} onChange={setSource} options={[{value:'nginx_error',label:'Nginx 错误日志'},{value:'nginx_access',label:'Nginx 访问日志'}]}/>
-      <Select aria-label="日志行数" value={size} onChange={setSize} options={[50,100,200].map(value=>({value,label:`${value} 行`}))}/>
+      <Select aria-label="日志源" value={source} onChange={setSource} options={incident&&snapshot?.logs.length
+        ? snapshot.logs.map(row=>({value:row.source,label:row.source==='nginx_access'?'Nginx 访问日志':row.source==='nginx_error'?'Nginx 错误日志':row.source}))
+        : [{value:'nginx_error',label:'Nginx 错误日志'},{value:'nginx_access',label:'Nginx 访问日志'}]}/>
+      {!incident&&<><Select aria-label="日志行数" value={size} onChange={setSize} options={[50,100,200].map(value=>({value,label:`${value} 行`}))}/>
       <Button icon={<ReloadOutlined/>} loading={loading} disabled={!canRead} onClick={()=>setRefresh(value=>value+1)}>刷新</Button>
-      <label><Switch size="small" aria-label="自动刷新日志" checked={polling} disabled={readOnly||!canRead} onChange={setPolling}/> 每 10 秒刷新</label>
+      <label><Switch size="small" aria-label="自动刷新日志" checked={polling} disabled={readOnly||!canRead} onChange={setPolling}/> 每 10 秒刷新</label></>}
     </div></Card>
     {readOnly&&<Alert type="info" title="访客可查看演示日志样本"/>}
-    {!readOnly&&site&&!canRead&&<Alert type="warning" title="站点 Agent 离线，实时日志不可用"/>}
+    {!incident&&!readOnly&&site&&!canRead&&<Alert type="warning" title="站点 Agent 离线，实时日志不可用"/>}
+    {snapshotLog?.reason&&<Alert type="info" title={snapshotLog.reason}/>}
     {error&&<Alert type="error" title={error}/>}
     <Card title="日志记录" extra={<Tag>{filtered.length} 行 · 已脱敏</Tag>}>
       <div className="operations-filters">
@@ -78,8 +104,9 @@ export default function LogCenter({readOnly}:{readOnly:boolean}) {
         <span>{row.index+1}</span><code>{highlight(row.text)}</code></div>)}</div>:<Empty description={loading?'正在拉取日志':'暂无符合条件的日志'}/>}
       <Space wrap className="section-gap">
         <Button icon={<CopyOutlined/>} disabled={!excerpt} onClick={()=>void copyText(excerpt).then(()=>message.success('已复制日志')).catch(e=>message.error(e.message))}>复制筛选结果</Button>
-        <Button type="primary" icon={<RobotOutlined/>} disabled={!excerpt} onClick={()=>open({siteId:site?.id,telemetry:true,
-          question:'请根据附加的日志判断目前可确认的异常和下一步只读检查。',evidence:excerpt.slice(-7500)})}>交给助手诊断</Button>
+        <Button type="primary" icon={<RobotOutlined/>} disabled={!excerpt} onClick={()=>open({siteId:snapshot?.site_id||site?.id,telemetry:true,
+          incidentId:incident||undefined,snapshotId:incident||undefined,
+          question:'请根据所选日志判断目前可确认的异常和下一步只读检查。',evidence:incident?undefined:excerpt.slice(-7500)})}>交给助手诊断</Button>
       </Space>
     </Card>
   </div>;

@@ -45,6 +45,7 @@ import PageHero from './PageHero';
 import SiteFleet, {type FleetSite} from './SiteFleet';
 import { useAssistant } from './assistantContext';
 import { AgentConfigModal, RemoteLogsModal, TenantCredentialsModal } from './ManagedCredentialsModal';
+import { SiteTopologyGraph, SlowRoutesBarList } from './SiteTopologyView';
 import {
   MANAGED_ACTIONS,
   MANAGED_API,
@@ -81,13 +82,6 @@ function gaugeColor(value?: number) {
   if (value >= 85) return 'var(--err)';
   if (value >= 70) return 'var(--warn)';
   return 'var(--ok)';
-}
-
-function statusGroupColor(code: string) {
-  if (code.startsWith('2')) return 'green';
-  if (code.startsWith('3')) return 'blue';
-  if (code.startsWith('4')) return 'orange';
-  return 'red';
 }
 
 export default function Home({
@@ -418,9 +412,7 @@ export default function Home({
   const httpStats = telemetry?.http;
   const slowRoutes = httpStats?.slow_routes || [];
   const metrics = node?.metrics || telemetry?.metrics;
-  const routes = topology?.routes || telemetry?.topology?.routes || [];
-  const composeServices = topology?.compose_services || telemetry?.topology?.compose_services || {};
-  const composeEntries = Object.entries(composeServices);
+  const activeTopology = topology || telemetry?.topology;
 
   return (
     <div className="v2-workbench operations-dashboard">
@@ -535,10 +527,16 @@ export default function Home({
         />
       )}
 
-      {/* 2. 置顶主动告警与一键审批横幅 */}
+      {/* 2. 置顶主动告警与一键审批横幅 + 高密度站点卡片 + 首屏拓扑聚焦 */}
       {!loadingSites&&<SiteFleet sites={fleet.length?fleet:sites.map(site=>({id:site.id,name:site.name,
         history:site.probe_history||site.http_monitor?.probe_history||[],node:site.id===siteId?node:undefined}))}
-        incidents={incidents} onDetail={id=>{setSiteId(id);setDetailsOpen(true);}} priority={<>
+        incidents={incidents}
+        selectedSiteId={siteId}
+        onSelectSite={id=>setSiteId(id)}
+        onDetail={id=>{setSiteId(id);setDetailsOpen(true);}}
+        onOpenIncident={incId=>navigate(`/managed?incident=${incId}`)}
+        onAskSite={(id,name)=>openAssistant({siteId:id,telemetry:true,question:`请结合当前指标与日志，帮我快速巡检 ${name} 的运行状态与隐患。`})}
+        priority={<>
       {featuredIncident && (
         <section className="v2-alert-banner" aria-label="活跃告警与审批">
           <div className="v2-alert-head">
@@ -632,6 +630,120 @@ export default function Home({
         title="Agent 离线" description={fleet.filter(site=>site.node?.provisioned&&!site.node.online).map(site=>site.name).join('、')}
         action={<Button onClick={()=>{const offline=fleet.find(site=>site.node?.provisioned&&!site.node.online);if(offline){setSiteId(offline.id);setDetailsOpen(true);}}}>查看站点</Button>}/>}
       </>}/>}
+
+      {/* 3. 首屏直显：当前选中站点的交互式拓扑图 + 慢接口耗时拆解 */}
+      {!loadingSites && currentSite && (
+        <section className="ops-home-focus-grid" aria-label="选中站点实时拓扑与性能">
+          <Card
+            size="small"
+            className="ops-focus-topo-card"
+            title={
+              <Space size={8} wrap>
+                <DeploymentUnitOutlined />
+                <span>实时链路拓扑 · {currentSite.name}</span>
+                {topologyUpdatedAt && (
+                  <Tag className="mono">更新 {formatTime(topologyUpdatedAt)}</Tag>
+                )}
+              </Space>
+            }
+            extra={
+              <Space size={6}>
+                <Button size="small" type="link" onClick={() => setDetailsOpen(true)}>
+                  完整态势
+                </Button>
+                <Button
+                  size="small"
+                  type="link"
+                  icon={<RobotOutlined />}
+                  onClick={() => triggerCopilot(`请结合 ${currentSite.name} 当前拓扑和容器状态，评估潜在单点或配置风险。`, true)}
+                >
+                  拓扑体检
+                </Button>
+              </Space>
+            }
+          >
+            <SiteTopologyGraph
+              siteName={currentSite.name}
+              siteUrl={currentSite.url}
+              latestProbe={latestProbe}
+              node={node}
+              topology={activeTopology}
+              containers={containers}
+              dependencies={currentSite.dependencies}
+              techTags={[currentSite.framework, currentSite.deployment, currentSite.database, currentSite.versions].filter(
+                (val): val is string => Boolean(val),
+              )}
+              showContainerList={false}
+            />
+          </Card>
+
+          <Card
+            size="small"
+            className="ops-focus-slow-card"
+            title={
+              <Space size={8}>
+                <CodeOutlined />
+                <span>慢请求 P95 拆解 · {currentSite.name}</span>
+              </Space>
+            }
+            extra={
+              node?.online && canWrite ? (
+                <Button
+                  size="small"
+                  icon={<ReloadOutlined />}
+                  loading={refreshingSlow}
+                  onClick={() => void refreshSlowMetrics()}
+                >
+                  采集慢请求
+                </Button>
+              ) : null
+            }
+          >
+            {(() => {
+              const focusHttp = httpStats || fleet.find(item => item.id === currentSite.id)?.http;
+              const focusSlow = focusHttp?.slow_routes || [];
+              if (focusSlow.length > 0) {
+                return (
+                  <SlowRoutesBarList
+                    httpStats={focusHttp}
+                    slowRoutes={focusSlow}
+                    onAskCopilot={row =>
+                      triggerCopilot(
+                        `接口 ${row.path} 当前 P95 为 ${row.p95_seconds.toFixed(3)} 秒${
+                          typeof row.upstream_fraction === 'number'
+                            ? `（上游耗时占比 ${Math.round(row.upstream_fraction * 100)}%）`
+                            : ''
+                        }，请帮我分析性能瓶颈与具体优化方向。`,
+                        true,
+                      )
+                    }
+                  />
+                );
+              }
+              return (
+                <div className="v2-placeholder-box">
+                  <p className="muted">
+                    {node?.online && canWrite
+                      ? '点击右上角「采集慢请求」或直接提问运维助手，将从 Nginx 访问日志提取 P95/P99 与上游耗时占比。'
+                      : '接入在线 Node Agent 并配置 nginx_access 日志源后，可在此实时拆解慢接口耗时瓶颈。'}
+                  </p>
+                  {node?.online && canWrite && (
+                    <Button
+                      size="small"
+                      type="primary"
+                      ghost
+                      icon={<RobotOutlined />}
+                      onClick={() => triggerCopilot(`请分析 ${currentSite.name} 当前最慢接口及耗时分布。`, true)}
+                    >
+                      让助手分析慢接口
+                    </Button>
+                  )}
+                </div>
+              );
+            })()}
+          </Card>
+        </section>
+      )}
       <Drawer title={currentSite?`${currentSite.name} · 站点态势`:'站点态势'} open={detailsOpen} onClose={()=>setDetailsOpen(false)} size="large" destroyOnHidden>
           <div className="v2-telemetry-col">
             {loadingSites ? (
@@ -821,82 +933,18 @@ export default function Home({
                     </Space>
                   }
                 >
-                  <div className="v2-topo-split">
-                    <div className="v2-topo-block">
-                      <div className="v2-sub-title">白名单容器</div>
-                      {containers.length > 0 ? (
-                        <div className="v2-container-grid">
-                          {containers.map(c => {
-                            const ok = c.status === 'running';
-                            return (
-                              <div key={c.name} className={`v2-container-card ${ok ? 'is-ok' : 'is-err'}`}>
-                                <div className="v2-container-top">
-                                  <span className="mono">{c.name}</span>
-                                  <Tag color={ok ? 'green' : 'red'}>{c.status}</Tag>
-                                </div>
-                                <div className="v2-container-meta">
-                                  <span>重启 {c.restarts ?? 0} 次</span>
-                                  {c.oom_killed && <Tag color="red">OOM</Tag>}
-                                  {typeof c.exit_code === 'number' && c.exit_code !== 0 && (
-                                    <span>Exit {c.exit_code}</span>
-                                  )}
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <div className="v2-tech-pills">
-                          {[currentSite.framework, currentSite.deployment, currentSite.database, currentSite.versions]
-                            .filter(Boolean)
-                            .map(val => (
-                              <Tag key={val}>{val}</Tag>
-                            ))}
-                          {!currentSite.framework && !currentSite.deployment && (
-                            <Typography.Text type="secondary">尚未采集容器信息</Typography.Text>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="v2-topo-block">
-                      <div className="v2-sub-title">Nginx 路由与服务依赖</div>
-                      {routes.length > 0 ? (
-                        <div className="v2-route-list">
-                          {routes.map(route => (
-                            <div key={`${route.path}-${route.upstream}`} className="v2-route-item">
-                              <code>{route.path}</code>
-                              <ArrowRightOutlined className="muted" />
-                              <code>{route.upstream}</code>
-                            </div>
-                          ))}
-                        </div>
-                      ) : currentSite.dependencies && currentSite.dependencies.length > 0 ? (
-                        <div className="v2-route-list">
-                          {currentSite.dependencies.map((dep, idx) => (
-                            <div key={idx} className="v2-route-item">
-                              <code>{dep.source}</code>
-                              <ArrowRightOutlined className="muted" />
-                              <code>{dep.target}</code>
-                              {dep.note && <span className="muted">· {dep.note}</span>}
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <Typography.Text type="secondary">接入 Agent 并配置 Nginx 路径后自动发现反代拓扑</Typography.Text>
-                      )}
-                      {composeEntries.length > 0 && (
-                        <div className="v2-compose-deps">
-                          {composeEntries.map(([svc, deps]) => (
-                            <Tag key={svc}>
-                              {svc}
-                              {deps.length ? ` → ${deps.join(', ')}` : ''}
-                            </Tag>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
+                  <SiteTopologyGraph
+                    siteName={currentSite.name}
+                    siteUrl={currentSite.url}
+                    latestProbe={latestProbe}
+                    node={node}
+                    topology={activeTopology}
+                    containers={containers}
+                    dependencies={currentSite.dependencies}
+                    techTags={[currentSite.framework, currentSite.deployment, currentSite.database, currentSite.versions].filter(
+                      (val): val is string => Boolean(val),
+                    )}
+                  />
                 </Card>
 
                 {/* 3.4 接口性能慢请求 + 告警与问题记录 */}
@@ -927,72 +975,20 @@ export default function Home({
                           </Space>
                         ),
                         children: slowRoutes.length > 0 ? (
-                          <div className="v2-perf-wrap">
-                            <Space wrap size={8} style={{ marginBottom: 10 }}>
-                              {typeof httpStats?.p95_seconds === 'number' && (
-                                <Tag color="blue">全局 P95: {httpStats.p95_seconds}s</Tag>
-                              )}
-                              {typeof httpStats?.p99_seconds === 'number' && (
-                                <Tag color="purple">全局 P99: {httpStats.p99_seconds}s</Tag>
-                              )}
-                              {httpStats?.status_codes &&
-                                Object.entries(httpStats.status_codes).map(([code, count]) => (
-                                  <Tag key={code} color={statusGroupColor(code)}>
-                                    {code}: {count}
-                                  </Tag>
-                                ))}
-                            </Space>
-                            <Table
-                              size="small"
-                              pagination={false}
-                              rowKey="path"
-                              dataSource={slowRoutes.slice(0, 6)}
-                              scroll={{ x: 480 }}
-                              columns={[
-                                { title: '接口路径', dataIndex: 'path', render: (v: string) => <code>{v}</code> },
-                                { title: '样本数', dataIndex: 'samples', width: 76 },
-                                {
-                                  title: 'P95 耗时',
-                                  dataIndex: 'p95_seconds',
-                                  width: 100,
-                                  render: (v: number) => (
-                                    <Tag color={v >= 1 ? 'red' : v >= 0.4 ? 'orange' : 'green'}>{v.toFixed(3)}s</Tag>
-                                  ),
-                                },
-                                {
-                                  title: '上游占比',
-                                  dataIndex: 'upstream_fraction',
-                                  width: 110,
-                                  render: (v: number | null) =>
-                                    typeof v === 'number' ? `${Math.round(v * 100)}%` : '—',
-                                },
-                                {
-                                  title: 'AI 分析',
-                                  key: 'ask',
-                                  width: 96,
-                                  render: (_, row) => (
-                                    <Button
-                                      size="small"
-                                      type="link"
-                                      icon={<RobotOutlined />}
-                                      onClick={() =>
-                                        triggerCopilot(
-                                          `接口 ${row.path} 当前 P95 为 ${row.p95_seconds.toFixed(3)} 秒${
-                                            typeof row.upstream_fraction === 'number'
-                                              ? `（上游耗时占比 ${Math.round(row.upstream_fraction * 100)}%）`
-                                              : ''
-                                          }，请帮我分析性能瓶颈与具体优化方向。`,
-                                          true,
-                                        )
-                                      }
-                                    >
-                                      问助手
-                                    </Button>
-                                  ),
-                                },
-                              ]}
-                            />
-                          </div>
+                          <SlowRoutesBarList
+                            httpStats={httpStats}
+                            slowRoutes={slowRoutes}
+                            onAskCopilot={row =>
+                              triggerCopilot(
+                                `接口 ${row.path} 当前 P95 为 ${row.p95_seconds.toFixed(3)} 秒${
+                                  typeof row.upstream_fraction === 'number'
+                                    ? `（上游耗时占比 ${Math.round(row.upstream_fraction * 100)}%）`
+                                    : ''
+                                }，请帮我分析性能瓶颈与具体优化方向。`,
+                                true,
+                              )
+                            }
+                          />
                         ) : (
                           <div className="v2-placeholder-box">
                             <p className="muted">

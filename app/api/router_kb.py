@@ -76,7 +76,8 @@ def upload_document(
     return store_upload(file, title, doc_id, parsed_file, user, db)
 
 
-def store_upload(file: UploadFile, title: str, doc_id: str, parsed_file: UploadFile | None, user: AuthUser, db: Session):
+def store_upload(file: UploadFile, title: str, doc_id: str, parsed_file: UploadFile | None, user: AuthUser, db: Session,
+                 *, bind_site_id: str | None = None):
     container = get_container()
     if not check_rate_limit(container.cache, f"kb-upload:{user.user_id}", UPLOADS_PER_MINUTE):
         raise HTTPException(429, "资料上传过于频繁，请一分钟后重试")
@@ -87,7 +88,7 @@ def store_upload(file: UploadFile, title: str, doc_id: str, parsed_file: UploadF
             file.file.seek(0)
             if parsed_file:
                 parsed_file.file.seek(0)
-            return _store_upload(file, title, doc_id, parsed_file, user, db, version_id, container)
+            return _store_upload(file, title, doc_id, parsed_file, user, db, version_id, container, bind_site_id)
         except OperationalError:
             db.rollback()
             raise
@@ -98,7 +99,7 @@ def store_upload(file: UploadFile, title: str, doc_id: str, parsed_file: UploadF
     return result
 
 
-def _store_upload(file, title, doc_id, parsed_file, user, db, version_id, container):
+def _store_upload(file, title, doc_id, parsed_file, user, db, version_id, container, bind_site_id=None):
     filename = Path((file.filename or "").replace("\\", "/")).name
     if len(filename) > 200 or Path(filename).suffix.lower() not in (".pdf", ".md", ".txt"):
         raise HTTPException(400, "请上传PDF、Markdown或TXT文件，文件名不超过200字符")
@@ -123,11 +124,25 @@ def _store_upload(file, title, doc_id, parsed_file, user, db, version_id, contai
         db.flush()
     if namespace is None:
         raise HTTPException(404, "资料空间不存在")
+    site = None
+    if bind_site_id:
+        from app.services.incident_service import lock_site
+
+        site = lock_site(db, bind_site_id)
+        if site is None or site.deleted_at or not personal or site.user_id != user.user_id:
+            raise HTTPException(404, "站点不存在")
+        previous = db.query(Document).filter_by(tenant_id=user.tenant_id, source=filename, deleted_at=None).first()
+        doc_id = previous.id if previous else ""
+        if len(site.data.get("doc_ids", [])) >= 20 and doc_id not in site.data["doc_ids"]:
+            raise HTTPException(409, "站点已绑定 20 份资料，请先在站点设置中调整")
     existing = db.query(DocumentVersion).filter_by(tenant_id=user.tenant_id, content_hash=digest).all()
     for version in existing:
         if db.get(Document, version.doc_id).deleted_at is not None:
             continue
-        if (not doc_id or version.doc_id == doc_id) and version.index_config.get("input_hash") == input_hash:
+        if (not doc_id and not site or version.doc_id == doc_id) and version.index_config.get("input_hash") == input_hash:
+            if site and version.doc_id not in site.data.get("doc_ids", []):
+                site.data = {**site.data, "doc_ids": [*site.data.get("doc_ids", []), version.doc_id]}
+                db.commit()
             return {**_version_dict(version, db.get(Document, version.doc_id)), "duplicate": True}
     check_upload(db, user)
     # 已移出检索的版本仍占用原文件存储，计入上限。
@@ -172,6 +187,8 @@ def _store_upload(file, title, doc_id, parsed_file, user, db, version_id, contai
         index_config={"input_hash": input_hash},
     )
     db.add(version)
+    if site and doc.id not in site.data.get("doc_ids", []):
+        site.data = {**site.data, "doc_ids": [*site.data.get("doc_ids", []), doc.id]}
     db.commit()
     return _version_dict(version, doc)
 

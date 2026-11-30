@@ -385,6 +385,84 @@ class ApprovalTicket(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
 
+class IncidentNotification(Base):
+    __tablename__ = "incident_notifications"
+    __table_args__ = (Index("ix_incident_notifications_due", "status", "next_at"),)
+
+    incident_id: Mapped[str] = mapped_column(ForeignKey("incidents.id", ondelete="CASCADE"), primary_key=True)
+    phase: Mapped[str] = mapped_column(String(16), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    next_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    error: Mapped[str] = mapped_column(String(80), default="")
+    body: Mapped[str] = mapped_column(Text, default="")
+
+
+class IncidentEvidence(Base):
+    __tablename__ = "incident_evidence"
+
+    incident_id: Mapped[str] = mapped_column(ForeignKey("incidents.id", ondelete="CASCADE"), primary_key=True)
+    data: Mapped[dict] = mapped_column(JSON)
+
+
+class SiteObservation(Base):
+    __tablename__ = "site_observations"
+    __table_args__ = (
+        Index("ix_site_observations_time", "site_id", "kind", "at"),
+        Index("ix_site_observations_route", "site_id", "path", "at"),
+    )
+
+    site_id: Mapped[str] = mapped_column(ForeignKey("website_profiles.id", ondelete="CASCADE"), primary_key=True)
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(12))
+    source: Mapped[str] = mapped_column(String(128))
+    at: Mapped[datetime] = mapped_column(DateTime)
+    path: Mapped[str] = mapped_column(String(512), default="")
+    status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    elapsed_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    text: Mapped[str] = mapped_column(Text, default="")
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class SiteAlertRule(Base):
+    __tablename__ = "site_alert_rules"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_uuid)
+    site_id: Mapped[str] = mapped_column(ForeignKey("website_profiles.id", ondelete="CASCADE"), index=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    last_evaluated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class SiteSchedule(Base):
+    __tablename__ = "site_schedules"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_uuid)
+    site_id: Mapped[str] = mapped_column(ForeignKey("website_profiles.id", ondelete="CASCADE"), index=True)
+    next_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class SiteOperationRun(Base):
+    __tablename__ = "site_operation_runs"
+    __table_args__ = (
+        Index("ix_site_operation_runs_due", "status", "scheduled_at"),
+        Index("ix_site_operation_runs_site", "site_id", "scheduled_at"),
+        Index("ix_site_operation_runs_occurrence", "schedule_id", "scheduled_at", unique=True),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_uuid)
+    site_id: Mapped[str] = mapped_column(ForeignKey("website_profiles.id", ondelete="CASCADE"))
+    schedule_id: Mapped[str | None] = mapped_column(ForeignKey("site_schedules.id"), nullable=True)
+    scheduled_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="queued")
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    result: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
 class SupportCase(Base):
     """个人排障的环境快照、临时证据和用户确认；与演练流程分开存储。"""
 

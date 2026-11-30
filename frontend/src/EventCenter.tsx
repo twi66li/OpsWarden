@@ -17,6 +17,7 @@ const results:Record<string,string>={normal:'恢复或正常',abnormal:'异常',
 export default function EventCenter() {
   const [params,setParams]=useSearchParams();
   const site=params.get('site')||undefined;
+  const incident=params.get('incident');
   const [sites,setSites]=useState<Site[]>([]),[hours,setHours]=useState(savedAuth()?.is_guest?720:24);
   const [outcome,setOutcome]=useState<string>(),[query,setQuery]=useState(''),[focus,setFocus]=useState<string>();
   const [data,setData]=useState<Window>(),[selected,setSelected]=useState<EventItem>(),[error,setError]=useState('');
@@ -26,21 +27,25 @@ export default function EventCenter() {
     const run=new AbortController();const filters=new URLSearchParams({hours:String(hours)});
     if(site)filters.set('site_id',site);if(outcome)filters.set('outcome',outcome);if(query)filters.set('q',query);
     setError('');setData(undefined);setSelected(undefined);
-    void api<Window>('/api/managed/events?'+filters,{signal:run.signal}).then(setData).catch(e=>{if(!run.signal.aborted)setError(e.message);});
+    const endpoint=incident?`/api/managed/incidents/${encodeURIComponent(incident)}/snapshot`:'/api/managed/events?'+filters;
+    void api<Window>(endpoint,{signal:run.signal}).then(setData).catch(e=>{if(!run.signal.aborted)setError(e.message);});
     return ()=>run.abort();
-  },[site,hours,outcome,query]);
-  const start=Date.parse(data?.from||''),end=Date.parse(data?.until||''),items=data?.items||[];
+  },[site,hours,outcome,query,incident]);
+  const start=Date.parse(data?.from||''),end=Date.parse(data?.until||'');
+  const items=(data?.items||[]).filter(row=>!incident||
+    ((!outcome||row.status===outcome)&&(!query||`${row.title} ${row.site_name} ${JSON.stringify(row.detail)}`.toLowerCase().includes(query.toLowerCase()))));
   function ask(item:EventItem) {
     const notes=items.filter(row=>row.site_id===item.site_id).slice(-30).map(row=>`${row.at} ${row.title} ${row.status}`).join('\n');
-    setSelected(undefined);open({siteId:item.site_id,incidentId:item.incident_id,telemetry:true,
-      question:`请分析 ${item.site_name} 在所选时间窗内的事件关联和下一步排查方向。`,evidence:notes});
+    setSelected(undefined);open({siteId:item.site_id,incidentId:incident||item.incident_id,snapshotId:incident||undefined,telemetry:true,
+      question:`请分析 ${item.site_name} 在所选时间窗内的事件关联和下一步排查方向。`,evidence:incident?undefined:notes});
   }
   return <div className="page-stack v21-page">
     <PageHero title="事件中心" description="按时间比对站点变更、异常和修复记录。" icon={<FieldTimeOutlined/>}/>
+    {incident&&<Alert type="info" title="故障证据快照" action={<Link to={`/managed?incident=${encodeURIComponent(incident)}`}>返回告警</Link>}/>}
     <Card size="small"><div className="operations-filters">
-      <Select aria-label="筛选事件站点" value={site} allowClear placeholder="全部站点" onChange={value=>setParams(value?{site:value}:{})}
+      <Select aria-label="筛选事件站点" value={site} disabled={!!incident} allowClear placeholder="全部站点" onChange={value=>setParams(value?{site:value}:{})}
         options={sites.map(row=>({value:row.id,label:row.name}))}/>
-      <Select aria-label="事件时间窗口" value={hours} onChange={setHours} options={[[1,'最近 1 小时'],[24,'最近 24 小时'],[168,'最近 7 天'],[720,'最近 30 天']].map(([value,label])=>({value:Number(value),label}))}/>
+      {!incident&&<Select aria-label="事件时间窗口" value={hours} onChange={setHours} options={[[1,'最近 1 小时'],[24,'最近 24 小时'],[168,'最近 7 天'],[720,'最近 30 天']].map(([value,label])=>({value:Number(value),label}))}/>}
       <Select aria-label="事件结果" allowClear placeholder="全部结果" value={outcome} onChange={setOutcome} options={Object.entries(results).map(([value,label])=>({value,label}))}/>
       <Input.Search aria-label="搜索事件" maxLength={100} allowClear placeholder="搜索事件" onSearch={setQuery}/>
     </div></Card>

@@ -45,9 +45,9 @@ def tickets(db, user):
                     WebsiteProfile.deleted_at.is_(None)))
 
 
-def events(db, user, site_id, hours, outcome, query, *, now=None):
+def events(db, user, site_id, hours, outcome, query, *, now=None, since=None):
     now = now or datetime.now(timezone.utc)
-    cutoff = now - timedelta(hours=hours)
+    cutoff = since or now - timedelta(hours=hours)
     sites = {row.id: row for row in owned_sites(db, user).all()}
     if site_id and site_id not in sites:
         raise HTTPException(404, "站点不存在")

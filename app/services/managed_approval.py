@@ -4,6 +4,7 @@ import asyncio
 import logging
 from datetime import timedelta
 from typing import TypedDict
+from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import HTTPException
 from langgraph.graph import END, START, StateGraph
@@ -16,9 +17,9 @@ from app.db.models import ApprovalTicket, Incident, WebsiteProfile, _now, _uuid
 from app.executor import NodeUnavailable
 from app.executor.approval import sign_approval
 from app.executor.wss import executor
-from app.notify.smtp import notifier
 from app.services.credentials import SITE_CREDENTIAL, read_credential
 from app.services.http_probe import probe_url
+from app.services.incident_notifications import enqueue
 
 logger = logging.getLogger(__name__)
 
@@ -170,8 +171,12 @@ def _claim(ticket_id):
             incident.status = "needs_review"
             db.commit()
             return None
+        url = site.data.get("url", "")
+        if incident.kind == "rule" and (endpoint := incident.data.get("endpoint")):
+            parts = urlsplit(url)
+            url = urlunsplit((parts.scheme, parts.netloc, endpoint, "", ""))
         record = {**ticket_dict(ticket), "tenant_id": site.tenant_id, "site_id": site.id,
-                  "url": site.data.get("url", ""), "site_name": site.data.get("name", "站点")}
+                  "url": url, "site_name": site.data.get("name", "站点")}
         db.commit()
         return record
 
@@ -191,8 +196,10 @@ def _outcome(ticket_id, status, trace):
         if status == "succeeded":
             incident.status = "resolved"
             incident.resolved_at = _now()
+            enqueue(db, incident, "recovery", "处置成功，外部探针和容器复测通过。")
         else:
             incident.status = "needs_review"
+            enqueue(db, incident, "outcome", f"处置状态 {status}，请查阅执行轨迹。")
         db.commit()
 
 
@@ -259,8 +266,3 @@ async def process_pending(container):
             status = "uncertain"
             trace.append({"phase": "error", "type": type(exc).__name__, "message": "请人工核对最终现场"})
         await asyncio.to_thread(_outcome, ticket_id, status, trace)
-        try:
-            link = f"{container.settings.managed_console_url.rstrip('/')}/managed?incident={record['incident_id']}"
-            await notifier.send_resolution_report(record["tenant_id"], record["site_name"], f"处置状态 {status}\n{link}")
-        except Exception as exc:
-            logger.warning("managed_resolution_notice_failed ticket_id=%s type=%s", ticket_id, type(exc).__name__)

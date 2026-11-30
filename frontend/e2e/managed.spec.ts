@@ -2,11 +2,10 @@ import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
-import { createHash } from 'node:crypto';
 
 test('Docker 纳管站点审批修复及性能诊断', async ({page, request}) => {
   test.skip(process.env.OPSPILOT_V2_BROWSER !== '1', '需要本地 v2 Docker 沙箱');
-  test.setTimeout(110_000);
+  test.setTimeout(145_000);
   const root = resolve('..');
   const envPath = resolve(root, 'data/v2-sandbox.env');
   const password = readFileSync(envPath, 'utf8').split(/\r?\n/)
@@ -24,8 +23,17 @@ test('Docker 纳管站点审批修复及性能诊断', async ({page, request}) =
   await page.getByRole('combobox', {name:'纳管站点'}).click();
   await page.locator('.ant-select-item-option-content').filter({hasText:/^本地靶机$/}).click({timeout:8000});
   await expect(page.getByText('Agent 在线',{exact:true})).toBeVisible();
-  const fingerprint=createHash('sha256').update(site.id+':application').digest('hex');
-  compose('exec','-T','redis','redis-cli','DEL',`opspilot:incident:cool:${site.id}:${fingerprint}`);
+  const mailpit = 'http://127.0.0.1:8025/api/v1';
+  const inbox = async () => (await (await request.get(mailpit+'/messages')).json()).messages as {ID:string;Subject:string}[];
+  const oldMail = new Set((await inbox()).map(row=>row.ID));
+  await page.getByRole('tab',{name:'接入检查',exact:true}).click();
+  await page.getByRole('button',{name:'开始检查',exact:true}).click();
+  await expect(page.getByText('HTTP 200',{exact:true}).last()).toBeVisible();
+  await page.getByRole('button',{name:'填入 502 样例'}).click();
+  await page.getByRole('button',{name:'预览归并'}).click();
+  await expect(page.getByText(/将新建问题|将归并到已有问题/)).toBeVisible();
+  await page.getByRole('button',{name:'发送测试邮件'}).click();
+  await expect.poll(async()=> (await inbox()).some(row=>!oldMail.has(row.ID)&&row.Subject.includes('OpsPilot 通知测试'))).toBeTruthy();
   try {
     compose('stop','target-app');
     let incidentId='';
@@ -35,7 +43,6 @@ test('Docker 纳管站点审批修复及性能诊断', async ({page, request}) =
       return Boolean(incidentId);
     },{timeout:60000}).toBeTruthy();
     const approvalUrl = new URL('/managed?incident='+incidentId, process.env.OPSPILOT_TEST_URL || 'http://127.0.0.1:8002').href;
-    const mailpit = 'http://127.0.0.1:8025/api/v1';
     let approvalLink = '';
     await expect.poll(async()=>{
       const mailbox = await (await request.get(mailpit+'/messages')).json();
@@ -48,10 +55,31 @@ test('Docker 纳管站点审批修复及性能诊断', async ({page, request}) =
       }
       return approvalLink;
     },{timeout:15000}).toBe(approvalUrl);
+    const details = async () => (await request.get(`/api/managed/incidents/${incidentId}`,{headers})).json();
+    const opened = await details();
+    expect(opened.notices.map((row:{phase:string;status:string})=>[row.phase,row.status])).toEqual([
+      ['initial','sent'],['analysis','sent'],
+    ]);
+    const snapshot = await (await request.get(`/api/managed/incidents/${incidentId}/snapshot`,{headers})).json();
+    expect(snapshot.probes.some((row:{http_status:number})=>row.http_status===502)).toBeTruthy();
+    expect(snapshot.logs.find((row:{source:string})=>row.source==='nginx_access').lines.length).toBeGreaterThan(0);
+    await page.goto(approvalLink);
+    await page.getByRole('link',{name:'Nginx 访问日志',exact:true}).click();
+    await expect(page).toHaveURL(/\/observability\/logs\?.*incident=/);
+    await expect(page.getByText('故障证据快照',{exact:true})).toBeVisible();
     await page.goto(approvalLink);
     await page.getByRole('button',{name:'批准修复',exact:true}).click();
     await page.getByRole('button',{name:'确认批准',exact:true}).click();
     await expect(page.getByText('复测通过',{exact:true})).toBeVisible({timeout:25000});
+    await expect.poll(async()=> (await details()).notices.find((row:{phase:string})=>row.phase==='recovery')?.status).toBe('sent');
+    await page.getByRole('button',{name:'生成 Runbook 草稿',exact:true}).click();
+    await expect(page.getByLabel('手册正文')).toHaveValue(/外部探针复测/);
+    await page.getByLabel('手册标题').fill('本地靶机 502 复盘手册');
+    await page.getByRole('button',{name:'确认发布',exact:true}).click();
+    await expect(page.getByText(/手册版本已提交入库并绑定本站点/)).toBeVisible();
+    await page.getByRole('tab',{name:'巡检报告',exact:true}).click();
+    await page.getByRole('button',{name:'生成日报',exact:true}).click();
+    await expect(page.getByText(/实收探针 [1-9]/)).toBeVisible();
     compose('exec','-T','target-app','sh','-ec',"printf '2.5\\n' > /app/data/slow.sec");
     await request.get('http://127.0.0.1:8086/orders');
     await page.getByRole('tab',{name:'协同排障',exact:true}).click();
@@ -97,7 +125,7 @@ test('v2.1 首页下钻、四种助手形态与访客只读态', async ({browser
   await expect(chat).toContainText('已采集站点实时证据',{timeout:20000});
   await expect(chat.getByText('已完成',{exact:true})).toBeVisible({timeout:25000});
   await chat.getByText(/执行过程/).click();
-  await expect(chat.getByText(/get_host_metrics/)).toBeVisible();
+  await expect(chat.getByText(/get_host_metrics/).first()).toBeVisible();
 
   await page.getByRole('button',{name:/钉选右侧/}).click({timeout:8000});
   await expect(page.locator('.assistant-surface.is-pinned')).toBeVisible();
