@@ -5,7 +5,7 @@ import {expect,test} from '@playwright/test';
 
 const root='/api/managed';
 
-test('v2.2 指挥台、工具轨迹、租户急停和检索调试',async({page,request,browser})=>{
+test('v2.3 指挥台、实时多轮规划、租户急停和检索调试',async({page,request,browser})=>{
   test.skip(process.env.OPSPILOT_V2_BROWSER!=='1','需要本地 v2 Docker 沙箱');
   test.setTimeout(100_000);
   page.setDefaultTimeout(9000);
@@ -28,10 +28,9 @@ test('v2.2 指挥台、工具轨迹、租户急停和检索调试',async({page,r
   await page.setViewportSize({width:1440,height:900});
   await page.goto('/home');
   await expect(page.locator('html')).toHaveAttribute('data-theme','light');
-  await expect(page.locator('.main-sidebar .ant-menu-root > li')).toHaveCount(7);
-  await expect(page.locator('.ops-header-status')).toContainText(/WSS [1-9]/);
-  await expect(page.locator('.app-content')).toHaveCSS('background-color','rgb(244, 247, 251)');
-  await expect(page.locator('.main-sidebar')).toHaveCSS('background-image',/rgb\(12, 26, 30\)/);
+  await expect(page.locator('.main-sidebar .brand')).toContainText('OpsWarden');
+  await expect(page).toHaveTitle('OpsWarden 诊断工作台');
+  await expect(page.locator('.ops-header-status')).toContainText(/Agent [1-9]/);
   await expect(page.getByRole('link',{name:/今日 Token/})).toBeVisible();
   try{
     const button=page.getByRole('button',{name:'全局只读急停'});
@@ -49,23 +48,37 @@ test('v2.2 指挥台、工具轨迹、租户急停和检索调试',async({page,r
   const chat=page.getByRole('log',{name:'聊天记录'});
   await page.getByLabel('给维护助手发消息').fill('查询最近两小时的主机与探针趋势');
   await page.getByRole('button',{name:'发送',exact:true}).click();
+  const live=chat.getByRole('region',{name:'执行过程'});
+  await expect(live.getByText('模型规划 · 第 1 轮',{exact:true})).toBeVisible({timeout:15000});
+  await expect(live.getByRole('button',{name:/思考过程/})).toHaveAttribute('aria-expanded','true');
   await expect(chat.getByText('已完成',{exact:true})).toBeVisible({timeout:20000});
-  await chat.getByText(/执行过程/).click();
-  await expect(chat.getByText('已加载站点热状态与运维须知')).toBeVisible();
-  const trend=chat.locator('details.ops-trace-tool').filter({hasText:'query_metric_trend'});
-  await trend.locator('summary').click();
-  await expect(trend.locator('pre')).toBeVisible();
-  await expect(trend.locator('pre')).toContainText('untrusted_log_data');
+  let trace=chat.getByRole('region',{name:'执行过程'}).last();
+  await trace.getByRole('button',{name:/思考过程/}).click();
+  await expect(trace.getByText('已加载站点热状态与运维须知')).toBeVisible();
+  await expect(trace.getByText('模型规划 · 第 3 轮',{exact:true})).toBeVisible();
+  await expect(trace.getByText('后验核对通过',{exact:true})).toBeVisible();
+  await trace.getByRole('button',{name:/query_metric_trend/}).click();
+  await expect(trace.locator('.ops-trace-result')).toContainText('untrusted_log_data');
+  await expect(trace.locator('.ops-trace-result')).toContainText('"window": "2h"');
 
-  let release=()=>{};
-  const hold=new Promise<void>(resolve=>{release=resolve;});
-  await page.route('**/api/managed/sites/*/assist',async route=>{await hold;await route.abort().catch(()=>{});});
-  try{
-    await page.getByLabel('给维护助手发消息').fill('测试中止站点诊断');
-    await page.getByRole('button',{name:'发送',exact:true}).click();
-    await chat.getByRole('button',{name:'停止生成',exact:true}).click();
-    await expect(chat.getByText('已中止',{exact:true})).toBeVisible();
-  }finally{release();}
+  await page.getByRole('button',{name:'全屏打开'}).click();
+  await expect(page).toHaveURL(/\/aiops\/chat\//);
+  const savedChat=new URL(page.url()).pathname;
+  await page.reload();
+  trace=chat.getByRole('region',{name:'执行过程'}).last();
+  await trace.getByRole('button',{name:/思考过程/}).click();
+  await expect(trace.getByText('模型规划 · 第 3 轮',{exact:true})).toBeVisible();
+  await trace.getByRole('button',{name:/query_metric_trend/}).click();
+  await expect(trace.locator('.ops-trace-result')).toContainText('untrusted_log_data');
+
+  await page.goto('/home');
+  await page.locator('.ops-site-card').filter({has:page.getByText('本地靶机',{exact:true})})
+    .getByRole('button',{name:'问助手'}).click();
+  await page.getByLabel('给维护助手发消息').fill('测试中止站点诊断');
+  await page.getByRole('button',{name:'发送',exact:true}).click();
+  await expect(chat.getByText('模型规划 · 第 1 轮',{exact:true}).last()).toBeVisible();
+  await chat.getByRole('button',{name:'停止生成',exact:true}).click();
+  await expect(chat.getByText('已中止',{exact:true})).toBeVisible();
 
   await page.goto('/knowledge?tab=hybrid');
   await page.getByLabel('检索调试问题').fill('Nginx 502 upstream');
@@ -108,9 +121,15 @@ test('v2.2 指挥台、工具轨迹、租户急停和检索调试',async({page,r
   await page.setViewportSize({width:390,height:844});
   for(const theme of ['light','dark']){
     if(theme==='dark')await page.getByRole('button',{name:'切换为深色模式'}).click();
-    for(const path of ['/home','/nodes','/alerts/rules','/backups','/observability/collect','/aiops/config','/knowledge?tab=hybrid','/evaluation']){
+    for(const path of ['/home',savedChat,'/nodes','/alerts/rules','/backups','/observability/collect','/aiops/config','/knowledge?tab=hybrid','/evaluation']){
       await page.goto(path);
       await expect(page.locator('html')).toHaveAttribute('data-theme',theme);
+      if(path===savedChat) {
+        const replay=page.getByRole('region',{name:'执行过程'}).last();
+        await replay.getByRole('button',{name:/思考过程/}).click();
+        await replay.getByRole('button',{name:/query_metric_trend/}).click();
+        await expect(replay.locator('.ops-trace-result')).toContainText('untrusted_log_data');
+      }
       await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),{message:path}).toBeLessThanOrEqual(0);
     }
   }

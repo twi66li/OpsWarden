@@ -4,6 +4,7 @@ import { ArrowUpOutlined, HistoryOutlined, PlusOutlined, ToolOutlined } from '@a
 import { api, followChat, formatTime, newRequestId, post, savedAuth, streamChat, streamSiteAssist } from './api';
 import ConversationMenu from './ConversationMenu';
 import AssistantIncident from './AssistantIncident';
+import AssistantTrace,{isTraceEvent,traceData} from './AssistantTrace';
 import type { AssistantRequest } from './assistantContext';
 import ChatDiagnosisCard from './ChatDiagnosisCard';
 import EvidenceSummary, { RedactionNotice } from './EvidenceSummary';
@@ -24,7 +25,6 @@ function AssistantAvatar({size = 30}: {size?: number}) {
 
 const conversations = '/api/assistant/conversations';
 type Thread = {id: string; title: string; created_at?: string; read_only?: boolean};
-type TraceStep = {at:string; label:string; tool?:boolean; status?:string; duration?:number; evidence?:string};
 type DiagnoseOut = {
   case: PersonalCase;
   workflow: Workflow;
@@ -84,7 +84,7 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
   const [analyzeOnly, setAnalyzeOnly] = useState(guest);
   const [telemetry, setTelemetry] = useState(guest);
   const [attachment, setAttachment] = useState<string>();
-  const [trace, setTrace] = useState<TraceStep[]>([]);
+  const [trace, setTrace] = useState<AgentEvent[]>([]);
   const [traceStatus, setTraceStatus] = useState('已完成');
   const [liveEvidence, setLiveEvidence] = useState<unknown>(null);
   const selectedSite = boundSite || (guest ? sites[0]?.id : undefined);
@@ -108,7 +108,7 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
     controller.current?.abort();
     const request = new AbortController();
     controller.current = request;
-    setMessages([]); setCases({}); setDraft(''); setQuestion(''); setError(''); setPending(''); setReadOnly(false); setTrace([]);setLiveEvidence(null);
+    setMessages([]); setCases({}); setDraft(''); setQuestion(''); setError(''); setPending(''); setReadOnly(false); setTrace([]);setTraceStatus('已完成');setLiveEvidence(null);
     setRunId(''); setDiagCaseId(''); setDiagPhase(''); setDiagRunId('');
     retry.current = null;
     setBusy(!!id);
@@ -132,19 +132,13 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
     else if(request?.siteId)setTelemetry(true);
   },[request,guest]);
 
-  function addTrace(event: AgentEvent & {data?:unknown}) {
-    const label=event.type==='phase'?event.message:[event.name,event.summary].filter(Boolean).join(' · ');
-    if(!label)return;
-    const evidence=typeof event.data==='string'?event.data:
-      typeof event.result?.data==='string'?event.result.data:undefined;
-    setTrace(previous=>[...previous.slice(-23),{at:event.at||new Date().toISOString(),label,
-      tool:event.type==='tool',status:event.status||String(event.result?.status||''),
-      duration:event.elapsed_ms??event.duration_ms,evidence}]);
+  function addTrace(event: AgentEvent) {
+    setTrace(previous=>[...previous.slice(-79),{...event,at:event.at||new Date().toISOString()}]);
   }
 
   function events(event: AgentEvent) {
     if (event.run_id) setRunId(event.run_id);
-    if (event.type === 'phase' || event.type === 'tool') addTrace(event);
+    if (isTraceEvent(event)) addTrace(event);
     if (event.type === 'answer_reset') setDraft('');
     if (event.type === 'token') setDraft(previous => previous + (event.delta || ''));
     if (event.type === 'error') {setTraceStatus('未完成');setError(event.message || '回复失败，请稍后重试');}
@@ -216,23 +210,25 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
       ? retry.current : {id: newRequestId(), text, evidence:attachment, snapshotId, direct: model};
     retry.current = turn;
     setBusy(true); setError(''); setDraft(''); setRunId(''); setPending(text); setQuestion('');
-    setTrace([{at:new Date().toISOString(),label:'请求已提交'}]);setTraceStatus('运行中');setLiveEvidence(null);
+    setTrace([{type:'phase',at:new Date().toISOString(),message:'请求已提交',status:'running'}]);setTraceStatus('运行中');setLiveEvidence(null);
     try {
       const threadId = guest ? undefined : await ensureThread(text, signal);
       if (signal.aborted) return;
       if (useSite && selectedSite) {
         let answer = '';
         let hits: Hit[] | undefined;
+        const turnEvents: AgentEvent[] = [];
         await streamSiteAssist(selectedSite, text, threadId, turn.id, event=>{
-          if(event.type==='phase'||event.type==='tool')addTrace(event);
+          if(isTraceEvent(event)){addTrace(event);turnEvents.push(event);}
+          if(event.type==='answer_reset'){answer='';setDraft('');}
           if(event.type==='evidence')setLiveEvidence(event.data);
           if(event.type==='retrieval')hits=event.hits;
-          if(event.type==='token'){answer+=event.text || '';setDraft(answer);}
+          if(event.type==='token'){answer+=event.text || event.delta || '';setDraft(answer);}
           if(event.type==='error')throw new Error(event.message || '站点排查失败');
         },signal,attachment,snapshotId);
         if(signal.aborted)return;
         if(threadId)await read(threadId, signal);
-        else setMessages(previous=>[...previous,{role:'user',content:text},{role:'assistant',content:answer,meta:{hits}}]);
+        else setMessages(previous=>[...previous,{role:'user',content:text},{role:'assistant',content:answer,meta:{hits,trace:traceData(turnEvents)}}]);
         setTraceStatus('已完成');retry.current=null;setAttachment(undefined);
         return;
       }
@@ -362,20 +358,7 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
   const working = busy || !!diagCaseId;
   const pasteLooksLikeLog = !analyzeOnly && !working && looksLikeLog(question);
   const lastAnswer = messages.map(item=>item.role).lastIndexOf('assistant');
-  const traceDuration = trace.length ? Math.max(0,Date.parse(trace.at(-1)!.at)-Date.parse(trace[0].at)) : 0;
-  const traceCard = trace.length>0 && <div className="assistant-trace">
-    <details><summary><Tag color={traceStatus==='运行中'?'processing':traceStatus==='已完成'?'success':'warning'}>{traceStatus}</Tag>
-      执行过程 · {(traceDuration/1000).toFixed(1)}s · {trace.filter(step=>step.tool).length} 次工具调用</summary>
-      <ol className="ops-trace-steps">{trace.map((step,index)=><li key={index}>
-        <time dateTime={step.at}>{new Date(step.at).toLocaleTimeString('zh-CN',{hour12:false})}</time>
-        <div>{step.tool?<details className="ops-trace-tool"><summary>{step.label}
-          {step.duration!==undefined&&` · ${Math.round(step.duration)}ms`}</summary>
-          {step.evidence?<pre className="evidence-lines">{step.evidence}</pre>:<span>本次没有返回证据正文</span>}</details>:step.label}
-          {step.status==='unavailable'&&<Tag color="warning">证据不可用</Tag>}</div>
-      </li>)}</ol>
-    </details>
-    {busy&&<Button size="small" onClick={stop}>停止生成</Button>}
-  </div>;
+  const traceCard = trace.length>0 && <AssistantTrace data={traceData(trace)} busy={busy} status={traceStatus} onStop={stop}/>;
   const lastIndexByCase = new Map<string, number>();
   messages.forEach((m, idx) => {
     if (m.meta?.case_id) lastIndexByCase.set(m.meta.case_id, idx);
@@ -490,8 +473,9 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
             );
           }
           const observed=item.meta?.observations;
-          const showCurrent=!busy&&i===lastAnswer&&traceCard;
-          return <div key={i}>{showCurrent||!!observed?.length&&<details className="assistant-trace">
+          const savedTrace=item.meta?.trace;
+          const showCurrent=!savedTrace&&!busy&&traceStatus==='已完成'&&i===lastAnswer&&traceCard;
+          return <div key={i}>{savedTrace?<AssistantTrace data={savedTrace}/>:showCurrent||!!observed?.length&&<details className="assistant-trace">
             <summary><Tag>已完成</Tag>执行过程 · {observed.at(-1)}</summary>
             <ol>{observed.map((step,index)=><li key={index}>{step}</li>)}</ol>
           </details>}{bubble(item.role,item.content,i,readOnly?item.created_at:undefined,item.meta?.hits)}</div>;
@@ -499,7 +483,7 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
         {pending && bubble('user', pending, 'pending')}
         {busy&&traceCard}
         {busy && bubble('assistant', draft || '正在回复…', 'reply')}
-        {!busy&&traceStatus==='已中止'&&lastAnswer<0&&traceCard}
+        {!busy&&traceStatus==='已中止'&&traceCard}
         {liveEvidence!=null&&<details className="assistant-trace"><summary>已采集站点实时证据</summary><pre className="evidence-lines">{JSON.stringify(liveEvidence,null,2)}</pre></details>}
         {active&&request?.incidentId&&<AssistantIncident id={request.incidentId} readOnly={guest||analyzeOnly}/>}
       </div>

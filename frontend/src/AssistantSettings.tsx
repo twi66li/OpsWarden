@@ -37,7 +37,7 @@ export default function AssistantSettings({value, save, close}: {
           description="发起对话时 API Key 会经网络发往后端临时调用，存在明文传输风险。建议仅使用临时或低额度 Key，正式环境请通过 HTTPS 访问。"
         />
       )}
-      <p className="muted">切换后将统一用于整套助手工作流（聊天问答、手册检索、证据诊断与复测），检索、权限与审批仍由 OpsPilot 管理。凭据仅保存在当前页面内存，发给后端临时调用，不落库、不记录日志，刷新页面即清除。</p>
+      <p className="muted">切换后将统一用于整套助手工作流（聊天问答、手册检索、证据诊断与复测），检索、权限与审批仍由 OpsWarden 管理。凭据仅保存在当前页面内存，发给后端临时调用，不落库、不记录日志，刷新页面即清除。</p>
       <Form.Item name="endpoint" label="Base URL" rules={[{required: true, whitespace: true}]}>
         <Input placeholder="https://你的网关/v1" />
       </Form.Item>

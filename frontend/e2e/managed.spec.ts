@@ -33,7 +33,7 @@ test('Docker 纳管站点审批修复及性能诊断', async ({page, request}) =
   await page.getByRole('button',{name:'预览归并'}).click();
   await expect(page.getByText(/将新建问题|将归并到已有问题/)).toBeVisible();
   await page.getByRole('button',{name:'发送测试邮件'}).click();
-  await expect.poll(async()=> (await inbox()).some(row=>!oldMail.has(row.ID)&&row.Subject.includes('OpsPilot 通知测试'))).toBeTruthy();
+  await expect.poll(async()=> (await inbox()).some(row=>!oldMail.has(row.ID)&&row.Subject.includes('OpsWarden 通知测试'))).toBeTruthy();
   try {
     compose('stop','target-app');
     let incidentId='';
@@ -129,7 +129,7 @@ test('v2.1 首页下钻、四种助手形态与访客只读态', async ({browser
 
   await page.getByRole('button',{name:/钉选右侧/}).click({timeout:8000});
   await expect(page.locator('.assistant-surface.is-pinned')).toBeVisible();
-  await page.getByRole('complementary',{name:'OpsPilot 运维助手'}).getByRole('button',{name:/恢复抽屉/}).click({timeout:8000});
+  await page.getByRole('complementary',{name:'OpsWarden 运维助手'}).getByRole('button',{name:/恢复抽屉/}).click({timeout:8000});
   await expect(page.locator('.assistant-surface.is-drawer')).toBeVisible();
   await page.getByRole('button',{name:'全屏打开'}).click();
   await expect(page).toHaveURL(/\/aiops\/chat\//);

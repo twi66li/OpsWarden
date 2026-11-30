@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   App,
@@ -47,6 +47,7 @@ import { SiteTopologyGraph, SlowRoutesBarList } from './SiteTopologyView';
 import {
   MANAGED_ACTIONS,
   MANAGED_API,
+  incidentAction,
   managedStateColor,
   managedStateLabel,
   type ManagedContainer,
@@ -108,6 +109,10 @@ export default function Home({
   const [featuredIncident, setFeaturedIncident] = useState<ManagedIncident | null>(null);
   const [cases, setCases] = useState<PersonalCase[]>([]);
   const [activity, setActivity] = useState<Activity[]>([]);
+  const [loadingActivity,setLoadingActivity]=useState(true);
+  const [loadingIncidents,setLoadingIncidents]=useState(true);
+  const [loadingFleet,setLoadingFleet]=useState(true);
+  const [sitesError,setSitesError]=useState(false);
   const [telemetry, setTelemetry] = useState<ManagedTelemetryEvidence | null>(null);
   const [managedReadable, setManagedReadable] = useState<boolean>(canWrite || guest);
   const [fleet,setFleet]=useState<FleetSite[]>([]);
@@ -125,7 +130,6 @@ export default function Home({
   const [refreshingSlow, setRefreshingSlow] = useState(false);
   const [registerForm] = Form.useForm();
   const [proposalForm] = Form.useForm();
-  const initializedSite = useRef(false);
 
   const triggerCopilot = useCallback((text: string, preferTelemetry = true) => {
     openAssistant({question:text,siteId,telemetry:preferTelemetry});
@@ -134,60 +138,40 @@ export default function Home({
   useEffect(()=>{
     const controller=new AbortController();
     const refresh=()=>api<FleetSite[]>(`${MANAGED_API}/overview`,{signal:controller.signal})
-      .then(rows=>{if(!controller.signal.aborted&&Array.isArray(rows))setFleet(rows);}).catch(()=>{});
+      .then(rows=>{if(!controller.signal.aborted&&Array.isArray(rows))setFleet(rows);}).catch(()=>{})
+      .finally(()=>{if(!controller.signal.aborted)setLoadingFleet(false);});
     void refresh();const timer=window.setInterval(refresh,10000);
     return ()=>{controller.abort();window.clearInterval(timer);};
   },[]);
 
   const loadWorkspace = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const [sitePage, casePage, activityRes] = await Promise.all([
-        api<PageData<Site>>('/api/workspace/sites?page=1&page_size=24', { signal }),
-        api<PageData<PersonalCase>>('/api/workspace/cases?case_kind=problem&archived=false&page=1&page_size=8', { signal }),
-        api<{ events: Activity[] }>('/api/maintenance/activity', { signal }),
-      ]);
-      if (signal?.aborted) return;
-      const items = sitePage.items || [];
-      setSites(items);
-      setCases(casePage.items || []);
-      setActivity(activityRes.events || []);
-
-      let managedList: ManagedIncident[] = [];
-      try {
-        managedList = await api<ManagedIncident[]>(`${MANAGED_API}/incidents`, { signal });
-        if (!signal?.aborted) {
-          setIncidents(managedList);
-          setManagedReadable(true);
-        }
-      } catch {
-        if (!signal?.aborted) {
-          setIncidents([]);
-          setManagedReadable(false);
-        }
-      }
-
-      if (!signal?.aborted) {
-        setSiteId(prev => {
-          if (prev && items.some(s => s.id === prev)) return prev;
-          if (!initializedSite.current && items.length) {
-            initializedSite.current = true;
-            const alertSite = managedList.find(i => i.status === 'awaiting_approval' || i.status === 'open')?.site_id;
-            if (alertSite && items.some(s => s.id === alertSite)) return alertSite;
-          }
-          return items[0]?.id;
-        });
-      }
-    } catch (e) {
-      if (!signal?.aborted) message.error((e as Error).message);
-    } finally {
-      if (!signal?.aborted) setLoadingSites(false);
-    }
-  }, [message]);
+    await Promise.all([
+      api<PageData<Site>>('/api/workspace/sites?page=1&page_size=24', { signal }).then(page => {
+        if (signal?.aborted) return;
+        const items = page.items || [];
+        setSites(items);
+        setSitesError(false);
+        setSiteId(previous => items.some(site => site.id === previous) ? previous : items[0]?.id);
+      }).catch(() => { if (!signal?.aborted) setSitesError(true); })
+        .finally(() => { if (!signal?.aborted) setLoadingSites(false); }),
+      api<PageData<PersonalCase>>('/api/workspace/cases?case_kind=problem&archived=false&page=1&page_size=8', { signal })
+        .then(page => { if (!signal?.aborted) setCases(page.items || []); }).catch(() => {}),
+      api<{events: Activity[]}>('/api/maintenance/activity', { signal })
+        .then(page => { if (!signal?.aborted) setActivity(page.events || []); }).catch(() => {})
+        .finally(() => { if (!signal?.aborted) setLoadingActivity(false); }),
+      api<ManagedIncident[]>(`${MANAGED_API}/incidents`, { signal }).then(rows => {
+        if (signal?.aborted) return;
+        setIncidents(rows);
+        setManagedReadable(true);
+      }).catch(() => { if (!signal?.aborted) setManagedReadable(false); })
+        .finally(() => { if (!signal?.aborted) setLoadingIncidents(false); }),
+    ]);
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
     void loadWorkspace(controller.signal);
-    const onChanged = () => void loadWorkspace();
+    const onChanged = () => void loadWorkspace(controller.signal);
     window.addEventListener('opspilot:workspace-changed', onChanged);
     return () => {
       controller.abort();
@@ -236,7 +220,7 @@ export default function Home({
     if (!siteId) return;
     const controller = new AbortController();
     void loadSiteLive(siteId, controller.signal);
-    const timer = window.setInterval(() => void loadSiteLive(siteId), 5000);
+    const timer = window.setInterval(() => void loadSiteLive(siteId, controller.signal), 5000);
     return () => {
       controller.abort();
       window.clearInterval(timer);
@@ -413,6 +397,7 @@ export default function Home({
   const httpStats = telemetry?.http;
   const slowRoutes = httpStats?.slow_routes || [];
   const metrics = node?.metrics || telemetry?.metrics;
+  const featuredAction = featuredIncident && incidentAction(featuredIncident,canWrite);
   const activeTopology = topology || telemetry?.topology;
 
   return (
@@ -460,8 +445,7 @@ export default function Home({
       )}
 
       {/* 2. KPI 概览 + 活跃告警 + 精简站点态势卡片 + SLA 脉冲 */}
-      {!loadingSites && (
-        <SiteFleet
+      <SiteFleet
           sites={
             fleet.length
               ? fleet
@@ -473,6 +457,8 @@ export default function Home({
                 }))
           }
           incidents={incidents}
+          loading={(loadingSites||loadingFleet)&&!fleet.length&&!sites.length}
+          unavailable={sitesError&&!fleet.length}
           selectedSiteId={siteId}
           canWrite={canWrite}
           onSelectSite={id => setSiteId(id)}
@@ -481,7 +467,7 @@ export default function Home({
             setDetailsOpen(true);
           }}
           onGuardrails={setGuardSite}
-          onOpenIncident={incId => navigate(`/managed?incident=${incId}`)}
+          onOpenAction={navigate}
           onAskSite={(id, name) =>
             openAssistant({
               siteId: id,
@@ -491,7 +477,8 @@ export default function Home({
           }
           priority={
             <>
-              {featuredIncident && (
+              {loadingIncidents&&<Card size="small" aria-label="正在加载告警"><Skeleton active title={false} paragraph={{rows:1}}/></Card>}
+              {featuredIncident && featuredAction && (
                 <section className="v2-alert-banner" aria-label="活跃告警与审批">
                   <div className="v2-alert-head">
                     <Space wrap size={8}>
@@ -508,13 +495,13 @@ export default function Home({
                     <Button
                       type="link"
                       size="small"
-                      onClick={() => navigate(`/managed?incident=${featuredIncident.id}`)}
+                      onClick={() => navigate(featuredAction.to)}
                     >
-                      进入审批详情 <ArrowRightOutlined />
+                      {featuredAction.label} <ArrowRightOutlined />
                     </Button>
                   </div>
                   <p className="v2-alert-summary">
-                    {featuredIncident.report?.summary || '已收敛异常观测，建议核对日志证据或立即审批白名单自愈动作。'}
+                    {featuredIncident.report?.summary || '已收集异常观测，请查看故障证据和当前处置状态。'}
                   </p>
                   {new Set(activeIncidents.map(item => item.site_id)).size > 1 && (
                     <p className="muted">
@@ -631,7 +618,6 @@ export default function Home({
             </>
           }
         />
-      )}
 
       {/* 3. 当前聚焦站点：统一选择器 + 实时链路拓扑与慢请求拆解 */}
       {!loadingSites && currentSite && (
@@ -806,7 +792,7 @@ export default function Home({
         </section>
       )}
 
-      {!!activity.length && (
+      {(loadingActivity||activity.length>0) && (
         <Card
           size="small"
           title="最近运维动态"
@@ -816,7 +802,7 @@ export default function Home({
             </Button>
           }
         >
-          <div className="v2-activity-list">
+          {loadingActivity?<Skeleton active title={false} paragraph={{rows:2}}/>:<div className="v2-activity-list">
             {activity.slice(0, 5).map(item => (
               <div className="v2-activity-row" key={item.id}>
                 <Tag>{item.siteName}</Tag>
@@ -824,7 +810,7 @@ export default function Home({
                 <time>{formatTime(item.at)}</time>
               </div>
             ))}
-          </div>
+          </div>}
         </Card>
       )}
       <Drawer title={currentSite?`${currentSite.name} · 站点态势`:'站点态势'} open={detailsOpen} onClose={()=>setDetailsOpen(false)} size="large" destroyOnHidden>

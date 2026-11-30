@@ -283,6 +283,7 @@ def test_managed_assist_calls_bound_remote_tool_without_slow_samples(client, mon
 
     monkeypatch.setattr(executor, "execute_readonly", initial)
     monkeypatch.setattr(executor, "read_from_thread", read)
+    monkeypatch.setattr(managed_assist, "hot_state", lambda *_: {"wss_online": True})
     monkeypatch.setattr(managed_assist, "active_llm", lambda _: SimpleNamespace(_api=SimpleNamespace(tool_turn=complete)))
     thread = client.post("/api/assistant/conversations", headers=owner, json={"title": "站点排查"}).json()["id"]
     body = {"question": "检查网关错误", "session_id": thread, "request_id": str(uuid4()),

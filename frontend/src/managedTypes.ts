@@ -82,9 +82,19 @@ export type ManagedIncident = {
   snapshot_available?: boolean;
   report?: { summary?: string };
   ticket?: ManagedTicket | null;
+  ticket_status?: string | null;
   probe?: Record<string, unknown>;
   evidence?: { id: string; label: string; text: string; source_kind?: string }[];
 };
+
+export function incidentAction(incident: ManagedIncident, canWrite: boolean) {
+  const fault = '/managed?incident=' + encodeURIComponent(incident.id);
+  if ((incident.ticket?.status ?? incident.ticket_status) === 'pending') return {label:'查看审批', to:fault};
+  if (canWrite && ['agent_offline','unreachable'].includes(incident.kind || '')) {
+    return {label:'检查 Agent 连接', to:'/observability/collect?site=' + encodeURIComponent(incident.site_id)};
+  }
+  return {label:'查看故障', to:fault};
+}
 
 export type IncidentSnapshot = {
   rule?: {metric: string; path: string; value: number | null; samples: number};

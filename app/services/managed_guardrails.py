@@ -10,7 +10,7 @@ from app.db.models import Tenant, TenantSettings, WebsiteProfile, _now
 from app.services.maintenance_timeline import _utc_event_time
 
 READONLY_REASON = "租户已开启全局只读急停，站点变更已锁定"
-DEFAULTS = {"global_readonly": False, "daily_token_limit": 0, "max_diagnosis_rounds": 4}
+DEFAULTS = {"global_readonly": False, "daily_token_limit": 0, "max_diagnosis_rounds": 5}
 
 
 def settings_view(db, tenant_id):

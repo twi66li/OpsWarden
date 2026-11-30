@@ -319,7 +319,7 @@ class TenantSettings(Base):
     tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), primary_key=True)
     global_readonly: Mapped[bool] = mapped_column(Boolean, default=False)
     daily_token_limit: Mapped[int] = mapped_column(Integer, default=0)
-    max_diagnosis_rounds: Mapped[int] = mapped_column(Integer, default=4)
+    max_diagnosis_rounds: Mapped[int] = mapped_column(Integer, default=5)
 
 
 class WebsiteProfile(Base):

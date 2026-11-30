@@ -217,7 +217,7 @@ export default function PersonalSupport({entry, onSource, onKnowledge, onIssues,
   const readOnly = guest || !!current?.archived || current?.status === 'user_resolved';
   const running = busy || waitingRun || cancelling;
   const lastAssistant = messages.map(m=>m.role).lastIndexOf('assistant');
-  const renderMessages = () => messages.map((m,i)=>i===lastAssistant && report?.summary && m.content.trim().startsWith(report.summary.trim()) ? null : <article className={`support-message ${m.role}`} key={i}>{m.role!=='user'&&<span className="support-avatar" aria-label="OpsPilot">OP</span>}<div className="support-bubble"><div className="message-body">{m.content}</div></div></article>);
+  const renderMessages = () => messages.map((m,i)=>i===lastAssistant && report?.summary && m.content.trim().startsWith(report.summary.trim()) ? null : <article className={`support-message ${m.role}`} key={i}>{m.role!=='user'&&<span className="support-avatar" aria-label="OpsWarden">OP</span>}<div className="support-bubble"><div className="message-body">{m.content}</div></div></article>);
   const sampleChecks = current?.sample_checks || report?.program_checks;
   const verification = sampleChecks?.verification || report?.verification;
   const resultReady = verification?.verdict === 'sample_recovered';

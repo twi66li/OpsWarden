@@ -129,7 +129,7 @@ export function followChat(runId: string, onEvent: (event: AgentEvent) => void, 
 }
 
 export async function streamSiteAssist(siteId: string, question: string, sessionId: string | undefined,
-    requestId: string, onEvent: (event: AgentEvent & {text?: string; data?: unknown; summary?: string}) => void, signal: AbortSignal, evidence?: string, snapshotId?: string) {
+    requestId: string, onEvent: (event: AgentEvent) => void, signal: AbortSignal, evidence?: string, snapshotId?: string) {
   const response = await checked(await fetch(`/api/managed/sites/${encodeURIComponent(siteId)}/assist`, {
     method:'POST', signal, headers:headers({'Content-Type':'application/json'}),
     body:JSON.stringify({question, evidence, incident_id:snapshotId, session_id:sessionId, request_id:sessionId?requestId:undefined}),

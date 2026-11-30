@@ -176,8 +176,8 @@ def current_run():
 
 
 @contextmanager
-def live_events():
-    token = _live.set(True)
+def live_events(writer=None):
+    token = _live.set(writer if writer is not None else True)
     try:
         yield
     finally:
@@ -194,15 +194,18 @@ def answer_stream():
 
 
 def live_model_stream():
-    return _live.get() and _agent.get() in ("main", "support")
+    return bool(_live.get()) and _agent.get() in ("main", "support")
 
 
 def push_live(event):
-    if not _live.get() or (event["type"] in ("token", "answer_reset") and _agent.get() not in ("main", "support")):
+    writer = _live.get()
+    if not writer or (event["type"] in ("token", "answer_reset") and _agent.get() not in ("main", "support")):
         return
-    from langgraph.config import get_stream_writer
+    if writer is True:
+        from langgraph.config import get_stream_writer
 
-    get_stream_writer()({**event, "agent": _agent.get()})
+        writer = get_stream_writer()
+    writer({**event, "agent": _agent.get()})
 
 
 def push_answer(delta):

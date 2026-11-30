@@ -92,8 +92,8 @@ function ModelGovernance({readOnly}:{readOnly:boolean}) {
       {!readOnly&&<Form form={limits} layout="vertical" onFinish={values=>void saveLimits(values)}>
         <Form.Item name="daily_token_limit" label="租户每日 Token 上限（0 为沿用平台额度）" rules={[{required:true}]}>
           <InputNumber min={0} max={100000000} precision={0} style={{width:'100%'}}/></Form.Item>
-        <Form.Item name="max_diagnosis_rounds" label="单次诊断最多模型回合" rules={[{required:true}]}>
-          <InputNumber min={1} max={4} precision={0} style={{width:'100%'}}/></Form.Item>
+        <Form.Item name="max_diagnosis_rounds" label="最大模型规划轮数（单次最多调用 8 次只读工具）" rules={[{required:true}]}>
+          <InputNumber min={1} max={8} precision={0} style={{width:'100%'}}/></Form.Item>
         <Button htmlType="submit">保存推理限额</Button>
       </Form>}
       {!!ledger?.recent.length&&<details className="section-gap">

@@ -11,7 +11,7 @@ from app.services.knowledge_access import personal_namespace
 from app.services.official_library import BY_ID, OFFICIAL_TENANT
 
 
-def retrieve_for_case(container, tenant_id, user_id, context, query, top_k):
+def retrieve_for_case(container, tenant_id, user_id, context, query, top_k, *, stats=None):
     """先过滤授权文档和有效版本，再召回；两个知识域共享一次query embedding及重排。
 
     已绑定网站或显式指定 doc_ids 时，仅检索所选文档以保持站点隔离；
@@ -52,6 +52,8 @@ def retrieve_for_case(container, tenant_id, user_id, context, query, top_k):
             routes.append(container.bm25.search(scope, query, top_k=8, active_versions=active))
     candidate_k = max(top_k * 3, 15) if container.reranker else max(top_k, 8)
     candidates = rrf_fuse(routes, k=60, top_k=candidate_k)
+    if stats is not None:
+        stats["recalled"] = len({hit.chunk_id for route in routes for hit in route})
     hits = container.reranker.rerank(query, candidates, top_k=top_k) if container.reranker else candidates[:top_k]
     output = []
     for hit in hits:

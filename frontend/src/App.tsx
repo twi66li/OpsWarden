@@ -56,7 +56,8 @@ export default function App() {
     if (!auth) return;
     const request=new AbortController();
     const refresh=()=>{void api<ControlState>('/api/managed/control',{signal:request.signal})
-      .then(value=>{if(!request.signal.aborted)setControl(value);}).catch(()=>{});};
+      .then(value=>{if(!request.signal.aborted)setControl(value);})
+      .catch(()=>{if(!request.signal.aborted)setControl(current=>({...current,unavailable:true}));});};
     const timer=window.setInterval(refresh,10000);refresh();
     window.addEventListener('opspilot:workspace-changed',refresh);
     return ()=>{request.abort();window.clearInterval(timer);window.removeEventListener('opspilot:workspace-changed',refresh);};
@@ -166,7 +167,7 @@ export default function App() {
   },[]);
   if(!auth)return <AuthPanel signedIn={setAuth}/>;
   const roleLabel=auth.is_guest?'访客':'普通用户';
-  const navigation=<><div className="brand" title="OpsPilot"><BrandMark size={28}/><span className="brand-copy"><strong>OpsPilot</strong><small>AI 网站守护工作台</small></span></div>
+  const navigation=<><div className="brand" title="OpsWarden"><BrandMark size={28}/><span className="brand-copy"><strong>OpsWarden</strong><small>AI 网站守护工作台</small></span></div>
     <Menu mode="inline" inlineCollapsed={collapsed} selectedKeys={[plainChat?'aiopsChat':page==='managed'&&new URLSearchParams(location.search).get('view')==='incidents'?'incidents':page]} onClick={({key})=>{if(key==='incidents'){navigate('/managed?view=incidents');setDrawer(false);}else setPage(key as Page);}} items={menuItems}/></>;
   return <ControlContext.Provider value={control}><AssistantContext.Provider value={{open:openAssistant,setSite:setAssistantSite}}><Layout className="app-layout ops-v22">
     {!mobile&&<Layout.Sider width={224} collapsedWidth={64} collapsed={collapsed} className="main-sidebar">{navigation}
@@ -230,8 +231,8 @@ export default function App() {
         {page==='evaluation'&&canReadEvaluation&&<Evaluation demo={!!auth.is_guest}/>}
       </Suspense></ErrorBoundary>
     </Layout.Content>
-    {(assistantMounted || displayAssistant!=='hidden')&&<aside className={`assistant-surface is-${displayAssistant}`} aria-label="OpsPilot 运维助手" hidden={displayAssistant==='hidden'}>
-      {!plainChat&&<div className="assistant-surface-title"><span><BrandMark size={24}/> <strong>OpsPilot 运维助手</strong></span><Space wrap size={4}>
+    {(assistantMounted || displayAssistant!=='hidden')&&<aside className={`assistant-surface is-${displayAssistant}`} aria-label="OpsWarden 运维助手" hidden={displayAssistant==='hidden'}>
+      {!plainChat&&<div className="assistant-surface-title"><span><BrandMark size={24}/> <strong>OpsWarden 运维助手</strong></span><Space wrap size={4}>
         {page==='home'&&windowWidth>=1160&&<Button type="text" icon={<PushpinOutlined aria-hidden="true"/>} onClick={toggleAssistantPin}>{pinned?'恢复抽屉':'钉选右侧'}</Button>}
         <Button type="text" onClick={()=>navigate('/aiops/chat'+(assistantThread?'/'+assistantThread:''))}>全屏打开</Button>
         {displayAssistant==='drawer'&&<Button type="text" icon={<CloseOutlined/>} aria-label="关闭运维助手" onClick={()=>setAssistantOpen(false)}/>}

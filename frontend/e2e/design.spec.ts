@@ -58,6 +58,49 @@ async function noOverflow(page:Page) {
   expect(layout.scroll,JSON.stringify(layout.overflow)).toBeLessThanOrEqual(layout.width);
 }
 
+test('首页分区加载及告警按当前状态提供入口',async({page})=>{
+  await fixture(page);
+  let releaseSites=()=>{},releaseActivities=()=>{};
+  const sitesReady=new Promise<void>(resolve=>{releaseSites=resolve;});
+  const activitiesReady=new Promise<void>(resolve=>{releaseActivities=resolve;});
+  await page.route('**/api/workspace/sites?*',async route=>{
+    await sitesReady;
+    await route.fulfill({json:{items:[site],total:1,page:1,page_size:24}});
+  });
+  await page.route('**/api/maintenance/activity',async route=>{
+    await activitiesReady;
+    await route.fulfill({json:{events:[]}});
+  });
+  await page.route('**/api/managed/control',route=>route.fulfill({json:{
+    online:2,total:3,pending_approvals:1,kb_doc_count:8,tokens:1100,
+  }}));
+  const incidents=[
+    {id:'open-offline',site_id:'offline',kind:'agent_offline',status:'open',ticket_status:null},
+    {id:'open-fault',site_id:'fault',kind:'application',status:'open',ticket_status:null},
+    {id:'pending-ticket',site_id:'pending',kind:'application',status:'awaiting_approval',ticket_status:'pending'},
+    {id:'queued-ticket',site_id:'queued',kind:'application',status:'awaiting_approval',ticket_status:'queued'},
+  ].map(row=>({...row,site_name:row.site_id,classification:'模拟异常',severity:'P1',email_sent:false}));
+  await page.route('**/api/managed/incidents',route=>route.fulfill({json:incidents}));
+  await page.route('**/api/managed/incidents/*',route=>route.fulfill({json:incidents.find(row=>route.request().url().endsWith(row.id))}));
+  await page.route('**/api/managed/overview',async route=>{
+    await sitesReady;
+    await route.fulfill({json:incidents.map(row=>({id:row.site_id,name:row.site_name,history:[]}))});
+  });
+  try{
+    await page.goto('/home');
+    await expect(page.getByLabel('正在加载站点健康态势')).toBeVisible();
+    await expect(page.getByLabel('站点关键指标')).toContainText('2 / 3');
+    releaseSites();
+    const card=(name:string)=>page.locator('.ops-site-card').filter({has:page.getByText(name,{exact:true})});
+    await expect(card('fault').getByRole('button',{name:/查看故障$/})).toBeVisible();
+    await expect(card('queued').getByRole('button',{name:/查看故障$/})).toBeVisible();
+    await expect(card('pending').getByRole('button',{name:/查看审批$/})).toBeVisible();
+    await expect(page.getByText('最近运维动态',{exact:true})).toBeVisible();
+    await card('offline').getByRole('button',{name:/检查 Agent 连接$/}).click();
+    await expect(page).toHaveURL('/observability/collect?site=offline');
+  }finally{releaseSites();releaseActivities();}
+});
+
 test('待办接口失败时驾驶舱仍可用，重试恢复待办',async({page})=>{
   await fixture(page);
   let failed=true;
@@ -740,7 +783,7 @@ test('v3 访客搜索提供审批和评测只读入口，空结果可退出',asy
 for(const width of [1440,1024,390])test(`${width}px 首页默认全宽并显示空待办`,async({page},info)=>{
   await page.setViewportSize({width,height:900});await fixture(page);await page.goto('/home');
   await expect(page.getByLabel('站点 SLA 脉冲条')).toBeVisible();
-  await expect(page.getByRole('complementary',{name:'OpsPilot 运维助手'})).toBeHidden();
+  await expect(page.getByRole('complementary',{name:'OpsWarden 运维助手'})).toBeHidden();
   await page.getByRole('button',{name:'待办 0',exact:true}).click();
   await expect(page.locator('.todo-popover')).toContainText('暂无待办');
   await noOverflow(page);await page.screenshot({path:info.outputPath('sparse-home.png'),animations:'disabled'});

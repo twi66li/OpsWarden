@@ -16,6 +16,7 @@ export interface ChatMessage {
     citations?: string[];
     hits?: Hit[];
     observations?: string[];
+    trace?: AssistantTraceData;
     case_id?: string;
     evidence_id?: string;
     workflow?: Workflow;
@@ -46,7 +47,26 @@ export interface AgentEvent {
   status?: string;
   elapsed_ms?: number;
   duration_ms?: number;
+  stage?: string;
+  round?: number;
+  label?: string;
+  tool_call_id?: string;
+  args?: Record<string, unknown>;
+  failures?: {name:string; reason:string; fallback:string}[];
+  detail?: {warnings?:string[]; checks?:string[]; [key:string]:unknown};
+  text?: string;
+  data?: unknown;
+  executed?: boolean;
+  tools?: {name:string; label?:string; args_brief?:string}[];
 }
+export type AssistantTraceData = {
+  status?: string;
+  duration_ms?: number;
+  rounds?: number;
+  tool_count?: number;
+  steps: AgentEvent[];
+  tools: AgentEvent[];
+};
 export interface Run {
   run_id: string; status: string; created_at?:string; updated_at?:string;
   data: { question?:string; result?: AgentEvent; demo_operation_id?: string; events: { kind: string; at?:string; detail: AgentEvent | Record<string, unknown> }[] };

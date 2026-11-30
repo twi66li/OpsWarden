@@ -1,4 +1,4 @@
-import { Button, Card, Empty, Progress, Space } from 'antd';
+import { Alert, Button, Card, Empty, Progress, Skeleton, Space } from 'antd';
 import {
   AlertOutlined,
   ArrowRightOutlined,
@@ -10,7 +10,7 @@ import {
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { formatTime } from './api';
-import type { ManagedHttpStats, ManagedIncident, ManagedNode } from './managedTypes';
+import { incidentAction, type ManagedHttpStats, type ManagedIncident, type ManagedNode } from './managedTypes';
 import type { ProbePoint } from './types';
 import { useControl, type Guardrails } from './controlState';
 
@@ -42,10 +42,12 @@ export default function SiteFleet({
   sites,
   incidents,
   selectedSiteId,
+  loading,
+  unavailable,
   canWrite = true,
   onSelectSite,
   onDetail,
-  onOpenIncident,
+  onOpenAction,
   onAskSite,
   onGuardrails,
   priority,
@@ -53,10 +55,12 @@ export default function SiteFleet({
   sites: FleetSite[];
   incidents: ManagedIncident[];
   selectedSiteId?: string;
+  loading?: boolean;
+  unavailable?: boolean;
   canWrite?: boolean;
   onSelectSite?: (siteId: string) => void;
   onDetail: (siteId: string) => void;
-  onOpenIncident?: (incidentId: string) => void;
+  onOpenAction?: (path: string) => void;
   onAskSite?: (siteId: string, siteName: string) => void;
   onGuardrails?: (siteId: string) => void;
   priority?: ReactNode;
@@ -119,7 +123,7 @@ export default function SiteFleet({
   const agentCount = rows.filter(site => site.node?.provisioned).length;
   const online = rows.filter(site => site.node?.online).length;
   const control = useControl();
-  const pendingApprovals = control.pending_approvals ?? incidents.filter(item => item.status === 'awaiting_approval').length;
+  const pendingApprovals = control.pending_approvals;
   const percent = (value: number | null) => (value === null ? '—' : `${value.toFixed(1)}%`);
 
   return (
@@ -128,7 +132,7 @@ export default function SiteFleet({
         {[
           {
             label: 'Node Agent 在线',
-            value: `${control.online ?? online} / ${control.total ?? agentCount}`,
+            value: control.total !== undefined ? `${control.online ?? online} / ${control.total}` : loading ? undefined : `${online} / ${agentCount}`,
             sub: '节点管理 · 出站 WSS',
             icon: <CloudServerOutlined />,
             to: '/nodes',
@@ -144,7 +148,7 @@ export default function SiteFleet({
           },
           {
             label: '知识库',
-            value: control.kb_doc_count !== undefined ? `${control.kb_doc_count} 篇` : (control.kb_version || '—'),
+            value: control.kb_doc_count !== undefined ? `${control.kb_doc_count} 篇` : control.kb_version,
             sub: control.kb_version ? `指纹 ${control.kb_version} · 混合检索` : '生效排障文档',
             icon: <BookOutlined />,
             to: '/knowledge?tab=hybrid',
@@ -152,7 +156,7 @@ export default function SiteFleet({
           },
           {
             label: '今日 Token',
-            value: control.tokens?.toLocaleString() ?? '0',
+            value: control.tokens?.toLocaleString(),
             sub: control.daily_token_limit ? `日额度 ${control.daily_token_limit.toLocaleString()}` : '查看模型账本',
             icon: <RobotOutlined />,
             to: '/aiops/config',
@@ -163,8 +167,11 @@ export default function SiteFleet({
             <Card className={`fleet-kpi fleet-kpi-${index} is-${kpi.tone}`}>
               <span className="fleet-kpi-icon">{kpi.icon}</span>
               <span className="fleet-kpi-label">{kpi.label}</span>
-              <strong>{kpi.value}</strong>
-              <span className="fleet-kpi-sub">{kpi.sub}</span>
+              {kpi.value===undefined?(control.unavailable?<span className="fleet-kpi-sub">暂不可用</span>:
+                <Skeleton.Input active size="small" aria-label={kpi.label+'加载中'}/>):<>
+                <strong>{kpi.value}</strong>
+                <span className="fleet-kpi-sub">{kpi.sub}</span>
+              </>}
               {index === 3 && !!control.daily_token_limit && (
                 <Progress
                   showInfo={false}
@@ -179,9 +186,14 @@ export default function SiteFleet({
 
       {priority}
 
+      {loading&&<Card aria-label="正在加载站点健康态势"><Skeleton active paragraph={{rows:3}}/></Card>}
+      {unavailable&&!rows.length&&<Alert type="warning" title="站点列表暂未加载，请刷新重试"/>}
+
       {/* 精简双通道站点态势卡片网格 */}
       <section className="fleet-sites ops-sre-grid" aria-label="站点健康态势">
         {rows.map(row => {
+          const action = row.activeIncident ? incidentAction(row.activeIncident, canWrite):
+            canWrite&&row.node?.provisioned&&!row.node.online ? {label:'检查 Agent 连接',to:'/observability/collect?site='+encodeURIComponent(row.id)}:undefined;
           const isSelected = selectedSiteId === row.id;
           const cardTone = row.abnormal ? 'err' : row.degraded ? 'warn' : row.healthy ? 'ok' : 'muted';
           const probeState = row.latest ? state(row.latest) : 'unknown';
@@ -323,15 +335,15 @@ export default function SiteFleet({
 
               {/* 底栏操作动作 */}
               <div className="ops-site-card-foot" onClick={e => e.stopPropagation()}>
-                {row.activeIncident && onOpenIncident ? (
+                {action && onOpenAction ? (
                   <Button
                     size="small"
                     type="primary"
                     danger
                     icon={<AlertOutlined />}
-                    onClick={() => onOpenIncident(row.activeIncident!.id)}
+                    onClick={() => onOpenAction(action.to)}
                   >
-                    去审批自愈
+                    {action.label}
                   </Button>
                 ) : (
                   <Button
@@ -345,7 +357,7 @@ export default function SiteFleet({
                   </Button>
                 )}
                 <Space size={4}>
-                  {row.activeIncident && (
+                  {action && (
                     <Button size="small" type="text" onClick={() => onDetail(row.id)}>
                       下钻 {row.name}
                     </Button>
@@ -390,7 +402,7 @@ export default function SiteFleet({
         </Card>
       )}
 
-      {!rows.length && <Empty description="暂无站点" />}
+      {!rows.length && !loading && !unavailable && <Empty description="暂无站点" />}
     </>
   );
 }

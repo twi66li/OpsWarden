@@ -2,6 +2,7 @@ import { createContext, useContext } from 'react';
 
 export type Guardrails = {autonomy_level: string; mute_until?: string | null; ops_notes: string};
 export type ControlState = {
+  unavailable?: boolean;
   global_readonly?: boolean;
   online?: number;
   total?: number;

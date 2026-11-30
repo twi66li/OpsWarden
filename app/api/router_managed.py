@@ -3,6 +3,7 @@
 import hashlib
 import json
 import secrets
+from contextlib import aclosing
 from dataclasses import replace
 from io import BytesIO
 from typing import Literal
@@ -77,7 +78,7 @@ def overview(user: AuthUser = Depends(get_current_user), db: Session = Depends(g
 class SettingsIn(BaseModel):
     global_readonly: bool | None = None
     daily_token_limit: int | None = Field(default=None, ge=0, le=100_000_000)
-    max_diagnosis_rounds: int | None = Field(default=None, ge=1, le=4)
+    max_diagnosis_rounds: int | None = Field(default=None, ge=1, le=8)
 
 
 class GuardrailsIn(BaseModel):
@@ -495,7 +496,12 @@ def incidents(site_id: str | None = None, user: AuthUser = Depends(get_current_u
         IncidentNotification.incident_id.in_([incident.id for incident, _site in rows]),
         IncidentNotification.phase == "initial", IncidentNotification.status == "sent",
     )}
-    return [{**_incident_dict(incident, site), "email_sent": incident.id in sent or bool(incident.data.get("email_sent"))}
+    ticket_statuses = dict(db.query(ApprovalTicket.incident_id, ApprovalTicket.status).filter(
+        ApprovalTicket.tenant_id == user.tenant_id,
+        ApprovalTicket.incident_id.in_([incident.id for incident, _site in rows]),
+    ).all())
+    return [{**_incident_dict(incident, site), "ticket_status": ticket_statuses.get(incident.id),
+             "email_sent": incident.id in sent or bool(incident.data.get("email_sent"))}
             for incident, site in rows]
 
 
@@ -629,7 +635,7 @@ class AssistIn(BaseModel):
     request_id: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
 
 
-def _save_assist(user, site_id, body, output, steps, hits):
+def _save_assist(user, site_id, body, output, steps, hits, summary):
     with SessionLocal() as db:
         thread = db.query(ChatSession).filter_by(id=body.session_id, tenant_id=user.tenant_id,
                                                 user_id=user.user_id, deleted_at=None, assistant_chat=True).with_for_update().first()
@@ -644,9 +650,11 @@ def _save_assist(user, site_id, body, output, steps, hits):
             db.add(AgentRunEvent(run_id=run.id, tenant_id=user.tenant_id, seq=index, kind=step["type"], detail=step))
         observations = [step.get("message") or " · ".join(filter(None, [step.get("name"), step.get("summary")]))
                         for step in steps if step["type"] in ("phase", "tool")]
+        trace = {**summary, "steps": [step for step in steps if step["type"] in ("phase", "plan_round", "tool_plan")],
+                 "tools": [step for step in steps if step["type"] == "tool"]}
         db.add_all([Message(tenant_id=user.tenant_id, session_id=thread.id, role="user", content=redact(body.question)["text"]),
                     Message(tenant_id=user.tenant_id, session_id=thread.id, role="assistant", content=output,
-                            meta={"run_id": run.id, "observations": observations, "hits": hits})])
+                            meta={"run_id": run.id, "observations": observations, "hits": hits, "trace": trace})])
         db.commit()
 
 
@@ -655,7 +663,7 @@ async def assist(site_id: str, body: AssistIn, user: AuthUser = Depends(authenti
                  db: Session = Depends(get_db)):
     from app.container import get_container
     from app.services.assistant_quota import claim_chat
-    from app.services.chat_service import get_session
+    from app.services.chat_service import get_history, get_session
     from app.services.incident_evidence import get_snapshot
     from app.services.managed_assist import stream
 
@@ -663,6 +671,7 @@ async def assist(site_id: str, body: AssistIn, user: AuthUser = Depends(authenti
     site = owned_site(db, viewer, site_id)
     profile = site.data
     snapshot = None
+    history = []
     if body.incident_id:
         incident, _site = _owned_incident(db, viewer, body.incident_id)
         if incident.site_id != site_id:
@@ -677,24 +686,30 @@ async def assist(site_id: str, body: AssistIn, user: AuthUser = Depends(authenti
         existing = db.query(AgentRun.id).filter_by(session_id=thread.id, request_id=body.request_id).first()
         if existing:
             return StreamingResponse(iter(['data: {"type":"done"}\n\n']), media_type="text/event-stream")
+        history = [{"role": row["role"], "content": redact(row["content"])["text"][:2400]}
+                   for row in get_history(db, thread.id, limit=6)]
     db.rollback()
     if body.session_id:
         await run_in_threadpool(claim_chat, user, body.session_id)
 
     async def events():
         output, steps, hits = [], [], []
-        async for event in stream(get_container(), user, site_id, body.question, evidence=body.evidence,
-                                  profile=profile, viewer_id=viewer.user_id, snapshot=snapshot):
-            event.setdefault("at", _now().isoformat() + "Z")
-            if event["type"] == "token":
-                output.append(event["text"])
-            if event["type"] in ("tool", "phase", "model_call"):
-                steps.append(event)
-            if event["type"] == "retrieval":
-                hits = event["hits"]
-            if event["type"] == "done" and body.session_id and output:
-                await run_in_threadpool(_save_assist, user, site_id, body, "".join(output), steps, hits)
-            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+        async with aclosing(stream(get_container(), user, site_id, body.question, evidence=body.evidence,
+                                   profile=profile, viewer_id=viewer.user_id, snapshot=snapshot, history=history)) as feed:
+            async for event in feed:
+                event.setdefault("at", _now().isoformat() + "Z")
+                if event["type"] == "answer_reset":
+                    output.clear()
+                if event["type"] == "token":
+                    output.append(event["text"])
+                if event["type"] in ("tool", "tool_start", "phase", "model_call", "plan_round", "tool_plan"):
+                    steps.append(event)
+                if event["type"] == "retrieval":
+                    hits = event["hits"]
+                if event["type"] == "done" and body.session_id and output:
+                    await run_in_threadpool(_save_assist, user, site_id, body, "".join(output), steps, hits,
+                                            event.get("summary", {}))
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

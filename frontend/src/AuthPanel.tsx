@@ -55,7 +55,7 @@ export default function AuthPanel({signedIn}: {signedIn: (auth: Auth) => void}) 
 
     <div className="login-page">
       <section className="login-story">
-        <div className="login-brand"><BrandMark size={32} />OpsPilot</div>
+        <div className="login-brand"><BrandMark size={32} />OpsWarden</div>
         <h1>网站出了问题，<br />陪你<span className="headline-accent">一步步排查</span>。</h1>
         <ol className="login-flow">
           <li><span className="step-main">脱敏提交日志或接入告警</span><span className="step-tag">Webhook / HTTP</span></li>
@@ -66,7 +66,7 @@ export default function AuthPanel({signedIn}: {signedIn: (auth: Auth) => void}) 
       </section>
 
       <div className="login-mobile-brand">
-        <div className="login-mobile-brand-mark"><BrandMark size={26} />OpsPilot</div>
+        <div className="login-mobile-brand-mark"><BrandMark size={26} />OpsWarden</div>
       </div>
 
       <Card className="login-card">
