@@ -6,13 +6,25 @@ import { api } from './api';
 import type { EvalQuestion, EvalReport } from './types';
 
 type EvalRun = {id: string; label: string; category: string; question_count: number};
+type EvalOverview={recall_at_5:number|null;mrr_at_5:number|null;queries:number|null;token_reduction:number|null;
+  approvals:{succeeded:number;stale:number;rolled_back:number;count:number};raw_access:boolean};
 const evalStatusText: Record<string, string> = {answered: '已回答', abstained: '已拒答', error: '执行异常', model_error: '模型错误', timeout: '超时', tool_timeout: '工具超时', budget_exhausted: '预算耗尽', ok: '通过', passed: '通过', failed: '未通过'};
 
 export default function Evaluation({demo=false}:{demo?:boolean}) {
   const [params,setParams]=useSearchParams();
+  const [overview,setOverview]=useState<EvalOverview>();
+  const [overviewError,setOverviewError]=useState('');
   const [runs, setRuns] = useState<EvalRun[]>([]), [runId, setRunId] = useState(params.get('run')||''), [report, setReport] = useState<(EvalReport & {details?: unknown}) | null>(null), [query, setQuery] = useState('');
   const [development, setDevelopment] = useState(params.get('development')==='true'), [developmentCount, setDevelopmentCount] = useState(0), [loading, setLoading] = useState(false), [error, setError] = useState('');
+  const showRuns=demo||overview?.raw_access===true;
+  useEffect(()=>{
+    const controller=new AbortController();
+    void api<EvalOverview>('/api/eval/overview',{signal:controller.signal}).then(setOverview)
+      .catch(e=>{if(!controller.signal.aborted)setOverviewError(e.message);});
+    return()=>controller.abort();
+  },[]);
   useEffect(() => {
+    if(!showRuns)return;
     let active = true;
     setLoading(true); setError('');
     api<{runs: EvalRun[]; default_run: string; development_count: number}>(`/api/eval/runs?include_development=${development}`).then(result => {if (active) {
@@ -20,14 +32,30 @@ export default function Evaluation({demo=false}:{demo?:boolean}) {
       setRunId(previous => result.runs.some(r => r.id === previous) ? previous : result.default_run);
     }}).catch(e => {if (active) setError(e.message);}).finally(() => {if (active) setLoading(false);});
     return () => {active = false;};
-  }, [development]);
+  }, [development,showRuns]);
   useEffect(() => {
-    if (!runId) {setReport(null); return;} let active = true; setReport(null); setLoading(true); setError('');
+    if (!runId||!showRuns) {setReport(null); return;} let active = true; setReport(null); setLoading(true); setError('');
     api<EvalReport & {details?: unknown}>(`/api/eval/results?run=${encodeURIComponent(runId)}`).then(value => {if (active) setReport(value);}).catch(e => {if (active) setError(e.message);}).finally(() => {if (active) setLoading(false);});
     return () => {active = false;};
-  }, [runId]);
+  }, [runId,showRuns]);
   const questions = report?.questions.filter(item => `${item.id} ${item.question}`.toLowerCase().includes(query.toLowerCase())) || [];
   return <div className="page-stack"><div className="page-title"><h2>评测记录</h2></div>
+    {overviewError&&<Alert type="error" title={overviewError}/>}
+    <div className="operations-two-col">
+      <Card title="冻结离线检索基线" loading={!overview&&!overviewError}>
+        <Space wrap><Tag>Recall@5 {overview?.recall_at_5?.toFixed(3)??'—'}</Tag>
+          <Tag>MRR@5 {overview?.mrr_at_5?.toFixed(3)??'—'}</Tag>
+          <Tag>{overview?.queries??'—'} 道测试题</Tag></Space>
+        <p className="muted">{overview?.token_reduction==null?'暂无上下文 Token 基线':
+          `相对同一批命中文档的全文，Top 5 命中片段的预估上下文 Token 少 ${overview.token_reduction}%`}</p>
+      </Card>
+      <Card title="当前工作区近期处置" loading={!overview&&!overviewError}>
+        {overview?.approvals.count?<Space wrap><Tag color="green">复测通过 {overview.approvals.succeeded}</Tag>
+          <Tag color="gold">防漂移拦截 {overview.approvals.stale}</Tag>
+          <Tag>回滚 {overview.approvals.rolled_back}</Tag></Space>:<span className="muted">暂无审批样本</span>}
+      </Card>
+    </div>
+    {showRuns&&<>
     {demo?<span className="muted">8–11 月诊断回归 · 演示样本</span>:<>
       <Alert type="warning" title="这些结果来自开发与修复案例，不代表独立根因准确率。缺少人工标注或裁判结论时，保留缺失状态。" />
       <Checkbox checked={development} onChange={e => setDevelopment(e.target.checked)}>显示开发 / 流程验收记录（{developmentCount}）</Checkbox>
@@ -51,6 +79,7 @@ export default function Evaluation({demo=false}:{demo?:boolean}) {
         {key: 'usage', label: '模型用量', children: <pre>{JSON.stringify({usage: item.usage, agent_usage: item.agent_usage}, null, 2)}</pre>},
         {key: 'evidence', label: '依据', children: <pre>{JSON.stringify(item.evidence, null, 2)}</pre>},
       ]} /></div>}} /></Card>}
+    </>}
     </>}
   </div>;
 }

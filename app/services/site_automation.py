@@ -169,9 +169,9 @@ async def run_rule_skill(container, incident_id, tenant_id, site_id, data):
         target = data.get("target")
         params = {"target": target} if target else {"use_previous": True} if skill == "reload_nginx_safe" else {}
         try:
-            return await request_action(container, incident_id, tenant_id, site_id, skill, params)
+            return await request_action(container, incident_id, tenant_id, site_id, skill, params, automatic=True)
         except HTTPException as error:
-            if error.status_code != 409:
+            if error.status_code not in (409, 423):
                 raise
     elif skill in RULE_SKILLS:
         await asyncio.to_thread(_record_rule_run, site_id, incident_id, skill)

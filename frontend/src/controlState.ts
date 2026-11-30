@@ -1,0 +1,15 @@
+import { createContext, useContext } from 'react';
+
+export type Guardrails = {autonomy_level: string; mute_until?: string | null; ops_notes: string};
+export type ControlState = {
+  global_readonly?: boolean;
+  online?: number;
+  total?: number;
+  last_heartbeat_at?: string | null;
+  pending_approvals?: number;
+  kb_version?: string;
+  daily_token_limit?: number;
+  tokens?: number;
+};
+export const ControlContext = createContext<ControlState>({});
+export const useControl = () => useContext(ControlContext);

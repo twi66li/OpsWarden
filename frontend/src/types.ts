@@ -44,6 +44,8 @@ export interface AgentEvent {
   support_report?: SupportReport;
   workflow?: string;
   status?: string;
+  elapsed_ms?: number;
+  duration_ms?: number;
 }
 export interface Run {
   run_id: string; status: string; created_at?:string; updated_at?:string;

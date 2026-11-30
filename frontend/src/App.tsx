@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, App as AntApp, Button, Drawer, Dropdown, Layout, Menu, Space, Spin } from 'antd';
+import { Alert, App as AntApp, Button, Drawer, Dropdown, Layout, Menu, Space, Spin, Tag } from 'antd';
 import { BookOutlined, CloseOutlined, CommentOutlined, DashboardOutlined, ExperimentOutlined, FileSearchOutlined, GlobalOutlined, LockOutlined, LogoutOutlined, MenuFoldOutlined, MenuOutlined, MenuUnfoldOutlined, PushpinOutlined, RobotOutlined, SettingOutlined, SearchOutlined, SafetyCertificateOutlined, UnorderedListOutlined, UserOutlined } from '@ant-design/icons';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { api, post, savedAuth, saveAuth, setActivePersonalModel } from './api';
@@ -17,6 +17,7 @@ import ErrorBoundary from './ErrorBoundary';
 import { BrandMark, ThemeToggleButton } from './themeMode';
 import PageHero from './PageHero';
 import { AssistantContext, type AssistantRequest } from './assistantContext';
+import { ControlContext, type ControlState } from './controlState';
 
 const Investigation = lazy(() => import('./Investigation'));
 const Operations = lazy(() => import('./Operations'));
@@ -31,13 +32,14 @@ const EventCenter = lazy(() => import('./EventCenter'));
 const LogCenter = lazy(() => import('./LogCenter'));
 const AIOpsConfig = lazy(() => import('./AIOpsConfig'));
 const AIOpsAudit = lazy(() => import('./AIOpsAudit'));
+const NodeWorkspace = lazy(() => import('./NodeWorkspace'));
 
-const pages = {home:'运行态势',websites:'纳管站点与 Agent',managed:'站点态势',issues:'问题中心',support:'智能维护助手',knowledge:'知识库与手册',investigation:'故障演练',operations:'审批与工单',evaluation:'评测记录',aiopsChat:'智能助手',aiopsConfig:'智能体配置',aiopsAudit:'智能体审计',logs:'日志中心',events:'事件中心'};
-const routes: Partial<Record<keyof typeof pages, string>> = {aiopsChat:'/aiops/chat',aiopsConfig:'/aiops/config',aiopsAudit:'/aiops/audit',logs:'/observability/logs'};
+const pages = {home:'指挥台',websites:'纳管站点',managed:'站点运维',issues:'问题中心',support:'智能维护助手',knowledge:'知识库（RAG）',investigation:'故障演练',operations:'审批与工单',evaluation:'效果评测中心',aiopsChat:'AI 对话',aiopsConfig:'模型与系统设置',aiopsAudit:'运行事件 Trace',logs:'日志查询',events:'事件中心',nodes:'Agent 节点管理',collect:'采集与白名单',rules:'告警规则',backups:'备份管理'};
+const routes: Partial<Record<keyof typeof pages, string>> = {aiopsChat:'/aiops/chat',aiopsConfig:'/aiops/config',aiopsAudit:'/aiops/audit',logs:'/observability/logs',collect:'/observability/collect',rules:'/alerts/rules'};
 type Page = keyof typeof pages;
 
 export default function App() {
-  const {message} = AntApp.useApp(), navigate = useNavigate(), location = useLocation();
+  const {message,modal} = AntApp.useApp(), navigate = useNavigate(), location = useLocation();
   const [auth,setAuth] = useState<Auth|null>(savedAuth), [source,setSource] = useState<Hit|null>(null);
   const [healthy,setHealthy] = useState<boolean|null>(null), [drawer,setDrawer] = useState(false), [passwordOpen,setPasswordOpen] = useState(false);
   const [capabilitiesOpen,setCapabilitiesOpen]=useState(false);
@@ -49,6 +51,28 @@ export default function App() {
   const [model, setModel] = useState<PersonalModel | null>(null);
   const [modelOpen, setModelOpen] = useState(false), [usageOpen, setUsageOpen] = useState(false);
   const [drillEnabled,setDrillEnabled]=useState<boolean|null>(null);
+  const [control,setControl]=useState<ControlState>({});
+  useEffect(()=>{
+    setControl({});
+    if (!auth) return;
+    const request=new AbortController();
+    const refresh=()=>{void api<ControlState>('/api/managed/control',{signal:request.signal})
+      .then(value=>{if(!request.signal.aborted)setControl(value);}).catch(()=>{});};
+    const timer=window.setInterval(refresh,10000);refresh();
+    window.addEventListener('opspilot:workspace-changed',refresh);
+    return ()=>{request.abort();window.clearInterval(timer);window.removeEventListener('opspilot:workspace-changed',refresh);};
+  },[auth]);
+  function toggleGuard() {
+    const next=!control.global_readonly;
+    modal.confirm({title:next?'开启租户只读急停？':'解除租户只读急停？',
+      content:next?'开启后，新的远程变更与审批会被拦截。已下发的动作需查看执行记录。':'解除后，站点按自身自治等级恢复处置。',
+      onOk:async()=>{
+        try {
+          const result=await api<{global_readonly:boolean}>('/api/managed/settings',{method:'PUT',body:JSON.stringify({global_readonly:next})});
+          setControl(current=>({...current,...result}));
+        } catch (error) {message.error((error as Error).message);}
+      }});
+  }
   useEffect(()=>{
     const controller=new AbortController();
     api<{drill_enabled:boolean}>('/auth/options',{signal:controller.signal}).then(
@@ -63,7 +87,8 @@ export default function App() {
   const mobile=windowWidth<=700,collapsed=!mobile&&(windowWidth<=1000||navCollapsed);
   const parts = location.pathname.split('/').filter(Boolean), resourceId = parts[1];
   const page:Page = parts[0] === 'aiops' ? ({chat:'aiopsChat',config:'aiopsConfig',audit:'aiopsAudit'} as const)[resourceId as 'chat'|'config'|'audit'] || 'aiopsChat'
-    : parts[0] === 'observability' ? 'logs' : parts[0] in pages ? parts[0] as Page : 'home';
+    : parts[0] === 'observability' ? resourceId==='collect'?'collect':'logs' : parts[0]==='alerts'?'rules'
+    : parts[0] in pages ? parts[0] as Page : 'home';
   const plainChat = page === 'aiopsChat' || (page === 'support' && (resourceId === 'chat' || (!resourceId && !location.search)));
   const pinned = page==='home' && assistantPinned && windowWidth>=1160;
   const displayAssistant = plainChat ? 'full' : pinned ? 'pinned' : assistantOpen ? 'drawer' : 'hidden';
@@ -77,19 +102,20 @@ export default function App() {
   },[resourceId,location.search]);
   const canWrite = !!auth && !auth.is_guest;
   const canReadOperations = canWrite || !!auth?.is_guest;
-  const canReadEvaluation = !!auth?.is_guest;
+  const canReadEvaluation = !!auth;
   useEffect(()=>{const resize=()=>setWindowWidth(window.innerWidth);window.addEventListener('resize',resize);return()=>window.removeEventListener('resize',resize);},[]);
   useEffect(()=>{try{localStorage.setItem('opspilot.nav-collapsed',String(navCollapsed));}catch{/* 浏览器禁用存储时仍可在本次使用中折叠。 */}},[navCollapsed]);
   useEffect(()=>{if(mobile)setDrawer(false);},[mobile]);
   useEffect(()=>{const key=(event:KeyboardEvent)=>{if(auth&&(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){event.preventDefault();setSearchOpen(value=>!value);}};window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key);},[auth]);
   const allowed = (key:Page) => (key !== 'evaluation' || canReadEvaluation) && (key !== 'operations' || canReadOperations) && (key !== 'investigation' || drillEnabled === true);
-  const icons={home:<DashboardOutlined/>,websites:<GlobalOutlined/>,managed:<SafetyCertificateOutlined/>,issues:<UnorderedListOutlined/>,support:<CommentOutlined/>,knowledge:<BookOutlined/>,investigation:<ExperimentOutlined/>,operations:<SafetyCertificateOutlined/>,evaluation:<FileSearchOutlined/>,aiopsChat:<RobotOutlined/>,aiopsConfig:<SettingOutlined/>,aiopsAudit:<FileSearchOutlined/>,logs:<FileSearchOutlined/>,events:<UnorderedListOutlined/>};
+  const icons={home:<DashboardOutlined/>,websites:<GlobalOutlined/>,managed:<SafetyCertificateOutlined/>,issues:<UnorderedListOutlined/>,support:<CommentOutlined/>,knowledge:<BookOutlined/>,investigation:<ExperimentOutlined/>,operations:<SafetyCertificateOutlined/>,evaluation:<FileSearchOutlined/>,aiopsChat:<RobotOutlined/>,aiopsConfig:<SettingOutlined/>,aiopsAudit:<FileSearchOutlined/>,logs:<FileSearchOutlined/>,events:<UnorderedListOutlined/>,nodes:<GlobalOutlined/>,collect:<SettingOutlined/>,rules:<SafetyCertificateOutlined/>,backups:<BookOutlined/>};
   const item = (key:Page,label=pages[key]) => ({key,label,icon:icons[key]});
   const group = (key:string,label:string,keys:Page[]) => ({key,label,children:keys.filter(allowed).map(key=>item(key))});
-  const menuItems = [item('home'),group('aiops-domain','AIOps',['aiopsChat','knowledge','aiopsConfig','aiopsAudit']),
-    {key:'observability-domain',label:'可观测性',children:[item('managed'),{key:'incidents',label:'告警与自愈',icon:<SafetyCertificateOutlined/>},item('logs')]},
-    group('events-domain','事件与资产',['events','websites','issues']),
-    group('records-domain','工作记录',['operations','investigation','evaluation'])];
+  const menuItems = [item('home'),group('aiops-domain','AI 智能体',['aiopsChat','knowledge','nodes']),
+    group('observability-domain','日志与采集',['logs','collect']),
+    {key:'alerts-domain',label:'告警与工单',children:[item('rules'),{key:'incidents',label:'告警历史与审批',icon:<SafetyCertificateOutlined/>},item('operations')]},
+    item('backups'),group('system-domain','系统与可观测',['aiopsAudit','evaluation','aiopsConfig','investigation']),
+    group('assets-domain','资产与问题',['websites','issues'])];
   function setPage(target:Page) {navigate(routes[target] || '/'+target);setDrawer(false);}
   const openAssistant = useCallback((request?: AssistantRequest)=>{
     const siteId=request?.siteId || currentSite;
@@ -136,9 +162,9 @@ export default function App() {
   if(!auth)return <AuthPanel signedIn={setAuth}/>;
   const roleLabel=auth.is_guest?'访客':'普通用户';
   const navigation=<><div className="brand" title="OpsPilot"><BrandMark size={26}/><span className="brand-copy"><strong>OpsPilot</strong><small>一屏观测，全程闭环</small></span></div>
-    <Menu mode="inline" inlineCollapsed={collapsed} defaultOpenKeys={['aiops-domain','observability-domain','events-domain']} selectedKeys={[plainChat?'aiopsChat':page==='managed'&&new URLSearchParams(location.search).get('view')==='incidents'?'incidents':page]} onClick={({key})=>{if(key==='incidents'){navigate('/managed?view=incidents');setDrawer(false);}else setPage(key as Page);}} items={menuItems}/></>;
-  return <AssistantContext.Provider value={{open:openAssistant,setSite:setAssistantSite}}><Layout className="app-layout">
-    {!mobile&&<Layout.Sider width={212} collapsedWidth={64} collapsed={collapsed} className="main-sidebar">{navigation}
+    <Menu theme="dark" mode="inline" inlineCollapsed={collapsed} defaultOpenKeys={['aiops-domain','observability-domain','alerts-domain','system-domain']} selectedKeys={[plainChat?'aiopsChat':page==='managed'&&new URLSearchParams(location.search).get('view')==='incidents'?'incidents':page]} onClick={({key})=>{if(key==='incidents'){navigate('/managed?view=incidents');setDrawer(false);}else setPage(key as Page);}} items={menuItems}/></>;
+  return <ControlContext.Provider value={control}><AssistantContext.Provider value={{open:openAssistant,setSite:setAssistantSite}}><Layout className="app-layout ops-v22">
+    {!mobile&&<Layout.Sider width={220} collapsedWidth={64} collapsed={collapsed} className="main-sidebar">{navigation}
       {!collapsed&&<button type="button" className="ops-sidebar-guard" onClick={()=>setCapabilitiesOpen(true)}>
         <div className="ops-sidebar-guard-head">
           <span>控制面安全底座</span>
@@ -154,7 +180,16 @@ export default function App() {
     <Drawer className="navigation-drawer" open={drawer} onClose={()=>setDrawer(false)} placement="left" title="功能导航" size={280} styles={{body:{padding:0,background:'var(--panel)'}}}>{navigation}</Drawer>
     <Layout><Layout.Header className="app-header"><Space size="middle">{mobile&&<Button type="text" className="navigation-trigger" aria-label="打开功能导航" icon={<MenuOutlined />} onClick={()=>setDrawer(true)} />}{page==='websites'&&resourceId?<nav className="page-breadcrumb" aria-label="面包屑"><Link to="/websites">我的网站</Link><span aria-hidden="true">/</span><strong aria-current="page">{resourceTitle?.id===resourceId?resourceTitle.name:'网站详情'}</strong></nav>:<strong className="header-page-title">{pages[page]}</strong>}</Space>
       <Button className="global-search-trigger" aria-label="全局搜索" icon={<SearchOutlined/>} onClick={()=>setSearchOpen(true)}><span>搜索网站、问题、资料</span><kbd>Ctrl K</kbd></Button>
-      <Space className="app-header-actions" size="small"><ThemeToggleButton compact />
+      <Space className="app-header-actions" size="small">
+        <div className="ops-header-status">
+          <Link to="/nodes" title={control.last_heartbeat_at?'最近心跳 '+new Date(control.last_heartbeat_at).toLocaleString('zh-CN'):'暂无节点心跳'}>
+            <Tag color={control.online?'green':'default'}>WSS {control.online??'—'}/{control.total??'—'}</Tag></Link>
+          <Link to="/knowledge"><Tag key={control.kb_version} className="ops-kb-version">KB {control.kb_version||'—'}</Tag></Link>
+        </div>
+        <Button size="small" aria-label="全局只读急停" aria-pressed={Boolean(control.global_readonly)}
+          danger={control.global_readonly} disabled={!canWrite||control.global_readonly===undefined} onClick={toggleGuard}
+          icon={<LockOutlined/>}><span className="ops-guard-label">{control.global_readonly?'只读中':'急停'}</span></Button>
+        <ThemeToggleButton compact />
         <Button className={`assistant-icon ${plainChat?'selected':''}`} aria-label="智能维护助手" title="智能维护助手" type="primary"
           aria-current={plainChat?'page':undefined} icon={<RobotOutlined aria-hidden="true"/>} onClick={()=>setPage('aiopsChat')}>
           <span className="assistant-label">智能助手</span>
@@ -174,14 +209,15 @@ export default function App() {
           if(key==='logout')void logout();
         }}}><Button aria-label={`账号：${auth.username}`} title={`${auth.username} · ${roleLabel}`} type="text" className="account-button" icon={<UserOutlined aria-hidden="true"/>}><span className="account-name">{auth.username}</span></Button></Dropdown>
       </Space>
-    </Layout.Header><div className={`operations-surface ${pinned&&!plainChat?'has-pinned-assistant':''}`}><Layout.Content hidden={plainChat} className={`app-content ${page==='investigation'?'chat-content':''} ${page==='support'||(page==='issues'&&resourceId)?'support-content':''}`}>
+    </Layout.Header>{control.global_readonly&&<Alert className="ops-readonly-banner" type="warning" showIcon title="租户处于全局只读急停，远程变更与审批已锁定"/>}<div className={`operations-surface ${pinned&&!plainChat?'has-pinned-assistant':''}`}><Layout.Content hidden={plainChat} className={`app-content ${page==='investigation'?'chat-content':''} ${page==='support'||(page==='issues'&&resourceId)?'support-content':''}`}>
       <ErrorBoundary resetKey={location.pathname}><Suspense fallback={<div className="page-loading"><Spin tip="正在加载工作区" /></div>}>
         {['websites','issues','knowledge','operations'].includes(page)&&!resourceId&&<PageHero title={pages[page]} icon={icons[page]}/> }
         {page==='home'&&<Home navigate={path=>navigate(path)} canWrite={canWrite} openPin={toggleAssistantPin} pinned={pinned}/>}
         {page==='events'&&<EventCenter/>}
         {page==='logs'&&<LogCenter readOnly={!canWrite}/>}
         {page==='aiopsConfig'&&<AIOpsConfig readOnly={!canWrite}/>}
-        {page==='aiopsAudit'&&<AIOpsAudit/>}
+        {page==='aiopsAudit'&&<AuditWorkspace/>}
+        {(['nodes','rules','collect','backups'] as const).map(kind=>page===kind&&<NodeWorkspace key={kind} page={kind} readOnly={!canWrite}/>)}
         {page==='websites'&&<Websites onTitle={siteTitle} assist={assist} ask={askHere} knowledge={()=>setPage('knowledge')} initialId={resourceId} opened={id=>navigate('/websites/'+id)}/>}
         {page==='managed'&&<ManagedConsole readOnly={!canWrite}/>}
         {page==='issues'&&(resourceId?<PersonalSupport issueDetail entry={supportEntry} onSource={setSource} onKnowledge={()=>setPage('knowledge')} onIssues={()=>setPage('issues')} opened={id=>{if(id!==resourceId)navigate('/issues/'+id);}}/>:<Issues assist={entry=>navigate('/issues/'+entry.caseId)}/>)}
@@ -214,5 +250,12 @@ export default function App() {
     {modelOpen&&<AssistantSettings value={model} save={value=>{setActivePersonalModel(value);setModel(value);setModelOpen(false);}} close={()=>setModelOpen(false)}/>}
     {usageOpen&&<AssistantUsage close={()=>setUsageOpen(false)}/>}
     <CommandPalette key={auth.tenant_id+':'+auth.username} open={searchOpen} close={()=>setSearchOpen(false)} navigate={navigate} onSource={setSource} guest={!!auth.is_guest} canApprove={canReadOperations} admin={canReadEvaluation} drillEnabled={drillEnabled===true}/>
-  </Layout></AssistantContext.Provider>;
+  </Layout></AssistantContext.Provider></ControlContext.Provider>;
+}
+
+function AuditWorkspace() {
+  const [events,setEvents]=useState(false);
+  return <div className="page-stack"><Space wrap><Button type={!events?'primary':'default'} onClick={()=>setEvents(false)}>运行审计</Button>
+    <Button type={events?'primary':'default'} onClick={()=>setEvents(true)}>事件时间线</Button></Space>
+    {events?<EventCenter/>:<AIOpsAudit/>}</div>;
 }

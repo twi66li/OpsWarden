@@ -313,6 +313,15 @@ class RemediationRequest(Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
+class TenantSettings(Base):
+    __tablename__ = "tenant_settings"
+
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), primary_key=True)
+    global_readonly: Mapped[bool] = mapped_column(Boolean, default=False)
+    daily_token_limit: Mapped[int] = mapped_column(Integer, default=0)
+    max_diagnosis_rounds: Mapped[int] = mapped_column(Integer, default=4)
+
+
 class WebsiteProfile(Base):
     __tablename__ = "website_profiles"
 

@@ -20,6 +20,7 @@ from app.executor.wss import executor
 from app.services.credentials import SITE_CREDENTIAL, read_credential
 from app.services.http_probe import probe_url
 from app.services.incident_notifications import enqueue
+from app.services.managed_guardrails import automatic_policy, check_dispatch, require_writes
 
 logger = logging.getLogger(__name__)
 
@@ -58,10 +59,17 @@ def _find(incident_id):
         return ticket_dict(ticket) if ticket else None
 
 
-def _create(container, incident_id, action, params, state_hash):
+def _create(container, incident_id, action, params, state_hash, *, automatic=False):
     with SessionLocal() as db:
         incident = db.get(Incident, incident_id, with_for_update=True)
         if not incident or incident.status != "open":
+            return None
+        require_writes(db, incident.tenant_id)
+        site = db.get(WebsiteProfile, incident.site_id)
+        if not site or site.deleted_at:
+            return None
+        policy = automatic_policy(site)
+        if automatic and policy not in ("L2", "L3"):
             return None
         ticket_id = _uuid()
         thread_id = "managed-" + ticket_id
@@ -70,6 +78,10 @@ def _create(container, incident_id, action, params, state_hash):
                                 thread_id=thread_id, expires_at=_now() + timedelta(hours=24))
         config = {"configurable": {"thread_id": thread_id}}
         _graph(container).invoke({"ticket_id": ticket.id}, config)
+        if automatic and policy == "L3" and action == "cleanup_temp_logs":
+            _graph(container).invoke(Command(resume=True), config)
+            ticket.status = "queued"
+            ticket.result = {"automatic": True, "decision_at": _now().isoformat() + "Z"}
         db.add(ticket)
         incident.status = "awaiting_approval"
         incident.data = {**incident.data, "notified": False}
@@ -77,11 +89,13 @@ def _create(container, incident_id, action, params, state_hash):
         return ticket_dict(ticket)
 
 
-async def request_action(container, incident_id, tenant_id, site_id, action, params):
+async def request_action(container, incident_id, tenant_id, site_id, action, params, *, automatic=False):
+    await asyncio.to_thread(check_dispatch, tenant_id, site_id)
     checked = await action_state(tenant_id, site_id, action, params)
     if not checked.get("state_hash"):
         raise HTTPException(409, "站点 Agent 未确认该动作及目标")
-    ticket = await asyncio.to_thread(_create, container, incident_id, action, params, checked["state_hash"])
+    ticket = await asyncio.to_thread(_create, container, incident_id, action, params, checked["state_hash"],
+                                     automatic=automatic)
     if ticket is None:
         raise HTTPException(409, "当前问题已有工单或已关闭")
     return ticket
@@ -97,11 +111,13 @@ async def suggest(container, incident_id, tenant_id, site_id, observation):
         params = {"target": event["target"]}
         state = await action_state(tenant_id, site_id, "restart_container", params)
         if state.get("container", {}).get("status") in ("exited", "dead"):
-            return await asyncio.to_thread(_create, container, incident_id, "restart_container", params, state["state_hash"])
+            return await asyncio.to_thread(_create, container, incident_id, "restart_container", params,
+                                           state["state_hash"], automatic=True)
     params = {"use_previous": True}
     state = await action_state(tenant_id, site_id, "reload_nginx_safe", params)
     if state.get("has_previous") and state.get("config_changed"):
-        return await asyncio.to_thread(_create, container, incident_id, "reload_nginx_safe", params, state["state_hash"])
+        return await asyncio.to_thread(_create, container, incident_id, "reload_nginx_safe", params,
+                                       state["state_hash"], automatic=True)
     return None
 
 
@@ -128,6 +144,7 @@ def decide(container, db, ticket_id, user, approved):
     if result is None:
         raise HTTPException(404, "审批单不存在")
     ticket, incident = result
+    require_writes(db, user.tenant_id)
     if ticket.status != "pending":
         if ticket.decided_by and approved != (ticket.status != "rejected"):
             raise HTTPException(409, "已有审批决定，请刷新工单")
@@ -168,6 +185,18 @@ def _claim(ticket_id):
         site = db.get(WebsiteProfile, incident.site_id)
         if site.deleted_at or ticket.expires_at <= _now():
             ticket.status = "expired"
+            incident.status = "needs_review"
+            db.commit()
+            return None
+        try:
+            require_writes(db, ticket.tenant_id)
+            if ticket.result.get("automatic") and automatic_policy(site) != "L3":
+                raise HTTPException(423, "站点已静默或自动处置权限已变更")
+        except HTTPException as exc:
+            ticket.status = "blocked"
+            ticket.result = {**ticket.result, "trace": [
+                {"phase": "blocked", "at": _now().isoformat() + "Z", "message": exc.detail},
+            ]}
             incident.status = "needs_review"
             db.commit()
             return None
@@ -262,6 +291,9 @@ async def process_pending(container):
         trace = []
         try:
             status = await _repair(record, trace)
+        except HTTPException as exc:
+            status = "blocked"
+            trace.append({"phase": "blocked", "message": exc.detail})
         except Exception as exc:
             status = "uncertain"
             trace.append({"phase": "error", "type": type(exc).__name__, "message": "请人工核对最终现场"})

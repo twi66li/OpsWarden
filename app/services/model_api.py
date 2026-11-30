@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 import httpx
-from openai import AsyncOpenAI, OpenAI
+from openai import APITimeoutError, AsyncOpenAI, OpenAI
 
 from app.services.budget import BudgetExceededError, BudgetLedgerError, get_budget_guard
 from app.services.run_service import (
@@ -86,7 +86,7 @@ def _is_total_budget_refusal(exc: Exception) -> bool:
 def _is_provider_transient(exc: Exception) -> bool:
     """供应商暂时性错误（429/5xx）：同模型最多额外重试一次（记账后）。"""
     status = getattr(exc, "status_code", None)
-    return status in (429, 500, 502, 503, 504)
+    return isinstance(exc, APITimeoutError) or status in (429, 500, 502, 503, 504)
 
 
 def _provider_error_code(exc: Exception):
@@ -140,10 +140,11 @@ def reserve_for_channel(
     """发送前统一预留；拒绝时留 budget_refused 审计记录并抛出，调用方不触达供应商。"""
     if guard is None:
         raise BudgetLedgerError("真实模型通道缺少预算账本实例，fail closed")
-    from app.services.assistant_quota import model_ledgers
+    from app.services.assistant_quota import model_ledgers, tenant_model_hold
 
     personal_holds = []
     try:
+        personal_holds.extend(tenant_model_hold(kind, estimate))
         for ledger in model_ledgers(guard):
             try:
                 personal_holds.append((ledger, ledger.reserve(kind, model, estimate)))
@@ -214,6 +215,7 @@ class ChatAPI:
         skip_budget: bool = False,
         allow_model_switch: bool = True,
         follow_redirects: bool = True,
+        timeout: float = 60,
     ):
         # 真实平台供应商入口：无持久账本配置即 fail closed；仅用户自带模型（BYOK）显式跳过平台账本
         self._skip_budget = skip_budget
@@ -227,7 +229,7 @@ class ChatAPI:
                 raise BudgetLedgerError(
                     "真实对话模型入口未配置持久预算账本（BUDGET_LEDGER_BACKEND/BUDGET_LEDGER_PATH/BUDGET_TOKEN_LIMIT），拒绝启动"
                 )
-        self._client_options = dict(api_key=api_key, base_url=base_url or None, timeout=60, max_retries=0)
+        self._client_options = dict(api_key=api_key, base_url=base_url or None, timeout=timeout, max_retries=0)
         from urllib.parse import urlsplit
 
         host = (urlsplit(base_url or "").hostname or "").lower().strip("[]")
@@ -235,7 +237,7 @@ class ChatAPI:
         if not follow_redirects:
             self.client = OpenAI(
                 **self._client_options,
-                http_client=httpx.Client(follow_redirects=False, timeout=60, trust_env=self._trust_env),
+                http_client=httpx.Client(follow_redirects=False, timeout=timeout, trust_env=self._trust_env),
             )
         else:
             self.client = OpenAI(**self._client_options)
@@ -300,11 +302,14 @@ class ChatAPI:
         output_cap: int,
         thinking_cap: int = 0,
     ):
-        if self._skip_budget:
-            return None, []
         estimate = estimate_chat_bound(
             messages, tools, output_cap=output_cap, thinking_cap=thinking_cap + self._thinking_cap(model)
         )
+        if self._skip_budget:
+            from app.services.assistant_quota import tenant_model_hold
+
+            holds = tenant_model_hold(kind, estimate)
+            return (holds[0][0] if holds else None), holds
         return reserve_for_channel(self.calls, self._budget, kind, model, estimate)
 
     @staticmethod
@@ -414,7 +419,7 @@ class ChatAPI:
                 release_for_channel(record, guard, reservation, reason=record.get("error_type", "not_dispatched"))
 
     def tool_turn(self, messages: list[dict], tools: list[dict], *, allow_tools: bool = True,
-                  output_cap: int = _CHAT_OUTPUT_CAP) -> dict:
+                  output_cap: int = _CHAT_OUTPUT_CAP, stream: bool = False) -> dict:
         check_cancelled()
         models = (
             _available_chat_models(self.model, getattr(self, "_quota_exhausted", ()))
@@ -423,7 +428,8 @@ class ChatAPI:
         )
         for index, model in enumerate(models):
             try:
-                return self._tool_turn_once(model, messages, tools, allow_tools=allow_tools, output_cap=output_cap)
+                return self._tool_turn_once(model, messages, tools, allow_tools=allow_tools, output_cap=output_cap,
+                                            **({"stream": True} if stream else {}))
             except Exception as exc:
                 switch = _is_per_model_budget_refusal(exc) or _is_provider_quota_exhausted(exc)
                 if not switch or index + 1 == len(models):
@@ -440,7 +446,7 @@ class ChatAPI:
                     }
                 )
 
-    def _tool_turn_once(self, model, messages, tools, *, allow_tools=True, output_cap=_CHAT_OUTPUT_CAP):
+    def _tool_turn_once(self, model, messages, tools, *, allow_tools=True, output_cap=_CHAT_OUTPUT_CAP, stream=False):
         guard, reservation = self._reserve("tool_chat", model, messages, tools, output_cap=output_cap)
         started = time.perf_counter()
         record = {"model": model, "status": "error", "usage": {}}
@@ -448,7 +454,7 @@ class ChatAPI:
         try:
             check_cancelled()
             dispatched = True
-            if live_model_stream():
+            if stream or live_model_stream():
                 result = self._stream_tool_turn(model, messages, tools, allow_tools, record, started, output_cap)
                 record["status"] = "ok"
                 return result

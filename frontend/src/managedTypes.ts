@@ -20,6 +20,7 @@ export type ManagedRoute = {
 };
 
 export type ManagedTopologyData = {
+  http?: ManagedHttpStats;
   state_hash?: string;
   routes?: ManagedRoute[];
   compose_services?: Record<string, string[]>;
@@ -118,6 +119,7 @@ export const MANAGED_STATES: Record<string, string> = {
   uncertain: '结果待核实',
   expired: '已过期',
   rejected: '已拒绝',
+  blocked: '已拦截',
 };
 
 export function managedStateLabel(value?: string) {

@@ -125,7 +125,7 @@ test('v2.1 首页下钻、四种助手形态与访客只读态', async ({browser
   await expect(chat).toContainText('已采集站点实时证据',{timeout:20000});
   await expect(chat.getByText('已完成',{exact:true})).toBeVisible({timeout:25000});
   await chat.getByText(/执行过程/).click();
-  await expect(chat.getByText(/get_host_metrics/).first()).toBeVisible();
+  await expect(chat.getByText('已加载站点热状态与运维须知')).toBeVisible();
 
   await page.getByRole('button',{name:/钉选右侧/}).click({timeout:8000});
   await expect(page.locator('.assistant-surface.is-pinned')).toBeVisible();

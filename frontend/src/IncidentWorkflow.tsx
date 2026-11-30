@@ -11,13 +11,46 @@ const states:Record<string,string>={pending:'待发送',sending:'发送中',sent
 const retryable=['failed','skipped','unknown'];
 const sources:Record<string,string>={nginx_access:'Nginx 访问日志',nginx_error:'Nginx 错误日志'};
 
+export function RunbookButton({id,readOnly,sop=false}:{id:string;readOnly:boolean;sop?:boolean}) {
+  const {message}=App.useApp();
+  const [draft,setDraft]=useState<{title:string;markdown:string}>();
+  const [busy,setBusy]=useState('');
+  const [published,setPublished]=useState(false);
+  const root=`/api/managed/incidents/${id}/runbook`;
+  async function editDraft() {
+    setBusy('draft');
+    try{setDraft(await api(root));}
+    catch(error){message.error((error as Error).message);}
+    finally{setBusy('');}
+  }
+  async function publish() {
+    if(!draft)return;
+    setBusy('publish');
+    try{
+      await post(root,draft);
+      setDraft(undefined);setPublished(true);message.success('手册版本已提交入库并绑定本站点');
+      window.dispatchEvent(new Event('opspilot:workspace-changed'));
+    } catch(error){message.error((error as Error).message);}
+    finally{setBusy('');}
+  }
+  return <>
+    <Button disabled={readOnly} loading={busy==='draft'} onClick={()=>void editDraft()}>{sop?'生成 SOP 并入库':'生成 Runbook 草稿'}</Button>
+    {published&&<Link to="/knowledge?tab=private">查看入库进度</Link>}
+    <Modal title="编辑 Runbook 草稿" open={!!draft} onCancel={()=>setDraft(undefined)} onOk={()=>void publish()}
+      okText="确认发布" confirmLoading={busy==='publish'} okButtonProps={{disabled:readOnly||!draft?.title.trim()||!draft?.markdown.trim()}}>
+      {draft&&<div className="page-stack"><label>手册标题<Input aria-label="手册标题" value={draft.title} maxLength={200}
+        onChange={event=>setDraft({...draft,title:event.target.value})}/></label>
+        <label>Markdown 正文<Input.TextArea aria-label="手册正文" rows={10} maxLength={16000}
+          value={draft.markdown} onChange={event=>setDraft({...draft,markdown:event.target.value})}/></label></div>}
+    </Modal>
+  </>;
+}
+
 export default function IncidentWorkflow({incident,readOnly}:{incident:ManagedIncident;readOnly:boolean}) {
   const {message,modal}=App.useApp(),{open}=useAssistant();
   const [snapshot,setSnapshot]=useState<IncidentSnapshot>();
   const [snapshotError,setSnapshotError]=useState('');
-  const [draft,setDraft]=useState<{title:string;markdown:string}>();
   const [busy,setBusy]=useState('');
-  const [latest,setLatest]=useState('');
   const root=`/api/managed/incidents/${incident.id}`;
   const link=`site=${encodeURIComponent(incident.site_id)}&incident=${encodeURIComponent(incident.id)}`;
   useEffect(()=>{
@@ -33,20 +66,6 @@ export default function IncidentWorkflow({incident,readOnly}:{incident:ManagedIn
     setBusy(phase);
     try{await post(root+`/notifications/${phase}/retry`);message.success('已加入通知队列');}
     catch(error){message.error((error as Error).message);}
-    finally{setBusy('');}
-  }
-  async function editDraft() {
-    setBusy('draft');
-    try{setDraft(await api(root+'/runbook'));}
-    catch(error){message.error((error as Error).message);}
-    finally{setBusy('');}
-  }
-  async function publish() {
-    setBusy('publish');
-    try{
-      await post(root+'/runbook',draft);
-      setDraft(undefined);setLatest('手册版本已提交入库并绑定本站点，入库完成后可被助手引用。');
-    } catch(error){message.error((error as Error).message);}
     finally{setBusy('');}
   }
   return <div className="page-stack">
@@ -81,17 +100,8 @@ export default function IncidentWorkflow({incident,readOnly}:{incident:ManagedIn
         </Space>)}
       </div>}
     </Card>
-    {incident.status==='resolved'&&!readOnly&&<Card title="复盘手册" extra={<Button
-      loading={busy==='draft'} onClick={()=>void editDraft()}>生成 Runbook 草稿</Button>}>
-      {latest?<Alert type="success" title={latest}/>:<span className="muted">可将已复测的故障整理为本站点手册。</span>}
-      {latest&&<Link to="/knowledge?tab=private">查看私人手册</Link>}
+    {incident.status==='resolved'&&<Card title="复盘手册" extra={<RunbookButton id={incident.id} readOnly={readOnly}/>}>
+      <Link to="/knowledge?tab=private">查看私人手册</Link>
     </Card>}
-    <Modal title="编辑 Runbook 草稿" open={!!draft} onCancel={()=>setDraft(undefined)} onOk={()=>void publish()}
-      okText="确认发布" confirmLoading={busy==='publish'} okButtonProps={{disabled:!draft?.title.trim()||!draft?.markdown.trim()}}>
-      {draft&&<div className="page-stack"><label>手册标题<Input aria-label="手册标题" value={draft.title} maxLength={200}
-        onChange={event=>setDraft({...draft,title:event.target.value})}/></label>
-        <label>Markdown 正文<Input.TextArea aria-label="手册正文" rows={10} maxLength={16000}
-          value={draft.markdown} onChange={event=>setDraft({...draft,markdown:event.target.value})}/></label></div>}
-    </Modal>
   </div>;
 }

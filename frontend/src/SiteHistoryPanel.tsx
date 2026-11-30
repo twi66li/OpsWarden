@@ -12,11 +12,11 @@ type Sources = { selected: string[]; available: string[]; agent_accessible: bool
 
 const metrics = [['cpu_pct', 'CPU'], ['mem_pct', '内存'], ['disk_pct', '磁盘']] as const;
 
-export default function SiteHistoryPanel({root}: {root: string}) {
+export default function SiteHistoryPanel({root,initial='log'}: {root: string;initial?:'log'|'metric'}) {
   const {message} = App.useApp();
   const [sources, setSources] = useState<Sources>();
   const [selected, setSelected] = useState<string[]>([]);
-  const [kind, setKind] = useState<'log' | 'metric' | 'gap'>('log');
+  const [kind, setKind] = useState<'log' | 'metric' | 'gap'>(initial);
   const [path, setPath] = useState(''), [keyword, setKeyword] = useState('');
   const [source, setSource] = useState(''), [status, setStatus] = useState<number | null>(null);
   const [hours, setHours] = useState(2), [until, setUntil] = useState('');

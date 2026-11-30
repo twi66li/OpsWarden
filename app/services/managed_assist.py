@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from threading import Event
 from typing import TypedDict
 
@@ -12,7 +13,10 @@ from app.db.base import SessionLocal
 from app.executor import NodeUnavailable
 from app.executor.wss import executor
 from app.services.assistant_quota import model_allowance
+from app.services.budget import BudgetExceededError
 from app.services.custom_model import active_llm, custom_llm_context, load_tenant_model
+from app.services.managed_context import hot_state
+from app.services.managed_guardrails import settings_view
 from app.services.managed_tools import read_tool, untrusted_evidence
 from app.services.run_service import capture_run
 from app.services.support_evidence import redact
@@ -36,16 +40,19 @@ async def stream(container, user, site_id, question, *, evidence=None, profile=N
         def add(self, kind, detail):
             if kind == "model_call":
                 usage = detail.get("usage") or {}
-                steps.append({"type": kind, "status": detail.get("status"),
-                              "usage": {"total_tokens": usage.get("total_tokens")}})
+                steps.append({"type": kind, "status": detail.get("status"), "model": detail.get("model"),
+                              "usage": {"total_tokens": usage.get("total_tokens"),
+                                        "prompt_tokens_details": usage.get("prompt_tokens_details")}})
 
     trace = Trace()
 
     async def read(action):
         try:
-            return await executor.execute_readonly(user.tenant_id, site_id, action, {})
+            start = time.perf_counter()
+            result = await executor.execute_readonly(user.tenant_id, site_id, action, {})
+            return result, "ok", round((time.perf_counter() - start) * 1000)
         except NodeUnavailable:
-            return {}
+            return {}, "unavailable", round((time.perf_counter() - start) * 1000)
 
     async def collect(_state):
         if snapshot:
@@ -54,10 +61,18 @@ async def stream(container, user, site_id, question, *, evidence=None, profile=N
             profile_data = profile or {}
             return {"evidence": {"metrics": {}, "http": {}, "topology": {},
                                  "demo_samples": profile_data.get("probe_history", [])[-12:]}}
-        metrics, stats, topology = await asyncio.gather(*(
-            read(action) for action in ("get_host_metrics", "query_nginx_slow_summary", "inspect_site_topology")
-        ))
-        return {"evidence": {"metrics": metrics, "http": stats, "topology": topology}}
+        hot = await asyncio.to_thread(hot_state, user.tenant_id, site_id)
+        evidence = {"hot_state": hot, "metrics": hot.get("host_metrics", {})}
+        calls = []
+        if hot.get("wss_online"):
+            names = (("http", "query_nginx_slow_summary"), ("topology", "inspect_site_topology"))
+            results = await asyncio.gather(*(read(action) for _, action in names))
+            for (key, action), (data, status, elapsed) in zip(names, results, strict=True):
+                evidence[key] = data
+                calls.append({"type": "tool", "name": action, "status": status, "elapsed_ms": elapsed,
+                              "summary": "读取绑定站点证据" if status == "ok" else "节点未返回可用证据",
+                              "data": untrusted_evidence(data)[:4000]})
+        return {"evidence": evidence, "steps": calls}
 
     def analyze(state):
         evidence = state["evidence"]
@@ -97,6 +112,7 @@ async def stream(container, user, site_id, question, *, evidence=None, profile=N
         try:
             with SessionLocal() as db:
                 config = None if user.is_guest else load_tenant_model(db, user.tenant_id)
+                rounds = settings_view(db, user.tenant_id)["max_diagnosis_rounds"]
             with model_allowance(user.user_id, user.tenant_id), custom_llm_context(config), capture_run(trace):
                 llm = active_llm(container)
                 if not hasattr(llm, "_api"):
@@ -104,15 +120,19 @@ async def stream(container, user, site_id, question, *, evidence=None, profile=N
                 names = ("search_runbook",) if user.is_guest or snapshot else (*NODE_TOOLS, "search_runbook")
                 output = run_tool_loop(
                     redact(question)["text"], llm._api, execute,
-                    system_prompt=prompt, tool_names=names, timeout=17,
+                    system_prompt=prompt, tool_names=names, timeout=17, max_rounds=rounds,
                 )
             answer = output["answer"]
             if answer.strip().startswith("{"):
                 answer = json.loads(answer).get("summary", "")
             return {"answer": prefix + str(answer), "steps": [
-                {"type": "tool", "name": item["name"], "summary": item["result"].get("summary", "")}
+                {"type": "tool", "name": item["name"], "summary": item["result"].get("summary", ""),
+                 "status": item["result"].get("status"), "elapsed_ms": item.get("duration_ms"),
+                 "data": str(item["result"].get("data", ""))[:4000]}
                 for item in output["tool_events"] if item["executed"]
             ]}
+        except BudgetExceededError:
+            return {"answer": prefix + "今日模型额度不足，已停止模型推理。"}
         except Exception:
             return {"answer": prefix + "模型暂不可用。可对照上游应用耗时和主机资源水位。"}
 
@@ -128,8 +148,11 @@ async def stream(container, user, site_id, question, *, evidence=None, profile=N
         async for event in builder.compile().astream({}, stream_mode="updates"):
             if "collect" in event:
                 if not user.is_guest and not snapshot:
-                    for name in ("get_host_metrics", "query_nginx_slow_summary", "inspect_site_topology"):
-                        yield {"type": "tool", "name": name, "summary": "已请求绑定站点的只读证据"}
+                    hot = event["collect"]["evidence"]["hot_state"]
+                    yield {"type": "phase", "status": "ok" if hot.get("wss_online") else "unavailable",
+                           "message": "已加载站点热状态与运维须知" if hot.get("wss_online") else "节点离线，使用已落库证据"}
+                    for step in event["collect"].get("steps", []):
+                        yield step
                 yield {"type": "evidence", "data": event["collect"]["evidence"]}
                 yield {"type": "phase", "message": "正在分析已取得的证据"}
             if "analyze" in event:

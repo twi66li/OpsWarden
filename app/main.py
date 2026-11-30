@@ -197,6 +197,9 @@ class WorkspaceFiles(StaticFiles):
             "aiops",
             "observability",
             "events",
+            "nodes",
+            "alerts",
+            "backups",
         }:
             raise HTTPException(status_code=404)
         response = await super().get_response("index.html", scope)

@@ -7,6 +7,7 @@ import type { Hit, SupportEntry } from './types';
 import Knowledge from './Knowledge';
 import ScenarioGuides from './ScenarioGuides';
 import RetrievalLab from './RetrievalLab';
+import HybridDebug from './HybridDebug';
 
 interface Article { doc_id: string; title: string; product: string; applicable_version: string; checked_at: string; url: string; content: string }
 export default function OfficialLibrary({onSource,assist}: {onSource: (hit: Hit) => void;assist:(entry:SupportEntry)=>void}) {
@@ -24,6 +25,7 @@ export default function OfficialLibrary({onSource,assist}: {onSource: (hit: Hit)
         <div className="card-actions"><Button onClick={() => onSource({chunk_id: '', doc_id: a.doc_id, doc_title: a.title, text: a.content, parent_text: a.content,
           source: a.url, source_kind: 'official', applicable_version: a.applicable_version, checked_at: a.checked_at})}>阅读指南与来源</Button><Button type="primary" onClick={()=>assist({workflow:"consult",question:`请解释「${a.title}」（适用版本：${a.applicable_version}）的关键检查方法和适用条件。我还未提交本次故障证据。`})}>询问这份指南</Button></div>
       </Card>)}</div>
-    </>}, {key: 'private', label: '我的网站手册（可选）', children: <Knowledge onSource={onSource} canWrite personal initialId={docId} opened={id=>navigate('/knowledge/'+id+'?tab=private')}/>}, {key:'retrieval',label:'测试资料检索',children:<RetrievalLab onSource={onSource}/>}]} />
+    </>}, {key: 'private', label: '文档与父子切片', children: <Knowledge onSource={onSource} canWrite personal initialId={docId} opened={id=>navigate('/knowledge/'+id+'?tab=private')}/>}, {key:'retrieval',label:'测试资料检索',children:<RetrievalLab onSource={onSource}/>},
+    {key:'hybrid',label:'混合检索调试',children:<HybridDebug/>}]} />
   </div>;
 }

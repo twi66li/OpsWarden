@@ -24,6 +24,7 @@ function AssistantAvatar({size = 30}: {size?: number}) {
 
 const conversations = '/api/assistant/conversations';
 type Thread = {id: string; title: string; created_at?: string; read_only?: boolean};
+type TraceStep = {at:string; label:string; tool?:boolean; status?:string; duration?:number; evidence?:string};
 type DiagnoseOut = {
   case: PersonalCase;
   workflow: Workflow;
@@ -83,7 +84,7 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
   const [analyzeOnly, setAnalyzeOnly] = useState(guest);
   const [telemetry, setTelemetry] = useState(guest);
   const [attachment, setAttachment] = useState<string>();
-  const [trace, setTrace] = useState<string[]>([]);
+  const [trace, setTrace] = useState<TraceStep[]>([]);
   const [traceStatus, setTraceStatus] = useState('已完成');
   const [liveEvidence, setLiveEvidence] = useState<unknown>(null);
   const selectedSite = boundSite || (guest ? sites[0]?.id : undefined);
@@ -131,14 +132,19 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
     else if(request?.siteId)setTelemetry(true);
   },[request,guest]);
 
-  function addTrace(value?: string) {
-    if(value)setTrace(previous=>previous.at(-1)===value?previous:[...previous.slice(-11),value]);
+  function addTrace(event: AgentEvent & {data?:unknown}) {
+    const label=event.type==='phase'?event.message:[event.name,event.summary].filter(Boolean).join(' · ');
+    if(!label)return;
+    const evidence=typeof event.data==='string'?event.data:
+      typeof event.result?.data==='string'?event.result.data:undefined;
+    setTrace(previous=>[...previous.slice(-23),{at:event.at||new Date().toISOString(),label,
+      tool:event.type==='tool',status:event.status||String(event.result?.status||''),
+      duration:event.elapsed_ms??event.duration_ms,evidence}]);
   }
 
   function events(event: AgentEvent) {
     if (event.run_id) setRunId(event.run_id);
-    if (event.type === 'phase') addTrace(event.message);
-    if (event.type === 'tool_start' || event.type === 'tool') addTrace(event.name);
+    if (event.type === 'phase' || event.type === 'tool') addTrace(event);
     if (event.type === 'answer_reset') setDraft('');
     if (event.type === 'token') setDraft(previous => previous + (event.delta || ''));
     if (event.type === 'error') {setTraceStatus('未完成');setError(event.message || '回复失败，请稍后重试');}
@@ -210,7 +216,7 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
       ? retry.current : {id: newRequestId(), text, evidence:attachment, snapshotId, direct: model};
     retry.current = turn;
     setBusy(true); setError(''); setDraft(''); setRunId(''); setPending(text); setQuestion('');
-    setTrace(['请求已提交']);setTraceStatus('运行中');setLiveEvidence(null);
+    setTrace([{at:new Date().toISOString(),label:'请求已提交'}]);setTraceStatus('运行中');setLiveEvidence(null);
     try {
       const threadId = guest ? undefined : await ensureThread(text, signal);
       if (signal.aborted) return;
@@ -218,8 +224,7 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
         let answer = '';
         let hits: Hit[] | undefined;
         await streamSiteAssist(selectedSite, text, threadId, turn.id, event=>{
-          if(event.type==='phase')addTrace(event.message);
-          if(event.type==='tool')addTrace([event.name,event.summary].filter(Boolean).join(' · '));
+          if(event.type==='phase'||event.type==='tool')addTrace(event);
           if(event.type==='evidence')setLiveEvidence(event.data);
           if(event.type==='retrieval')hits=event.hits;
           if(event.type==='token'){answer+=event.text || '';setDraft(answer);}
@@ -351,14 +356,24 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
   }
 
   function stop() {
-    if(runId){void post('/api/agent/runs/'+runId+'/cancel').then(()=>setTraceStatus('已中止')).catch(e=>setError(e.message));return;}
+    if(runId)void post('/api/agent/runs/'+runId+'/cancel').catch(e=>setError(e.message));
     controller.current?.abort();setTraceStatus('已中止');setBusy(false);setPending('');setDraft('');
   }
   const working = busy || !!diagCaseId;
   const pasteLooksLikeLog = !analyzeOnly && !working && looksLikeLog(question);
   const lastAnswer = messages.map(item=>item.role).lastIndexOf('assistant');
+  const traceDuration = trace.length ? Math.max(0,Date.parse(trace.at(-1)!.at)-Date.parse(trace[0].at)) : 0;
   const traceCard = trace.length>0 && <div className="assistant-trace">
-    <details><summary><Tag>{traceStatus}</Tag><span>执行过程 · {trace.at(-1)}</span></summary><ol>{trace.map((step,index)=><li key={index}>{step}</li>)}</ol></details>
+    <details><summary><Tag color={traceStatus==='运行中'?'processing':traceStatus==='已完成'?'success':'warning'}>{traceStatus}</Tag>
+      执行过程 · {(traceDuration/1000).toFixed(1)}s · {trace.filter(step=>step.tool).length} 次工具调用</summary>
+      <ol className="ops-trace-steps">{trace.map((step,index)=><li key={index}>
+        <time dateTime={step.at}>{new Date(step.at).toLocaleTimeString('zh-CN',{hour12:false})}</time>
+        <div>{step.tool?<details className="ops-trace-tool"><summary>{step.label}
+          {step.duration!==undefined&&` · ${Math.round(step.duration)}ms`}</summary>
+          {step.evidence?<pre className="evidence-lines">{step.evidence}</pre>:<span>本次没有返回证据正文</span>}</details>:step.label}
+          {step.status==='unavailable'&&<Tag color="warning">证据不可用</Tag>}</div>
+      </li>)}</ol>
+    </details>
     {busy&&<Button size="small" onClick={stop}>停止生成</Button>}
   </div>;
   const lastIndexByCase = new Map<string, number>();

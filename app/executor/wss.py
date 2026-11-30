@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from fastapi import WebSocket
 
 from app.executor import NodeExecutor, NodeUnavailable
+from app.services.managed_guardrails import check_dispatch
 
 READ_ACTIONS = {
     "get_host_metrics", "list_containers", "tail_log", "inspect_site_topology",
@@ -94,6 +95,8 @@ class WSSAgentExecutor(NodeExecutor):
             timeout = max(self.timeout, 50) if action in ("rollback_container", "restore_snapshot") else self.timeout
             async with asyncio.timeout(timeout):
                 async with node.send_lock:
+                    if approval is not None:
+                        await asyncio.to_thread(check_dispatch, tenant_id, site_id)
                     await node.socket.send_text(json.dumps(frame))
                 frame = await future
         except TimeoutError:

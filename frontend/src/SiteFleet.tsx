@@ -1,17 +1,18 @@
-import { Button, Card, Empty, Space, Tag } from 'antd';
+import { Button, Card, Empty, Progress, Space, Tag } from 'antd';
 import {
   AlertOutlined,
   ArrowRightOutlined,
-  CheckCircleOutlined,
   CloudServerOutlined,
   HeartOutlined,
   RobotOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
 import type { ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 import { formatTime } from './api';
 import type { ManagedHttpStats, ManagedIncident, ManagedNode } from './managedTypes';
 import type { ProbePoint } from './types';
+import { useControl, type Guardrails } from './controlState';
 
 export type FleetSite = {
   id: string;
@@ -19,6 +20,7 @@ export type FleetSite = {
   history: ProbePoint[];
   node?: ManagedNode;
   http?: ManagedHttpStats;
+  guardrails?: Guardrails;
 };
 
 function state(point: ProbePoint) {
@@ -44,6 +46,7 @@ export default function SiteFleet({
   onDetail,
   onOpenIncident,
   onAskSite,
+  onGuardrails,
   priority,
 }: {
   sites: FleetSite[];
@@ -53,6 +56,7 @@ export default function SiteFleet({
   onDetail: (siteId: string) => void;
   onOpenIncident?: (incidentId: string) => void;
   onAskSite?: (siteId: string, siteName: string) => void;
+  onGuardrails?: (siteId: string) => void;
   priority?: ReactNode;
 }) {
   const activeBySite = new Map<string, ManagedIncident>();
@@ -80,15 +84,6 @@ export default function SiteFleet({
       containerBroken ||
       (Boolean(latest) && state(latest!) === 'abnormal');
     const degraded = !abnormal && probeSlow;
-    const factors = [
-      uptime,
-      site.node?.provisioned ? (site.node.online ? 100 : 0) : null,
-      abnormal ? 0 : degraded ? 75 : 100,
-    ].filter((value): value is number => value !== null);
-    const score =
-      uptime === null && !site.node?.provisioned && !abnormal
-        ? null
-        : Math.round(factors.reduce((sum, value) => sum + value, 0) / factors.length);
     const healthy = !abnormal && !degraded && ((Boolean(latest) && state(latest!) === 'normal') || Boolean(site.node?.online));
     const verdict = activeIncident
       ? activeIncident.classification
@@ -113,7 +108,6 @@ export default function SiteFleet({
       uptime,
       abnormal,
       degraded,
-      score,
       healthy,
       activeIncident,
       containers,
@@ -124,8 +118,8 @@ export default function SiteFleet({
 
   const agentCount = rows.filter(site => site.node?.provisioned).length;
   const online = rows.filter(site => site.node?.online).length;
-  const pendingApprovals = incidents.filter(item => item.status === 'awaiting_approval').length;
-  const known = rows.flatMap(site => (site.score === null ? [] : [site.score]));
+  const control = useControl();
+  const pendingApprovals = control.pending_approvals ?? incidents.filter(item => item.status === 'awaiting_approval').length;
   const percent = (value: number | null) => (value === null ? '—' : `${value.toFixed(1)}%`);
 
   return (
@@ -133,40 +127,46 @@ export default function SiteFleet({
       <section className="fleet-kpis" aria-label="站点关键指标">
         {[
           {
-            label: '健康站点',
-            value: rows.filter(row => row.healthy).length,
-            sub: `共纳管 ${rows.length} 站 · ${rows.filter(row => row.degraded).length} 慢响应`,
-            icon: <CheckCircleOutlined />,
-            tone: 'ok',
-          },
-          {
-            label: '异常 / 待审批',
-            value: rows.filter(row => row.abnormal).length,
-            sub: pendingApprovals ? `${pendingApprovals} 笔自愈待审批` : '当前无挂起审批单',
-            icon: <WarningOutlined />,
-            tone: rows.some(row => row.abnormal) || pendingApprovals ? 'err' : 'ok',
-          },
-          {
             label: 'Node Agent 在线',
-            value: agentCount ? `${online}/${agentCount}` : '—',
-            sub: agentCount ? `在线率 ${percent((online / agentCount) * 100)} · 出站 WSS` : '未接入节点',
+            value: `${control.online ?? online}/${control.total ?? agentCount}`,
+            sub: '节点管理 · 出站 WSS',
             icon: <CloudServerOutlined />,
+            to: '/nodes',
             tone: agentCount && online < agentCount ? 'warn' : 'accent',
           },
           {
-            label: '综合运行健康度',
-            value: known.length ? `${Math.round(known.reduce((sum, value) => sum + value, 0) / known.length)}` : '—',
-            sub: '综合可用率、心跳与告警评估',
+            label: '待审批工单',
+            value: pendingApprovals,
+            sub: pendingApprovals ? `${pendingApprovals} 笔自愈待审批` : '当前无挂起审批单',
+            icon: <WarningOutlined />,
+            to: '/managed?view=incidents',
+            tone: rows.some(row => row.abnormal) || pendingApprovals ? 'err' : 'ok',
+          },
+          {
+            label: '知识库版本',
+            value: control.kb_version || '—',
+            sub: '当前可见的生效文档',
             icon: <HeartOutlined />,
+            to: '/knowledge?tab=hybrid',
+            tone: 'accent',
+          },
+          {
+            label: '今日 Token',
+            value: control.tokens?.toLocaleString() || '—',
+            sub: control.daily_token_limit ? `日额度 ${control.daily_token_limit.toLocaleString()}` : '查看模型账本',
+            icon: <RobotOutlined />,
+            to: '/aiops/config',
             tone: 'accent',
           },
         ].map((kpi, index) => (
-          <Card key={index} className={`fleet-kpi fleet-kpi-${index} is-${kpi.tone}`}>
+          <Link key={kpi.to} to={kpi.to} className="ops-kpi-link"><Card className={`fleet-kpi fleet-kpi-${index} is-${kpi.tone}`}>
             <span className="fleet-kpi-icon">{kpi.icon}</span>
             <span className="fleet-kpi-label">{kpi.label}</span>
             <strong className="mono">{kpi.value}</strong>
             <span className="fleet-kpi-sub mono">{kpi.sub}</span>
-          </Card>
+            {index===3&&!!control.daily_token_limit&&<Progress showInfo={false}
+              percent={Math.min(100,100*(control.tokens||0)/control.daily_token_limit)} size="small"/>}
+          </Card></Link>
         ))}
       </section>
 
@@ -221,6 +221,14 @@ export default function SiteFleet({
                   {row.abnormal ? '告警异常' : row.degraded ? '慢响应' : row.healthy ? '运行健康' : '待采样'}
                 </span>
               </div>
+
+              {row.guardrails&&<div className="ops-site-guardrails">
+                <Space wrap size={4}><Tag>{row.guardrails.autonomy_level}</Tag>
+                  {row.guardrails.mute_until&&Date.parse(row.guardrails.mute_until)>Date.now()&&<Tag color="gold">维护静默</Tag>}
+                  <Button type="link" size="small" onClick={e=>{e.stopPropagation();onGuardrails?.(row.id);}}>自治与静默</Button>
+                </Space>
+                {row.guardrails.ops_notes&&<p className="muted" title={row.guardrails.ops_notes}>{row.guardrails.ops_notes}</p>}
+              </div>}
 
               {/* 双通道实时状态条 */}
               <div className="ops-dual-channels mono">

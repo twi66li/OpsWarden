@@ -21,10 +21,14 @@ SUBJECTS = {"initial": "站点告警", "analysis": "研判更新", "recovery": "
 
 
 def enqueue(db, incident, phase, body):
+    from app.services.managed_guardrails import is_muted, site_policy
+
     if (incident.data or {}).get("stream_silenced"):
         return
     phases = [phase]
     site = db.get(WebsiteProfile, incident.site_id)
+    if site and (is_muted(site) or (phase != "initial" and site_policy(site)["autonomy_level"] == "L0")):
+        return
     if site and site.data.get("notification_webhook_enabled"):
         phases.append("webhook_" + phase)
     for name in phases:
@@ -49,6 +53,8 @@ def retry(db, incident_id, phase):
 
 
 def _claim(session_factory):
+    from app.services.managed_guardrails import is_muted
+
     now = _now()
     initial = aliased(IncidentNotification)
     with session_factory() as db:
@@ -72,6 +78,10 @@ def _claim(session_factory):
             db.commit()
             return None
         row, incident, site = found
+        if is_muted(site):
+            row.status, row.error, row.updated_at = "skipped", "维护静默", now
+            db.commit()
+            return None
         job = (row.incident_id, row.phase, row.attempts + 1, incident.tenant_id, site.id,
                str(site.data.get("name") or "站点"), row.body)
         claimed = db.execute(update(IncidentNotification).where(

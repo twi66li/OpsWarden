@@ -6,12 +6,13 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
+from pydantic import Field
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.api.schemas import DocumentIn, SearchIn
-from app.auth.deps import AuthUser, get_current_user, require_workspace_user
+from app.auth.deps import AuthUser, authenticated_user, get_current_user, require_workspace_user, workspace_viewer
 from app.container import get_container
 from app.db.base import SessionLocal, get_db, run_with_sqlite_retry
 from app.db.models import Document, DocumentChunk, DocumentParent, DocumentVersion, Tenant, User
@@ -20,7 +21,7 @@ from app.services.assistant_quota import check_upload, model_allowance
 from app.services.budget import BudgetExceededError
 from app.services.cache import check_rate_limit
 from app.services.ingestion_service import enqueue
-from app.services.knowledge_access import personal_namespace, readable_namespaces
+from app.services.knowledge_access import kb_fingerprint, personal_namespace, readable_namespaces
 
 router = APIRouter(prefix="/api/kb", tags=["knowledge-base"])
 UPLOADS_PER_MINUTE = 10
@@ -391,3 +392,45 @@ def search(body: SearchIn, user: AuthUser = Depends(require_retrieval_allowance)
             "bm25_titles": [c.doc_title for c in result.bm25_raw[:5]],
         },
     }
+
+
+class DebugSearchIn(SearchIn):
+    scope: str = Field(default="official", pattern=r"^(official|personal|workspace)$")
+    site_id: str | None = Field(default=None, max_length=64)
+
+
+@router.post("/debug-search")
+def debug_search(body: DebugSearchIn, user: AuthUser = Depends(authenticated_user), db: Session = Depends(get_db)):
+    from app.services.official_library import OFFICIAL_TENANT
+    from app.services.support_evidence import owned_site
+
+    container = get_container()
+    if not check_rate_limit(container.cache, f"kb-retrieval:{user.user_id}", RETRIEVALS_PER_MINUTE):
+        raise HTTPException(429, "资料检索过于频繁，请一分钟后重试")
+    viewer = workspace_viewer(user)
+    site = owned_site(db, viewer, body.site_id) if body.site_id else None
+    namespace = {"official": OFFICIAL_TENANT, "workspace": viewer.tenant_id,
+                 "personal": personal_namespace(viewer.user_id)}[body.scope]
+    query = db.query(Document.id, Document.active_version_id).filter(
+        Document.tenant_id == namespace, Document.deleted_at.is_(None))
+    if body.scope != "official":
+        query = query.filter(Document.created_by == viewer.user_id, Document.active_version_id.is_not(None))
+        if site is not None:
+            query = query.filter(Document.id.in_(site.data.get("doc_ids", [])))
+    versions = dict(query.all())
+    data = {"dense": [], "bm25": [], "final": [], "reranked": False, "cache_hit": False,
+            "latency_ms": 0, "kb_version": kb_fingerprint(db, viewer),
+            "cache_enabled": container.retriever.cache is not None and container.retriever.cache_ttl > 0,
+            "vector_backend": container.settings.vector_store_backend}
+    if not versions:
+        return data
+    try:
+        with model_allowance(user.user_id, user.tenant_id):
+            result = container.retriever.retrieve(db, namespace, body.query, top_k=body.top_k, log=False,
+                                                  active_versions=versions)
+    except BudgetExceededError as exc:
+        raise HTTPException(429, str(exc)) from exc
+    data.update(dense=[hit.to_dict() for hit in result.dense_raw[:body.top_k]],
+                bm25=[hit.to_dict() for hit in result.bm25_raw[:body.top_k]], final=[hit.to_dict() for hit in result.hits],
+                reranked=result.reranked, cache_hit=result.cache_hit, latency_ms=round(result.latency_ms, 1))
+    return data

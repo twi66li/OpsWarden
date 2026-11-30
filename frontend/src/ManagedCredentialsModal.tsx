@@ -14,7 +14,7 @@ import {
 import { api, copyText } from './api';
 import { MANAGED_API, type TenantCredentials } from './managedTypes';
 
-const SYSTEMD_UNIT_TEMPLATE = `[Unit]
+export const SYSTEMD_UNIT_TEMPLATE = `[Unit]
 Description=OpsPilot Node Agent
 After=network-online.target docker.service
 Wants=network-online.target
@@ -40,7 +40,7 @@ WantedBy=multi-user.target`;
 
 const INSTALL_CMD_SNIPPET = `sudo sh node_agent/scripts/install.sh`;
 
-function formatAgentYaml(rawJson: string): string {
+export function formatAgentYaml(rawJson: string): string {
   try {
     const parsed = JSON.parse(rawJson) as {
       site_id?: string;

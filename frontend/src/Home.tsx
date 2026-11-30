@@ -43,6 +43,8 @@ import ProbeTrendChart from './ProbeTrendChart';
 import StatusTag, { SeverityTag } from './StatusTag';
 import PageHero from './PageHero';
 import SiteFleet, {type FleetSite} from './SiteFleet';
+import AgentOnboardingWizard,{GuardrailPanel} from './AgentOnboardingWizard';
+import {useControl} from './controlState';
 import { useAssistant } from './assistantContext';
 import { AgentConfigModal, RemoteLogsModal, TenantCredentialsModal } from './ManagedCredentialsModal';
 import { SiteTopologyGraph, SlowRoutesBarList } from './SiteTopologyView';
@@ -116,6 +118,9 @@ export default function Home({
   const [detailsOpen,setDetailsOpen]=useState(false);
 
   const [registerOpen, setRegisterOpen] = useState(false);
+  const [wizardOpen,setWizardOpen]=useState(false);
+  const [guardSite,setGuardSite]=useState<string>();
+  const guard=useControl();
   const [credentialsOpen, setCredentialsOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [agentConfig, setAgentConfig] = useState('');
@@ -418,7 +423,8 @@ export default function Home({
     <div className="v2-workbench operations-dashboard">
       <PageHero title="运行态势" icon={<DashboardOutlined/>} description="查看站点可用率、节点状态与待处理故障。"
         actions={<Space wrap><Button icon={<RobotOutlined/>} onClick={()=>openAssistant({siteId,telemetry:!!siteId})}>打开助手</Button>
-          <Button className="desktop-pin" onClick={openPin}>{pinned?'恢复抽屉':'钉选助手'}</Button></Space>}/>
+          <Button className="desktop-pin" onClick={openPin}>{pinned?'恢复抽屉':'钉选助手'}</Button>
+          <Button type="primary" icon={<PlusOutlined/>} disabled={!canWrite} onClick={()=>setWizardOpen(true)}>接入新服务器</Button></Space>}/>
       {/* 1. 顶部全局站点指挥栏 */}
       <section className="v2-command-bar" aria-label="站点总控栏">
         <div className="v2-command-left">
@@ -534,6 +540,7 @@ export default function Home({
         selectedSiteId={siteId}
         onSelectSite={id=>setSiteId(id)}
         onDetail={id=>{setSiteId(id);setDetailsOpen(true);}}
+        onGuardrails={setGuardSite}
         onOpenIncident={incId=>navigate(`/managed?incident=${incId}`)}
         onAskSite={(id,name)=>openAssistant({siteId:id,telemetry:true,question:`请结合当前指标与日志，帮我快速巡检 ${name} 的运行状态与隐患。`})}
         priority={<>
@@ -577,7 +584,7 @@ export default function Home({
                         <Button
                           type="primary"
                           danger
-                          disabled={!canWrite}
+                          disabled={!canWrite||guard.global_readonly}
                           onClick={() =>
                             modal.confirm({
                               title: '批准此受控自愈动作？',
@@ -590,7 +597,7 @@ export default function Home({
                           批准修复（含防漂移预检）
                         </Button>
                       </Tooltip>
-                      <Button disabled={!canWrite} onClick={() => void decideTicket(featuredIncident.ticket!, false)}>
+                      <Button disabled={!canWrite||guard.global_readonly} onClick={() => void decideTicket(featuredIncident.ticket!, false)}>
                         拒绝
                       </Button>
                     </>
@@ -608,7 +615,7 @@ export default function Home({
               <Space wrap>
                 {featuredIncident.kind === 'application' && featuredIncident.status === 'open' && (
                   <Tooltip title={!canWrite ? '访客不可发起修复提案' : undefined}>
-                    <Button type="primary" disabled={!canWrite} onClick={() => setProposalOpen(true)}>
+                    <Button type="primary" disabled={!canWrite||guard.global_readonly} onClick={() => setProposalOpen(true)}>
                       发起受控自愈提案
                     </Button>
                   </Tooltip>
@@ -630,6 +637,16 @@ export default function Home({
         title="Agent 离线" description={fleet.filter(site=>site.node?.provisioned&&!site.node.online).map(site=>site.name).join('、')}
         action={<Button onClick={()=>{const offline=fleet.find(site=>site.node?.provisioned&&!site.node.online);if(offline){setSiteId(offline.id);setDetailsOpen(true);}}}>查看站点</Button>}/>}
       </>}/>}
+
+      {!!activity.length&&<Card size="small" title="最近运维动态"
+        extra={<Button type="link" onClick={()=>navigate('/events')}>查看事件中心</Button>}>
+        <div className="v2-activity-list">
+          {activity.slice(0,5).map(item=><div className="v2-activity-row" key={item.id}>
+            <Tag>{item.siteName}</Tag><strong>{item.detail.title||item.detail.label||activityLabels[item.kind]||item.kind}</strong>
+            <time>{formatTime(item.at)}</time>
+          </div>)}
+        </div>
+      </Card>}
 
       {/* 3. 首屏直显：当前选中站点的交互式拓扑图 + 慢接口耗时拆解 */}
       {!loadingSites && currentSite && (
@@ -1217,6 +1234,11 @@ export default function Home({
       </Modal>
 
       <AgentConfigModal config={agentConfig} onClose={() => setAgentConfig('')} />
+      {wizardOpen&&<AgentOnboardingWizard close={()=>setWizardOpen(false)}
+        completed={id=>{setWizardOpen(false);setSiteId(id);void loadWorkspace();}}/>}
+      {guardSite&&<Modal title="站点自治与静默" open onCancel={()=>setGuardSite(undefined)} footer={null}>
+        <GuardrailPanel siteId={guardSite} readOnly={!canWrite}/>
+      </Modal>}
       <TenantCredentialsModal open={credentialsOpen} onClose={() => setCredentialsOpen(false)} readOnly={!canWrite} />
       <RemoteLogsModal
         open={logsOpen}

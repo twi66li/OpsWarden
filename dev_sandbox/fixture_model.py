@@ -38,10 +38,20 @@ async def complete(request: Request):
             break
     response_message = {"role": "assistant", "content": json.dumps(result, ensure_ascii=False)}
     finish = "stop"
-    if not tool_results and any(tool.get("function", {}).get("name") == "search_runbook" for tool in body.get("tools", [])):
+    available = {tool.get("function", {}).get("name") for tool in body.get("tools", [])}
+    question = (messages[-1].get("content") or "") if messages else ""
+    selected = None
+    args = {}
+    if "opspilot_check" in available:
+        selected = "opspilot_check"
+    elif "query_metric_trend" in available and "趋势" in question:
+        selected, args = "query_metric_trend", {"window": "2h"}
+    elif "search_runbook" in available:
+        selected, args = "search_runbook", {"query": "Nginx 502 upstream Docker", "top_k": 3}
+    if selected and not tool_results and body.get("tool_choice") != "none":
         response_message = {"role": "assistant", "content": None, "tool_calls": [{
-            "id": "fixture-runbook", "type": "function",
-            "function": {"name": "search_runbook", "arguments": json.dumps({"query": "Nginx 502 upstream Docker", "top_k": 3})},
+            "id": "fixture-tool", "type": "function",
+            "function": {"name": selected, "arguments": json.dumps(args)},
         }]}
         finish = "tool_calls"
     usage = {"prompt_tokens": 50, "completion_tokens": 25, "total_tokens": 75}

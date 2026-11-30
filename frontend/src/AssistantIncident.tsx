@@ -2,10 +2,13 @@ import { useEffect, useState } from 'react';
 import { App, Button, Card, Space, Tag, Typography } from 'antd';
 import { Link } from 'react-router-dom';
 import { api, post } from './api';
+import { useControl } from './controlState';
+import { RunbookButton } from './IncidentWorkflow';
 import { MANAGED_ACTIONS, managedStateColor, managedStateLabel, type ManagedIncident, type ManagedTicket } from './managedTypes';
 
 export default function AssistantIncident({id, readOnly}: {id: string; readOnly: boolean}) {
   const {modal, message} = App.useApp();
+  const readonlyGuard=useControl().global_readonly;
   const [incident, setIncident] = useState<ManagedIncident>();
   const [error, setError] = useState('');
   useEffect(()=>{
@@ -34,10 +37,12 @@ export default function AssistantIncident({id, readOnly}: {id: string; readOnly:
       <Space wrap><Tag color={managedStateColor(ticket.status)}>{managedStateLabel(ticket.status)}</Tag>{MANAGED_ACTIONS[ticket.action] || ticket.action}</Space>
       <div className="assistant-state-hash"><Typography.Text code>{ticket.expected_state_hash}</Typography.Text></div>
       {ticket.status==='pending'&&<Space wrap>
-        <Button type="primary" disabled={readOnly} onClick={()=>modal.confirm({title:'批准此修复动作？',okText:'确认批准',onOk:()=>decide(true)})}>批准修复</Button>
-        <Button disabled={readOnly} onClick={()=>void decide(false)}>拒绝</Button>
+        {readonlyGuard&&<Tag color="gold">全局只读急停</Tag>}
+        <Button type="primary" disabled={readOnly||readonlyGuard} onClick={()=>modal.confirm({title:'批准此修复动作？',okText:'确认批准',onOk:()=>decide(true)})}>批准修复</Button>
+        <Button disabled={readOnly||readonlyGuard} onClick={()=>void decide(false)}>拒绝</Button>
       </Space>}
       {!!ticket.result?.trace?.length&&<details><summary>查看复测与回滚轨迹</summary><pre className="evidence-lines">{JSON.stringify(ticket.result.trace,null,2)}</pre></details>}
     </>}
+    {incident.status==='resolved'&&<RunbookButton id={id} readOnly={readOnly} sop/>}
   </Card>;
 }

@@ -31,6 +31,7 @@ class CustomModelConfig:
     endpoint: str
     model: str
     api_key: str = field(default="", repr=False)
+    fallback: CustomModelConfig | None = field(default=None, repr=False)
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -123,7 +124,7 @@ def parse_custom_model_headers(request: Request, *, allow_loopback: bool) -> Cus
 def build_custom_llm(config: CustomModelConfig):
     from app.agent.llm import OpenAIChatLLM
 
-    return OpenAIChatLLM(
+    llm = OpenAIChatLLM(
         api_key=config.api_key or "sk-local-custom-model",
         base_url=config.endpoint,
         model=config.model,
@@ -132,19 +133,83 @@ def build_custom_llm(config: CustomModelConfig):
         allow_model_switch=False,
         follow_redirects=False,
     )
+    if config.fallback:
+        llm._api = FallbackAPI(llm._api, build_custom_llm(config.fallback)._api)
+    return llm
 
 
-def load_tenant_model(db, tenant_id: str) -> CustomModelConfig | None:
+class FallbackAPI:
+    def __init__(self, primary, fallback):
+        self.primary = primary
+        self.fallback = fallback
+        self.active = primary
+
+    def _call(self, name, *args, **kwargs):
+        from app.services.model_api import _is_provider_transient
+        from app.services.run_service import emit
+
+        try:
+            return getattr(self.active, name)(*args, **kwargs)
+        except Exception as exc:
+            if self.active is self.fallback or not _is_provider_transient(exc):
+                raise
+            self.active = self.fallback
+            emit("model_switch", {"from": self.primary.model, "to": self.fallback.model,
+                                  "cause": type(exc).__name__})
+            return getattr(self.fallback, name)(*args, **kwargs)
+
+    def chat(self, *args, **kwargs):
+        return self._call("chat", *args, **kwargs)
+
+    def tool_turn(self, *args, **kwargs):
+        return self._call("tool_turn", *args, **kwargs)
+
+
+MODEL_SCOPES = {"primary": "", "fallback": "fallback", "fast": "fast"}
+
+
+def load_tenant_model(db, tenant_id: str, role="primary", *, include_fallback=True) -> CustomModelConfig | None:
+    from app.config import get_settings
     from app.services.credentials import LLM_CREDENTIAL, read_credential
 
-    settings = read_credential(db, tenant_id, LLM_CREDENTIAL)
+    settings = read_credential(db, tenant_id, LLM_CREDENTIAL, MODEL_SCOPES[role])
     if settings is None:
         return None
     try:
-        endpoint = validate_custom_model_endpoint(settings["endpoint"])
+        endpoint = validate_custom_model_endpoint(
+            settings["endpoint"], allow_loopback=get_settings().app_env == "development")
     except (ValueError, OSError):
         raise HTTPException(503, "租户模型网关暂不可用") from None
-    return CustomModelConfig(endpoint, settings["model"], settings["api_key"])
+    fallback = None
+    if role == "primary" and include_fallback:
+        try:
+            fallback = load_tenant_model(db, tenant_id, "fallback")
+        except HTTPException as exc:
+            if exc.status_code != 503:
+                raise
+    return CustomModelConfig(endpoint, settings["model"], settings["api_key"], fallback)
+
+
+def self_check(config):
+    from app.services.model_api import ChatAPI
+
+    api = ChatAPI(config.api_key, config.endpoint, config.model, skip_budget=True,
+                  allow_model_switch=False, follow_redirects=False, timeout=12)
+    tool = {"type": "function", "function": {"name": "opspilot_check", "description": "Connection test",
+                                            "parameters": {"type": "object", "properties": {}}}}
+    started = time.perf_counter()
+    try:
+        reply = api.tool_turn([{"role": "user", "content": "Call opspilot_check once with empty arguments."}],
+                              [tool], output_cap=64, stream=True)
+        supported = any(call.get("function", {}).get("name") == "opspilot_check"
+                        for call in reply.get("tool_calls", []))
+        return {"connected": True, "tool_calling": supported,
+                "latency_ms": round((time.perf_counter() - started) * 1000)}
+    except Exception as exc:
+        return {"connected": False, "tool_calling": False,
+                "latency_ms": round((time.perf_counter() - started) * 1000), "error": type(exc).__name__}
+    finally:
+        api.client.close()
 
 
 @contextmanager

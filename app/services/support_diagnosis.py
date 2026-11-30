@@ -11,6 +11,8 @@ from app.db.models import SupportCase, WebsiteProfile
 from app.services.case_service import assert_editable, lock_case
 from app.services.evidence_checks import analyze_samples, compact_evidence, parse_time
 from app.services.maintenance_timeline import record_event
+from app.services.managed_context import hot_state
+from app.services.managed_guardrails import settings_view
 from app.services.managed_tools import read_tool, untrusted_evidence
 from app.services.run_service import agent_scope, check_cancelled, emit, push_live
 from app.services.support_report import SupportReport, report_output, validate_report
@@ -78,12 +80,14 @@ def run_personal(container, state):
     workflow = choose_workflow(state["question"], context, state.get("support_workflow", "auto"))
     site_id = context.get("site_id")
     node_tools = ()
+    rounds = None
     if site_id and workflow in ("diagnose", "review"):
         with container.db_session() as db:
             site = db.query(WebsiteProfile).filter_by(id=site_id, tenant_id=state["tenant_id"],
                                                      user_id=state["user_id"], deleted_at=None).first()
             if site and site.agent_token_hash:
                 node_tools = NODE_TOOLS
+                rounds = settings_view(db, state["tenant_id"])["max_diagnosis_rounds"]
     checks = analyze_samples(context)
     evidence = {item["id"]: item for item in context.get("evidence", [])} if workflow in ("diagnose", "review") else {}
     summaries, visible = [], {}
@@ -144,6 +148,8 @@ def run_personal(container, state):
         else {},
         "evidence": summaries,
     }
+    if node_tools:
+        context_text["managed_hot_state"] = untrusted_evidence(hot_state(state["tenant_id"], site_id))
     from app.agent.skills import effective_tools
     from app.services.custom_model import active_llm
 
@@ -190,6 +196,7 @@ def run_personal(container, state):
                 + json.dumps(context_text, ensure_ascii=False),
                 # 检索串行调用Embedding和Rerank，8秒不足以覆盖正常的两次网络等待。
                 max_tool_calls=3,
+                max_rounds=rounds,
                 timeout=max(30, container.settings.tool_timeout_seconds),
                 output_cap=3072 if node_tools else None,
             )

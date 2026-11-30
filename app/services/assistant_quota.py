@@ -19,6 +19,8 @@ _model_subject = ContextVar("assistant_model_subject", default=None)
 VISITOR_TOKEN_LIMIT = 50_000
 PUBLIC_TOKEN_LIMIT = 500_000
 UPLOAD_LIMIT = 10
+TENANT_METER_CAP = 2**31
+TENANT_METER_MODEL = "tenant-model"
 
 
 def day_window():
@@ -28,6 +30,34 @@ def day_window():
 
 def _day_scope(user_id, until):
     return f"assistant:{(until - timedelta(days=1)).date()}:{user_id}"
+
+
+def _tenant_scope(tenant_id, until):
+    return _day_scope("tenant:" + tenant_id, until)
+
+
+def tenant_usage(db, tenant_id):
+    _, until = day_window()
+    row = db.get(BudgetLedgerState, _tenant_scope(tenant_id, until))
+    data = {"actual": row.actual_tokens if row else 0, "unknown": row.unknown_tokens if row else 0,
+            "in_flight": row.in_flight_tokens if row else 0, "resets_at": until.isoformat()}
+    return {**data, "used": data["actual"] + data["unknown"] + data["in_flight"]}
+
+
+def tenant_model_hold(kind, estimate):
+    subject = _model_subject.get()
+    if subject is None or (subject[1] == VISITOR_TENANT and subject[0] != VISITOR_ID):
+        return []
+    from app.services.budget_pg import DatabaseBudgetLedger
+    from app.services.managed_guardrails import settings_view
+
+    _, tenant_id = subject
+    _, until = day_window()
+    with SessionLocal() as db:
+        limit = settings_view(db, tenant_id)["daily_token_limit"] or TENANT_METER_CAP
+    ledger = DatabaseBudgetLedger(scope=_tenant_scope(tenant_id, until), limit=limit,
+                                  model_limits={TENANT_METER_MODEL: TENANT_METER_CAP})
+    return [(ledger, ledger.reserve(kind, TENANT_METER_MODEL, estimate))]
 
 
 def _chat_limit(user):

@@ -26,6 +26,7 @@ import {
 } from '@ant-design/icons';
 import { Link } from 'react-router-dom';
 import { formatTime } from './api';
+import { useControl } from './controlState';
 import {
   MANAGED_ACTIONS,
   managedStateColor,
@@ -108,6 +109,8 @@ export default function ManagedIncidentDetail({
   onAskAssistant: () => void;
 }) {
   const { modal } = App.useApp();
+  const guard = useControl();
+  const locked = readOnly || guard.global_readonly;
   const [proposalForm] = Form.useForm();
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
   const ticket = incident?.ticket;
@@ -465,7 +468,7 @@ export default function ManagedIncidentDetail({
                 <div className="ops-approval-actions">
                   <Button
                     type="primary"
-                    disabled={readOnly}
+                    disabled={locked}
                     onClick={() =>
                       modal.confirm({
                         title: '批准此修复动作？',
@@ -477,7 +480,7 @@ export default function ManagedIncidentDetail({
                   >
                     批准修复
                   </Button>
-                  <Button disabled={readOnly} onClick={() => void onDecide(ticket, false)}>
+                  <Button disabled={locked} onClick={() => void onDecide(ticket, false)}>
                     拒绝
                   </Button>
                   <span className="muted">批准后签发 10 分钟单次 HMAC 令牌并下发 Node Agent</span>
@@ -538,7 +541,7 @@ export default function ManagedIncidentDetail({
               <Card size="small" title="手动发起白名单自愈审批">
                 <Form
                   form={proposalForm}
-                  disabled={readOnly}
+                  disabled={locked}
                   layout="inline"
                   initialValues={{ action: 'restart_container' }}
                   onFinish={values => void onPropose(values)}

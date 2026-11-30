@@ -3,6 +3,7 @@ import { Alert, App, Button, Card, Col, Descriptions, Form, Input, InputNumber, 
 import { Link } from 'react-router-dom';
 import { api, downloadFile, formatTime, post } from './api';
 import SiteHistoryPanel from './SiteHistoryPanel';
+import { useControl } from './controlState';
 import type { ManagedIncident } from './managedTypes';
 
 type Skill = {id: string; title: string; approval: boolean; needs_target: boolean; scheduled: boolean; rule: boolean};
@@ -174,9 +175,11 @@ function ScheduleEditor({root, skills, refresh}: {root: string; skills: Skill[];
   </Card>;
 }
 
-export default function SiteOperationsCenter({siteId, readOnly, incidents}: {
+export default function SiteOperationsCenter({siteId, readOnly, incidents, section}: {
   siteId: string; readOnly: boolean; incidents: ManagedIncident[];
+  section?: 'history'|'rules'|'skills'|'runs'|'schedules'|'backups';
 }) {
+  const {global_readonly:locked}=useControl();
   const {message, modal} = App.useApp();
   const root = '/api/managed/sites/' + siteId + '/operations';
   const [tab, setTab] = useState('history');
@@ -233,9 +236,7 @@ export default function SiteOperationsCenter({siteId, readOnly, incidents}: {
         {['failed', 'interrupted'].includes(row.status) && <Button type="link" onClick={() => void invoke('/runs/' + row.id + '/retry')}>重试</Button>}
       </Space>},
     ]}/>;
-  return <div className="page-stack">
-    {error && <Alert type="error" title={error} closable onClose={() => setError('')}/>}
-    <Tabs activeKey={tab} onChange={setTab} items={[
+  const sections = [
       {key: 'history', label: '历史与采集', children: <SiteHistoryPanel root={root}/>},
       {key: 'rules', label: '告警规则', children: <div className="page-stack">
         <RuleEditor root={root} skills={skills} saved={refresh}/><WebhookSettings root={root}/>
@@ -248,12 +249,13 @@ export default function SiteOperationsCenter({siteId, readOnly, incidents}: {
         <Table rowKey="id" size="small" scroll={{x: 540}} dataSource={skills} pagination={false} columns={[
           {title: '名称', dataIndex: 'title'},
           {title: '执行方式', render: (_, row) => row.approval ? <Tag color="gold">需故障审批</Tag> : <Tag>独立任务</Tag>},
-          {title: '操作', render: (_, row) => <Button type="link" loading={busy} onClick={() => {
+          {title: '操作', render: (_, row) => <Button type="link" loading={busy} disabled={row.approval&&locked} onClick={() => {
             if (row.approval) {setIncidentId('');setTarget('');setSkill(row);}
             else void invoke('/runs', {skill: row.id});
           }}>{row.approval ? '发起审批' : '运行技能'}</Button>},
         ]}/>
       </Card>},
+      {key: 'runs', label: '操作记录', children: <Card title="运行历史">{backlog}</Card>},
       {key: 'schedules', label: '定时任务', children: <div className="page-stack">
         <ScheduleEditor root={root} skills={skills} refresh={refresh}/><Card title="运行历史">{backlog}</Card>
       </div>},
@@ -277,7 +279,10 @@ export default function SiteOperationsCenter({siteId, readOnly, incidents}: {
             </Space>},
           ]}/>
       </Card>},
-    ]}/>
+  ];
+  return <div className="page-stack">
+    {error && <Alert type="error" title={error} closable onClose={() => setError('')}/>}
+    {section?sections.find(item=>item.key===section)?.children:<Tabs activeKey={tab} onChange={setTab} items={sections}/>}
     <Modal title={skill?.title} open={!!skill} onCancel={() => setSkill(undefined)} okText="提交审批"
       confirmLoading={busy} okButtonProps={{disabled: !incidentId || (skill?.needs_target && !target.trim())}}
       onOk={() => void invoke('/runs', {skill: skill?.id, incident_id: incidentId, target: target.trim() || null})}>

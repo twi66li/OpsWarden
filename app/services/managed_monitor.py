@@ -101,7 +101,7 @@ def observe(container, site_id, result):
                                data={**observation, "opening_probe": opening})
                 db.add(row)
                 db.flush()
-                enqueue(db, row, "initial", f"{row.severity} · {CLASSIFICATIONS[kind]}\n证据采集与研判将在详情页更新。")
+                _first_notice(db, row, site)
         db.commit()
 
 
@@ -221,11 +221,25 @@ def _topology(site_id, tenant_id):
         return row.data if row is not None and row.tenant_id == tenant_id else {}
 
 
+def _first_notice(db, incident, site):
+    from app.services.managed_guardrails import site_policy
+
+    text = f"{incident.severity} · {CLASSIFICATIONS[incident.kind]}"
+    if site_policy(site)["autonomy_level"] != "L0":
+        text += "\n证据采集与研判将在详情页更新。"
+    enqueue(db, incident, "initial", text)
+
+
 def _ensure_initial(incident_id):
+    from app.services.managed_guardrails import automatic_policy, settings_view
+
     with SessionLocal() as db:
         row = db.get(Incident, incident_id, with_for_update=True)
-        enqueue(db, row, "initial", f"{row.severity} · {CLASSIFICATIONS[row.kind]}\n证据采集与研判将在详情页更新。")
+        site = db.get(WebsiteProfile, row.site_id)
+        policy = "muted" if row.data.get("stream_silenced") else automatic_policy(site)
+        _first_notice(db, row, site)
         db.commit()
+        return policy, settings_view(db, site.tenant_id)["global_readonly"]
 
 
 def _finish_analysis(incident_id, body):
@@ -239,7 +253,12 @@ def _finish_analysis(incident_id, body):
 
 async def _advance(container, item):
     incident_id, site_id, tenant_id, _name, kind = item
-    await asyncio.to_thread(_ensure_initial, incident_id)
+    policy, readonly = await asyncio.to_thread(_ensure_initial, incident_id)
+    if policy == "muted":
+        return
+    if policy == "L0":
+        await asyncio.to_thread(_finish_analysis, incident_id, "")
+        return
     await capture(incident_id)
     state = await asyncio.to_thread(_case_state, incident_id, container)
     if state is None:
@@ -252,17 +271,23 @@ async def _advance(container, item):
     from app.services.managed_approval import suggest
 
     ticket = None
-    if kind == "application" and state["status"] in ("open", "awaiting_approval"):
-        ticket = await suggest(container, incident_id, tenant_id, site_id, state["data"])
-    if kind == "rule" and state["status"] == "open" and state["data"].get("skill"):
-        from app.services.site_automation import run_rule_skill
+    try:
+        if policy in ("L2", "L3") and not readonly:
+            if kind == "application" and state["status"] in ("open", "awaiting_approval"):
+                ticket = await suggest(container, incident_id, tenant_id, site_id, state["data"])
+            if kind == "rule" and state["status"] == "open" and state["data"].get("skill"):
+                from app.services.site_automation import run_rule_skill
 
-        ticket = await run_rule_skill(container, incident_id, tenant_id, site_id, state["data"])
+                ticket = await run_rule_skill(container, incident_id, tenant_id, site_id, state["data"])
+    except HTTPException as exc:
+        if exc.status_code != 423:
+            raise
     summary = state.get("report", {}).get("summary", "")
     if state["status"] == "resolved" and summary:
         summary = "研判期间站点已恢复。\n" + summary
     if ticket:
-        summary = f"待审批动作 {ticket['action']}\n{summary}"
+        stage = "已排队自动处置" if ticket["status"] == "queued" else "待审批动作"
+        summary = f"{stage} {ticket['action']}\n{summary}"
     await asyncio.to_thread(_finish_analysis, incident_id, summary)
 
 

@@ -14,6 +14,7 @@ from app.rag.bm25 import BM25Retriever
 from app.rag.hybrid import HybridRetriever
 from app.rag.vector_store import InMemoryVectorStore
 from app.services.kb_service import chunk_doc
+from app.services.observability import estimate_tokens
 from eval.agent_eval import ReplayBackend, load, sha, validate_dataset
 from eval.metrics import keyword_coverage, mrr_at_k, recall_at_k
 from eval.real_eval import document_hits
@@ -65,11 +66,10 @@ def evaluate(embeddings=VECTORS):
             raise ValueError(f"冻结数据校验失败：v1/{file}")
     scenarios = validate_dataset(v2)
     questions = yaml.safe_load((v1 / manifest["questions_path"]).read_bytes())["questions"]
-    chunks = []
-    for doc in manifest["documents"]:
-        chunks.extend(chunk_doc(Document(
-            id=doc["doc_id"], title=doc["title"], content=(v1 / doc["file"]).read_text(encoding="utf-8"),
-        )))
+    documents = [Document(id=doc["doc_id"], title=doc["title"], content=(v1 / doc["file"]).read_text(encoding="utf-8"))
+                 for doc in manifest["documents"]]
+    full_text = {doc.id: doc.content for doc in documents}
+    chunks = [chunk for doc in documents for chunk in chunk_doc(doc)]
 
     queries = [question["question"] for question in questions]
     chunk_texts = [chunk["text"] for chunk in chunks]
@@ -81,6 +81,7 @@ def evaluate(embeddings=VECTORS):
     replay = ReplayBackend(v2)
 
     metrics, coverage = {}, dict(frozen.coverage)
+    context_budget = {"samples": 0, "full_document_tokens": 0, "retrieved_chunk_tokens": 0}
     for split in ("dev", "test"):
         labeled = [q for q in questions if q["split"] == split and q["task_type"] == "retrieval"]
         coverage[f"v1/{split}"] = len(labeled)
@@ -94,6 +95,10 @@ def evaluate(embeddings=VECTORS):
                 expected = q["expected_doc_ids"]
                 recalls.append(recall_at_k(expected, ids, 5))
                 ranks.append(mrr_at_k(expected, ids, 5))
+                if split == "test" and mode == "hybrid":
+                    context_budget["samples"] += 1
+                    context_budget["full_document_tokens"] += estimate_tokens("\n".join(full_text[doc_id] for doc_id in ids))
+                    context_budget["retrieved_chunk_tokens"] += estimate_tokens("\n".join(hit.text for hit in top_docs))
                 evidence = "\n".join(hit.text for hit in hits if hit.doc_id in ids and hit.doc_id in expected)
                 for keyword in KEYWORDS:
                     if keyword.lower() in q["question"].lower():
@@ -115,6 +120,9 @@ def evaluate(embeddings=VECTORS):
             scores.append(keyword_coverage("\n".join(hit.text for hit in hits), case["search_terms"]))
         metrics[f"v2/{split}/bm25/keywords@5"] = round(mean(scores), 6)
 
+    context_budget["reduction_percent"] = round(100 * (
+        1 - context_budget["retrieved_chunk_tokens"] / context_budget["full_document_tokens"]
+    ), 2)
     return {
         "git_head": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
         "dataset_sha256": {"v1": manifest_sha, "v2": sha(v2 / "manifest.json")},
@@ -125,6 +133,7 @@ def evaluate(embeddings=VECTORS):
         "embedding_tokens": 0,
         "coverage": coverage,
         "metrics": metrics,
+        "context_budget": context_budget,
     }
 
 
@@ -132,6 +141,8 @@ def check_baseline(result, baseline):
     for key in ("dataset_sha256", "embeddings_sha256", "embedding_model", "embedding_dim", "coverage"):
         if result[key] != baseline[key]:
             raise ValueError(f"冻结评测口径不一致：{key}")
+    if "context_budget" in baseline and result["context_budget"] != baseline["context_budget"]:
+        raise ValueError("冻结评测口径不一致：context_budget")
     regressed = [
         f"{name}: {result['metrics'][name]} < {expected}"
         for name, expected in baseline["metrics"].items()

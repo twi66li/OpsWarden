@@ -10,16 +10,16 @@ interface ThemeContextValue {
   toggle: () => void;
 }
 
-const ThemeContext = createContext<ThemeContextValue>({ mode: 'dark', toggle: () => {} });
+const ThemeContext = createContext<ThemeContextValue>({ mode: 'light', toggle: () => {} });
 
 function readInitialMode(): ThemeMode {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (saved === 'dark' || saved === 'light') return saved;
   } catch {
-    // 浏览器禁用存储时回退深色控制台模式
+    // 浏览器禁用存储时使用默认主题。
   }
-  return 'dark';
+  return 'light';
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
