@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import DockerReplay from './DockerReplay';
 import { Alert, App, Button, Card, Checkbox, Descriptions, Empty, Modal, Pagination, Input, Select, Space, Spin, Switch, Table, Tabs, Tag } from 'antd';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { savedAuth, api, copyText, post, formatTime } from './api';
@@ -101,8 +102,8 @@ export default function Websites({assist, ask, knowledge, initialId, opened,onTi
   const probePoints = [...(site?.probe_history || []), ...(monitor?.probe_history || [])];
   const problems = site?.cases || [];
   const unarchived = problems.filter(c => !c.archived);
-  const awaiting = unarchived.filter(c => c.status === 'awaiting_results');
-  const actionable = unarchived.filter(c => c.status !== 'user_resolved');
+  const awaiting = unarchived.filter(c => !c.recovery && c.status === 'awaiting_results');
+  const actionable = unarchived.filter(c => !c.recovery && c.status !== 'user_resolved');
 
   return <div className="page-stack websites-page">
     {!initialId ? <>
@@ -137,17 +138,27 @@ export default function Websites({assist, ask, knowledge, initialId, opened,onTi
     </> : <>
       {loading && <div className="site-loading" role="status"><Spin/><span>正在加载网站详情</span></div>}
       {loadError && <Alert type="error" showIcon title="网站详情加载失败" description={loadError} action={<Button onClick={() => void loadSite(initialId)}>重试</Button>}/>}
-      {site && <>
+      {guest && site?.id==='visitor-demo-docker-replay' && <DockerReplay guest/>}
+      {site && !(guest && site.id==='visitor-demo-docker-replay') && <>
         <div className="page-title site-heading"><div><h2>{site.name}</h2><Space wrap>{[site.framework,site.deployment,site.database].filter(Boolean).map((value,index)=><Tag key={index}>{value}</Tag>)}</Space></div>
           <Space wrap>{ask&&<Button onClick={()=>ask({siteId:site.id,workflow:'diagnose'})}>在旁边提问</Button>}{!guest&&<><Button onClick={() => {setEditing(site); setEditor(true);}}>编辑网站</Button><Button type="primary" onClick={() => assist({siteId:site.id,workflow:'diagnose'})}>分析这个网站</Button></>}</Space>
         </div>
-        <div className="site-stats" aria-label="网站记录概况">
+        {(problems.length>0 || site.documents.length>0) && <div className="site-stats" aria-label="网站记录概况">
           {[['问题记录',problems.length],['未归档问题',unarchived.length],['等待操作反馈',awaiting.length],['维护资料',site.documents.length]].map(([label,value])=><div className="site-stat" key={label}><span>{label}</span><strong>{value}</strong></div>)}
-        </div>
+        </div>}
         <Tabs className="site-tabs" activeKey={activeTab} onChange={changeTab} destroyOnHidden items={[
           {key:'overview',label:'概况',children:<div className="page-stack">
+            <Space wrap aria-label="站点运维入口">
+              <Button onClick={()=>navigate('/managed?site='+site.id)}>监控与任务</Button>
+              <Button onClick={()=>navigate('/observability/logs?site='+site.id)}>查看日志</Button>
+              <Button onClick={()=>navigate('/nodes?site='+site.id)}>节点与接入配置</Button>
+              <Button onClick={()=>navigate('/observability/collect?site='+site.id)}>采集与白名单</Button>
+            </Space>
             <div className="site-overview-grid">
-              <Card title="网站环境"><Descriptions column={{xs:1,sm:2,md:2}} items={[
+              <Card title={<>需要处理 <InfoTip label="网站问题说明">未归档、用户确认解决和网站运行状态分别记录。</InfoTip></>} extra={<Button type="link" onClick={() => changeTab('issues')}>查看全部问题</Button>}>
+                {actionable.length ? <div className="site-action-list">{actionable.slice(0,3).map(c=><div key={c.id}><Button type="link" className="site-case-link" onClick={() => assist({caseId:c.id,siteId:site.id})}>{c.title || c.problem?.symptom || '未命名问题'}</Button><StatusTag status={c.status}/><small>{formatTime(c.updated_at || c.created_at)}</small></div>)}</div> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无需要处理的问题"/>}
+              </Card>
+              {(site.environment && site.environment!=='unknown' || site.group || site.owner || site.url || site.framework || site.deployment || site.database || site.versions || site.notes) && <Card title="网站环境"><Descriptions column={{xs:1,sm:2,md:2}} items={[
                 {key:'environment',label:'运行环境',children:siteEnvironments[site.environment||'unknown']||'未分类'},
                 {key:'group',label:'业务分组',children:site.group||'未填写'},
                 {key:'owner',label:'负责人',children:site.owner||'未填写'},
@@ -157,12 +168,9 @@ export default function Websites({assist, ask, knowledge, initialId, opened,onTi
                 {key:'database',label:'数据库',children:site.database || '未填写'},
                 {key:'versions',label:'版本',children:site.versions || '未填写'},
                 {key:'notes',label:'维护说明',children:site.notes || '暂无'},
-              ]}/></Card>
-              <Card title={<>需要处理 <InfoTip label="网站问题说明">未归档、用户确认解决和网站运行状态分别记录。</InfoTip></>} extra={<Button type="link" onClick={() => changeTab('issues')}>查看全部问题</Button>}>
-                {actionable.length ? <div className="site-action-list">{actionable.slice(0,3).map(c=><div key={c.id}><Button type="link" className="site-case-link" onClick={() => assist({caseId:c.id,siteId:site.id})}>{c.title || c.problem?.symptom || '未命名问题'}</Button><StatusTag status={c.status}/><small>{formatTime(c.updated_at || c.created_at)}</small></div>)}</div> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无需要处理的问题"/>}
-              </Card>
+              ].filter(item=>!['未填写','未分类','暂无'].includes(item.children))}/></Card>}
             </div>
-            <Card title={<>组件依赖 <InfoTip label="组件依赖说明">手工登记的组件关系，箭头表示依赖方向，不代表实时连接或运行状态。点击组件查看直接关联。</InfoTip></>}><SiteDependencies key={site.id} site={site} ask={ask}/></Card>
+            {!!site.dependencies?.length&&<Card title={<>组件依赖 <InfoTip label="组件依赖说明">手工登记的组件关系，箭头表示依赖方向，不代表实时连接或运行状态。点击组件查看直接关联。</InfoTip></>}><SiteDependencies key={site.id} site={site} ask={ask}/></Card>}
             <Card title={<>单次 HTTP 检查 <InfoTip label="单次HTTP检查说明">只记录本次公开网址的 HTTP 响应，不代表持续监控或故障已解决。{!site.url && '请先在“编辑网站”中填写公开网址。'}</InfoTip></>} extra={<Button loading={busy} disabled={guest||!site.url} onClick={() => void checkHttp(site)}>主动检查HTTP响应</Button>}>
 
               {site.health_check ? <div><p>最近单次HTTP检查：{({normal:'响应正常',abnormal:'响应异常',unknown:'结果未知'} as Record<string,string>)[site.health_check.state] || '结果未知'} · HTTP {site.health_check.http_status || '未取得'} · {formatTime(site.health_check.collected_at)}<br/><small>{site.health_check.scope}</small></p><Button onClick={()=>copyText(JSON.stringify(site.health_check,null,2)).then(()=>message.success('已复制检查结果，可在排障时提交')).catch(()=>message.error('复制失败，请手动记录检查结果'))}>复制这次结果</Button></div> : <p>尚未主动检查</p>}
@@ -195,7 +203,7 @@ export default function Websites({assist, ask, knowledge, initialId, opened,onTi
           {key:'issues',label:`问题记录（${problems.length}）`,children:<Card title={<>问题记录 <InfoTip label="归档与处理状态说明">归档与处理状态分别显示；用户确认解决后仍可保留为未归档记录。</InfoTip></>}>
             <Table<PersonalCase> className="site-issues-table" rowKey="id" dataSource={problems} pagination={{pageSize:8}} scroll={problems.length?{x:760}:undefined} locale={{emptyText:'这个网站还没有问题记录'}} columns={[
               {title:'问题',width:240,render:(_,c)=><strong>{c.title || c.problem?.symptom || '未命名问题'}</strong>},
-              {title:'状态',width:180,render:(_,c)=><Space wrap><StatusTag status={c.status}/>{c.archived && <Tag>已归档</Tag>}</Space>},
+              {title:'状态',width:180,render:(_,c)=><Space wrap>{c.recovery?<Tag color="success">服务已恢复</Tag>:<StatusTag status={c.status}/>}{c.archived && <Tag>已归档</Tag>}</Space>},
               {title:'严重度',width:80,render:(_,c)=><SeverityTag value={c.severity}/>},
               {title:'创建时间',width:170,render:(_,c)=>formatTime(c.created_at)},
               {title:'操作',width:180,render:(_,c)=><Button onClick={() => assist({caseId:c.id,siteId:site.id})}>查看问题与处理过程</Button>},

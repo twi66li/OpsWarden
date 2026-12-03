@@ -31,6 +31,7 @@ export default function AssistantIncident({id, readOnly}: {id: string; readOnly:
   }
   if(error)return <p role="alert">{error}</p>;
   if(!incident)return null;
+  const locked=readOnly||!!incident.demo;
   return <Card size="small" title={incident.site_name} extra={<Link to={`/managed?incident=${id}`}>告警详情</Link>}>
     <p>{incident.report?.summary || incident.classification}</p>
     {ticket&&<>
@@ -38,11 +39,11 @@ export default function AssistantIncident({id, readOnly}: {id: string; readOnly:
       <div className="assistant-state-hash"><Typography.Text code>{ticket.expected_state_hash}</Typography.Text></div>
       {ticket.status==='pending'&&<Space wrap>
         {readonlyGuard&&<Tag color="gold">全局只读急停</Tag>}
-        <Button type="primary" disabled={readOnly||readonlyGuard} onClick={()=>modal.confirm({title:'批准此修复动作？',okText:'确认批准',onOk:()=>decide(true)})}>批准修复</Button>
-        <Button disabled={readOnly} onClick={()=>void decide(false)}>拒绝</Button>
+        <Button type="primary" disabled={locked||readonlyGuard} onClick={()=>modal.confirm({title:'批准此修复动作？',okText:'确认批准',onOk:()=>decide(true)})}>批准修复</Button>
+        <Button disabled={locked} onClick={()=>void decide(false)}>拒绝</Button>
       </Space>}
       {!!ticket.result?.trace?.length&&<details><summary>查看复测与回滚轨迹</summary><pre className="evidence-lines">{JSON.stringify(ticket.result.trace,null,2)}</pre></details>}
     </>}
-    {incident.status==='resolved'&&<RunbookButton id={id} readOnly={readOnly} sop/>}
+    {incident.status==='resolved'&&<RunbookButton id={id} readOnly={locked} sop/>}
   </Card>;
 }

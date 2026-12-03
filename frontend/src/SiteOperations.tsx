@@ -3,9 +3,9 @@ import { Alert, App, Button, Card, Empty, Input, Select, Space, Tag } from 'antd
 import { Link } from 'react-router-dom';
 import { api, formatTime, post } from './api';
 
-type Check={status:string;detail:string};
+type Check={status:string;detail:string;at?:string};
 type Preview={site_name:string;title:string;severity:string;status:string;format:string;endpoint:string;action:string;case_id?:string};
-const overall:Record<string,string>={probe:'外部探针',heartbeat:'Agent 心跳',nginx_access:'Nginx 访问日志',
+const overall:Record<string,string>={heartbeat:'节点连接',host_samples:'主机采样',probe_samples:'定时探针采样',probe:'即时 HTTP 检查',nginx_access:'Nginx 访问日志',
   nginx_error:'Nginx 错误日志',smtp:'SMTP 通知'};
 const statusLabels:Record<string,string>={ok:'通过',failed:'失败',unavailable:'暂不可用',unconfigured:'未配置',configured:'已配置'};
 const actions:Record<string,string>={create:'将新建问题',merge:'将归并到已有问题',recover:'将恢复已有问题',no_active_case:'无活跃问题可恢复'};
@@ -48,7 +48,7 @@ export function SiteCheckup({siteId,readOnly}:{siteId:string;readOnly:boolean}) 
           <strong>{label}</strong>
           <Tag color={checks[key]?.status==='ok'?'green':checks[key]?.status==='failed'?'red':'default'}>
             {statusLabels[checks[key]?.status]||'待检查'}</Tag>
-          {checks[key]?.detail&&<span>{checks[key].detail}</span>}
+          {checks[key]?.detail&&<span>{checks[key].detail}</span>}{checks[key]?.at&&<small>{formatTime(checks[key].at!)}</small>}
         </Space>)}
         <Button style={{width:'fit-content'}} disabled={!!busy} loading={busy==='mail'} onClick={()=>void sendTest()}>
           发送测试邮件
@@ -75,7 +75,7 @@ export function SiteCheckup({siteId,readOnly}:{siteId:string;readOnly:boolean}) 
 type Period='off'|'daily'|'weekly';
 type Fault={id:string;kind:string;severity:string;at:string};
 type Report={
-  id:string;period:'daily'|'weekly';from:string;until:string;p95_ms:number|null;previous_p95_ms:number|null;
+  id:string;period:'daily'|'weekly';from:string;until:string;p95_ms:number|null;previous_p95_ms:number|null;demo?:boolean;
   samples:number;expected_samples:number;unknown:number;agent_missing:number;new_count:number;open_count:number;
   new_incidents:Fault[];open_incidents:Fault[];
 };
@@ -123,7 +123,7 @@ export function SiteReports({siteId,readOnly}:{siteId:string;readOnly:boolean}) 
         options={reports.map(row=>({value:row.id,label:`${reportNames[row.period]} · ${formatTime(row.until)}`}))}
         style={{maxWidth:'100%',minWidth:210}}/>}
     </Card>
-    {!report?<Empty description="暂无巡检报告"/>:<Card title={reportNames[report.period]}>
+    {!report?<Empty description="暂无巡检报告"/>:<Card title={reportNames[report.period]} extra={report.demo&&<Tag color="cyan">演示数据 · 只读</Tag>}>
       <div className="page-stack">
         <span>{formatTime(report.from)} 至 {formatTime(report.until)}</span>
         <Space wrap><Tag>新发 {report.new_count}</Tag><Tag>期末未恢复 {report.open_count}</Tag><Tag>实收探针 {report.samples}</Tag></Space>

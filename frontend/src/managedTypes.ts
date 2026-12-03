@@ -68,6 +68,7 @@ export type ManagedTicket = {
 };
 
 export type ManagedIncident = {
+  related_threads?:string[];check_path?:string;metric?:string;
   id: string;
   site_id: string;
   site_name: string;
@@ -76,8 +77,10 @@ export type ManagedIncident = {
   severity: string;
   status: string;
   opened_at?: string;
+  resolved_at?: string | null;
   case_id?: string | null;
   email_sent: boolean;
+  demo?: boolean;
   notices?: {phase:string; status:string; attempts:number; error:string; updated_at:string}[];
   snapshot_available?: boolean;
   report?: { summary?: string };
@@ -123,6 +126,7 @@ export const MANAGED_STATES: Record<string, string> = {
   running: '执行中',
   resolved: '已恢复',
   succeeded: '复测通过',
+  awaiting_metric:'待原指标复测',
   stale: '现场已变化',
   failed: '处置失败',
   rolled_back: '已回滚',

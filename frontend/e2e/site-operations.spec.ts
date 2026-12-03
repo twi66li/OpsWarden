@@ -69,7 +69,7 @@ test('Docker 业务路由告警、审批复测和定时备份恢复', async ({pa
     await page.goto('/managed?incident=' + incidentId);
     await page.getByRole('button', {name: '批准修复', exact: true}).click();
     await page.getByRole('button', {name: '确认批准', exact: true}).click();
-    await expect(page.getByText('复测通过', {exact: true})).toBeVisible({timeout: 30_000});
+    await expect(page.getByText('复测通过', {exact: true})).toBeVisible({timeout: 65_000});
     expect((await request.get(orderUrl)).status()).toBe(200);
     const detail = await (await request.get('/api/managed/incidents/' + incidentId, {headers})).json();
     expect(detail.ticket.result.trace.find((step: {phase: string}) => step.phase === 'precheck').probe.status).toBe(503);
@@ -85,7 +85,8 @@ test('Docker 业务路由告警、审批复测和定时备份恢复', async ({pa
     }, {timeout: 65_000}).toBeTruthy();
     expect((await request.get(root + '/backups/' + backupId + '/download', {headers})).ok()).toBeTruthy();
     await page.goto('/managed?view=operations&site=' + site.id);
-    await page.getByRole('tab', {name: '备份与恢复', exact: true}).click();
+    await page.getByLabel('站点任务类别').click();
+    await page.getByText('备份与恢复', {exact: true}).last().click();
     const backupRow = page.getByRole('row').filter({has: page.getByRole('button', {name: '恢复校验', exact: true})}).first();
     const previousRestores = new Set((await listRuns()).map(row => row.id));
     await backupRow.getByRole('button', {name: '恢复校验', exact: true}).click();

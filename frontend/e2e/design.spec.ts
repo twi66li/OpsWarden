@@ -812,19 +812,19 @@ test('优化助手保留唯一主结论，详情按需展开和手机网站整�
   await page.getByText('分析详情',{exact:true}).click();await expect(page.locator('.maintenance-timeline')).not.toBeVisible();await noOverflow(page);
 });
 
-test('关闭演练后隐藏入口并将旧链接带回工作台',async({page})=>{
+test('关闭测试沙箱后旧链接仍留在产品演示',async({page})=>{
   await fixture(page,{role:'admin',tenantId:'default'});
   await page.route('**/auth/options',route=>route.fulfill({json:{drill_enabled:false}}));
   await page.route('**/api/workspace/tickets?*',route=>route.fulfill({json:{items:[],total:0}}));
   const repairRequests:string[]=[];
   page.on('request',request=>{if(request.url().includes('/api/workspace/remediations'))repairRequests.push(request.url());});
   await page.goto('/investigation/old-session');
-  await expect(page).toHaveURL(/\/home$/);
-  await expect(page.getByText('故障演练',{exact:true})).toHaveCount(0);
+  await expect(page).toHaveURL(/\/demo\/sandbox\/old-session$/);
+  await expect(page.getByText('当前部署未启用测试沙箱')).toBeVisible();
+  await expect(page.getByRole('tab',{name:'测试沙箱'})).toHaveCount(0);
   await page.keyboard.press('Control+k');
-  await page.getByLabel('全局搜索关键词').fill('故障演练');
-  await expect(page.getByRole('option',{name:/个人网站/})).toBeVisible();
-  await expect(page.getByRole('option',{name:/故障演练/})).toHaveCount(0);
+  await page.getByLabel('全局搜索关键词').fill('产品演示');
+  await expect(page.getByRole('option',{name:/产品演示/})).toBeVisible();
   await page.keyboard.press('Escape');
   await page.goto('/operations');
   await expect(page.getByText(/待审批工单 ·/)).toBeVisible();

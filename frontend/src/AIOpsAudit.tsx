@@ -9,7 +9,7 @@ import type { Site } from './types';
 
 type Kind='run'|'approval';
 type Record = {id:string;kind:Kind;mode:string;status:string;at:string;site_id?:string;site_name?:string;incident_id?:string;
-  approver?:string;target?:string;expected_state_hash?:string;tokens?:number;tools?:number;trace?:{kind?:string;phase?:string;name?:string;at?:string}[]};
+  approver?:string;target?:string;expected_state_hash?:string;tokens?:number;tools?:number;demo?:boolean;trace?:{kind?:string;phase?:string;name?:string;at?:string}[]};
 const runStatus: {[key:string]:string}={queued:'排队中',running:'运行中',completed:'已完成',answered:'已回答',failed:'失败',
   cancelled:'已中止',cancel_requested:'正在停止',interrupted:'已中断',budget_refused:'预算拒绝',awaiting_approval:'待审批'};
 const phases: {[key:string]:string}={precheck:'现场重检',execution:'执行',retest:'复测',rollback:'回滚',stale:'拦截过期工单',
@@ -55,17 +55,19 @@ export default function AIOpsAudit() {
       <Table<Record> size="small" rowKey="id" loading={loading} dataSource={rows} scroll={{x:650}}
         locale={{emptyText:'暂无记录'}} pagination={{current:page,pageSize:20,total,onChange:setPage,showSizeChanger:false}}
         columns={[
-          {title:'时间',dataIndex:'at',render:formatTime},
+          {title:'时间',dataIndex:'at',render:(value:string)=><span className="mono">{formatTime(value)}</span>},
           {title:kind==='run'?'模式':'动作',dataIndex:'mode',render:value=>MANAGED_ACTIONS[value]||({site_assist:'站点实时排查',chat:'助手对话',diagnose:'故障诊断'} as {[key:string]:string})[value]||value},
-          {title:'状态',render:(_,row)=><Tag color={managedStateColor(row.status)}>{stateLabel(row.kind,row.status)}</Tag>},
-          ...(kind==='run'?[{title:'工具 / token',render:(_:unknown,row:Record)=>`${row.tools??0} / ${row.tokens??'—'}`}]
+          {title:'状态',render:(_,row)=><Space size={4} wrap><Tag color={managedStateColor(row.status)}>{stateLabel(row.kind,row.status)}</Tag>
+            {row.demo&&<Tag color="cyan">演示</Tag>}</Space>},
+          ...(kind==='run'?[{title:'工具 / Token',render:(_:unknown,row:Record)=><span className="mono">{row.tools??0} 次 · {row.tokens?.toLocaleString()??'—'} tok</span>}]
             :[{title:'站点 / 审批人',render:(_:unknown,row:Record)=>`${row.site_name||'—'} / ${row.approver||'—'}`}]),
-          {title:'详情',render:(_,row)=><Button type="link" onClick={()=>setSelected(row.id)}>查看轨迹</Button>},
+          {title:'详情',render:(_,row)=><Button type="link" size="small" onClick={()=>setSelected(row.id)}>查看轨迹</Button>},
         ]}/>
     </Card>
     <Drawer title="审计轨迹" size="large" open={!!selected} onClose={()=>setSelected(undefined)} loading={!!selected&&!detail&&!detailError}>
       {detailError&&<Alert type="error" title={detailError}/>}
       {detail&&<div className="page-stack">
+        {detail.demo&&<Tag color="cyan">演示轨迹 · 只读</Tag>}
         <Descriptions column={1} items={[
           {key:'time',label:'时间',children:formatTime(detail.at)},
           {key:'state',label:'状态',children:stateLabel(detail.kind,detail.status)},

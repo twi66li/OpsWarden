@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, App, Button, Card, Col, Descriptions, Form, Input, InputNumber, Modal, Row, Select, Space, Switch, Table, Tabs, Tag } from 'antd';
+import { Alert, App, Button, Card, Col, Descriptions, Form, Input, InputNumber, Modal, Row, Select, Space, Switch, Table, Tag } from 'antd';
 import { Link } from 'react-router-dom';
 import { api, downloadFile, formatTime, post } from './api';
 import SiteHistoryPanel from './SiteHistoryPanel';
+import VisitorSiteOperations from './VisitorSiteOperations';
 import { useControl } from './controlState';
 import type { ManagedIncident } from './managedTypes';
 
@@ -226,7 +227,18 @@ export default function SiteOperationsCenter({siteId, readOnly, incidents, secti
     } catch (err) { message.error((err as Error).message); }
     finally { setBusy(false); }
   }
-  if (readOnly) return <Alert type="info" title="站点历史与运维配置由站点所有者管理"/>;
+  function taskSelector(options: {key: string; label: string}[]) {
+    return <Select aria-label="站点任务类别" value={tab} onChange={setTab} style={{width: 175}}
+      options={options.map(({key,label}) => ({value:key,label}))}/>;
+  }
+  if (readOnly) {
+    if (section) return <VisitorSiteOperations siteId={siteId} section={section}/>;
+    const choices = [['history','历史与采集'],['rules','告警规则'],['skills','技能'],['runs','操作记录'],
+                     ['schedules','定时任务'],['backups','备份与恢复']] as const;
+    const selected = choices.find(([key]) => key === tab) || choices[0];
+    return <div className="page-stack">{taskSelector(choices.map(([key,label])=>({key,label})))}
+      <VisitorSiteOperations siteId={siteId} section={selected[0]}/></div>;
+  }
   const backlog = <Table rowKey="id" size="small" scroll={{x: 650}} dataSource={runs} pagination={{pageSize: 8}}
     columns={[
       {title: '运行时间', render: (_, row) => formatTime(row.scheduled_at)},
@@ -282,7 +294,8 @@ export default function SiteOperationsCenter({siteId, readOnly, incidents, secti
   ];
   return <div className="page-stack">
     {error && <Alert type="error" title={error} closable onClose={() => setError('')}/>}
-    {section?sections.find(item=>item.key===section)?.children:<Tabs activeKey={tab} onChange={setTab} items={sections}/>}
+    {!section && taskSelector(sections)}
+    {sections.find(item=>item.key===(section || tab))?.children}
     <Modal title={skill?.title} open={!!skill} onCancel={() => setSkill(undefined)} okText="提交审批"
       confirmLoading={busy} okButtonProps={{disabled: !incidentId || (skill?.needs_target && !target.trim())}}
       onOk={() => void invoke('/runs', {skill: skill?.id, incident_id: incidentId, target: target.trim() || null})}>

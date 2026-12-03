@@ -3,6 +3,7 @@ import EvaluationCompare from './EvaluationCompare';
 import { useEffect, useState } from 'react';
 import { Alert, Card, Checkbox, Collapse, Empty, Input, Select, Space, Spin, Table, Tag } from 'antd';
 import { api } from './api';
+import PageHero from './PageHero';
 import type { EvalQuestion, EvalReport } from './types';
 
 type EvalRun = {id: string; label: string; category: string; question_count: number};
@@ -39,29 +40,54 @@ export default function Evaluation({demo=false}:{demo?:boolean}) {
     return () => {active = false;};
   }, [runId,showRuns]);
   const questions = report?.questions.filter(item => `${item.id} ${item.question}`.toLowerCase().includes(query.toLowerCase())) || [];
-  return <div className="page-stack"><div className="page-title"><div><h2>效果评测中心</h2><p>检索召回率基线、Token 节省与自愈审批统计</p></div></div>
+  const recallPct = overview?.recall_at_5 != null ? `${(overview.recall_at_5 * 100).toFixed(1)}%` : '—';
+  const mrrVal = overview?.mrr_at_5 != null ? overview.mrr_at_5.toFixed(3) : '—';
+  const reductionText = overview?.token_reduction != null ? `-${overview.token_reduction}%` : '—';
+
+  return <div className="page-stack v21-page">
+    <PageHero title="效果评测中心" description="冻结离线检索基线、上下文 Token 估算与工作区自愈处置验证。" />
     {overviewError&&<Alert type="error" title={overviewError}/>}
-    <div className="operations-two-col">
-      <Card title="冻结离线检索基线" loading={!overview&&!overviewError}>
-        <Space wrap><Tag>Recall@5 {overview?.recall_at_5?.toFixed(3)??'—'}</Tag>
-          <Tag>MRR@5 {overview?.mrr_at_5?.toFixed(3)??'—'}</Tag>
-          <Tag>{overview?.queries??'—'} 道测试题</Tag></Space>
-        <p className="muted">{overview?.token_reduction==null?'暂无上下文 Token 基线':
-          `相对同一批命中文档的全文，Top 5 命中片段的预估上下文 Token 少 ${overview.token_reduction}%`}</p>
+
+    {/* 原型对齐：大号等宽彩色指标 KPI 卡 */}
+    <section className="fleet-kpis ops-eval-kpis" aria-label="核心评测基线">
+      <Card className="fleet-kpi is-ok" loading={!overview&&!overviewError}>
+        <span className="fleet-kpi-label">检索 Recall@5</span>
+        <strong className="mono">{recallPct}</strong>
+        <span className="fleet-kpi-sub">v1 · {overview?.queries??'—'} 道冻结离线检索测试题</span>
       </Card>
-      <Card title="当前工作区近期处置" loading={!overview&&!overviewError}>
-        {overview?.approvals.count?<Space wrap><Tag color="green">复测通过 {overview.approvals.succeeded}</Tag>
-          <Tag color="gold">防漂移拦截 {overview.approvals.stale}</Tag>
-          <Tag>回滚 {overview.approvals.rolled_back}</Tag></Space>:<span className="muted">暂无审批样本</span>}
+      <Card className="fleet-kpi is-accent" loading={!overview&&!overviewError}>
+        <span className="fleet-kpi-label">排序 MRR@5</span>
+        <strong className="mono">{mrrVal}</strong>
+        <span className="fleet-kpi-sub">前 5 条内首个相关结果的倒数排名均值</span>
       </Card>
-    </div>
+      <Card className="fleet-kpi is-indigo" loading={!overview&&!overviewError}>
+        <span className="fleet-kpi-label">上下文 Token 估算降幅</span>
+        <strong className="mono">{reductionText}</strong>
+        <span className="fleet-kpi-sub">
+          {overview?.token_reduction==null?'暂无上下文 Token 基线':
+            `Top 5 命中片段较全文预估节省 ${overview.token_reduction}%`}
+        </span>
+      </Card>
+      <Card className="fleet-kpi is-accent" loading={!overview&&!overviewError}>
+        <span className="fleet-kpi-label">近期受控自愈闭环</span>
+        <strong className="mono">{overview?.approvals.succeeded ?? 0} <small>次复测通过</small></strong>
+        <span className="fleet-kpi-sub">
+          {overview?.approvals.count
+            ? `防漂移拦截 ${overview.approvals.stale} · 自动回滚 ${overview.approvals.rolled_back}`
+            : '暂无审批执行样本'}
+        </span>
+      </Card>
+    </section>
+
     {showRuns&&<>
-    {demo?<span className="muted">8–11 月诊断回归 · 演示样本</span>:<>
+    {demo?<div className="ops-guest-inline"><i className="ops-guest-inline-dot" aria-hidden="true"/><span>当前展示 8–11 月离线诊断回归演示样本。</span></div>:<>
       <Alert type="warning" title="这些结果来自开发与修复案例，不代表独立根因准确率。缺少人工标注或裁判结论时，保留缺失状态。" />
       <Checkbox checked={development} onChange={e => setDevelopment(e.target.checked)}>显示开发 / 流程验收记录（{developmentCount}）</Checkbox>
     </>}
-    <Space wrap><Select aria-label="评测运行" placeholder="选择评测运行" style={{minWidth: 320}} value={runId || undefined} onChange={value=>{setRunId(value);setParams({run:value,development:String(development)});}} options={runs.map(item => ({value: item.id, title: item.id, label: `${item.label} · ${item.question_count}题`}))} />
-      <Input aria-label="筛选评测问题" value={query} onChange={e => setQuery(e.target.value)} placeholder="筛选问题或编号" allowClear /></Space>
+    <Card size="small">
+      <Space wrap><Select aria-label="评测运行" placeholder="选择评测运行" style={{minWidth: 320}} value={runId || undefined} onChange={value=>{setRunId(value);setParams({run:value,development:String(development)});}} options={runs.map(item => ({value: item.id, title: item.id, label: `${item.label} · ${item.question_count}题`}))} />
+        <Input aria-label="筛选评测问题" value={query} onChange={e => setQuery(e.target.value)} placeholder="筛选问题或编号" allowClear /></Space>
+    </Card>
     {error && <Alert type="error" title="评测记录加载失败" description={error} />}
     {loading && <Spin tip="正在读取评测记录"><div style={{height:40}} /></Spin>}
     {!loading && !error && !runs.length && <Empty description="尚无可展示的逐题评测。可勾选上方选项查看已有开发 / 流程验收记录。" />}

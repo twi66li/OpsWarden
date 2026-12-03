@@ -31,7 +31,6 @@ import {
   PlusOutlined,
   ReloadOutlined,
   RobotOutlined,
-  SafetyCertificateOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api, formatTime, post, savedAuth } from './api';
@@ -40,7 +39,6 @@ import ProbeTrendChart from './ProbeTrendChart';
 import StatusTag, { SeverityTag } from './StatusTag';
 import SiteFleet, {type FleetSite} from './SiteFleet';
 import AgentOnboardingWizard,{GuardrailPanel} from './AgentOnboardingWizard';
-import {useControl} from './controlState';
 import { useAssistant } from './assistantContext';
 import { AgentConfigModal, RemoteLogsModal, TenantCredentialsModal } from './ManagedCredentialsModal';
 import { SiteTopologyGraph, SlowRoutesBarList } from './SiteTopologyView';
@@ -54,7 +52,6 @@ import {
   type ManagedIncident,
   type ManagedNode,
   type ManagedTelemetryEvidence,
-  type ManagedTicket,
   type ManagedTopology,
 } from './managedTypes';
 
@@ -121,15 +118,11 @@ export default function Home({
   const [registerOpen, setRegisterOpen] = useState(false);
   const [wizardOpen,setWizardOpen]=useState(false);
   const [guardSite,setGuardSite]=useState<string>();
-  const guard=useControl();
   const [credentialsOpen, setCredentialsOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [agentConfig, setAgentConfig] = useState('');
-  const [proposalOpen, setProposalOpen] = useState(false);
-  const [proposalBusy, setProposalBusy] = useState(false);
   const [refreshingSlow, setRefreshingSlow] = useState(false);
   const [registerForm] = Form.useForm();
-  const [proposalForm] = Form.useForm();
 
   const triggerCopilot = useCallback((text: string, preferTelemetry = true) => {
     openAssistant({question:text,siteId,telemetry:preferTelemetry});
@@ -286,35 +279,7 @@ export default function Home({
     }
   }
 
-  async function decideTicket(ticket: ManagedTicket, approved: boolean) {
-    try {
-      const updated = await post<ManagedTicket>(`${MANAGED_API}/approvals/${ticket.id}/decision`, { approved });
-      setFeaturedIncident(prev => (prev ? { ...prev, ticket: updated } : prev));
-      message.success(approved ? '已批准修复，系统正在执行防漂移重检与自愈' : '已拒绝此修复建议');
-      if (siteId) void loadSiteLive(siteId);
-    } catch (e) {
-      message.error((e as Error).message);
-    }
-  }
 
-  async function submitProposal(values: { action: string; target?: string }) {
-    if (!featuredIncident) return;
-    setProposalBusy(true);
-    try {
-      const ticket = await post<ManagedTicket>(`${MANAGED_API}/incidents/${featuredIncident.id}/approval-request`, {
-        action: values.action,
-        target: values.target || undefined,
-      });
-      setFeaturedIncident(prev => (prev ? { ...prev, status: 'awaiting_approval', ticket } : prev));
-      setProposalOpen(false);
-      proposalForm.resetFields();
-      message.success('已生成受控修复审批单，核对状态 Hash 后即可批准');
-    } catch (e) {
-      message.error((e as Error).message);
-    } finally {
-      setProposalBusy(false);
-    }
-  }
 
   async function refreshSlowMetrics() {
     if (!siteId || !node?.online || refreshingSlow) return;
@@ -402,18 +367,21 @@ export default function Home({
 
   return (
     <div className="v2-workbench operations-dashboard">
-      {/* 1. 精简指挥台页头：只读态隐藏不可用写操作，避免满屏灰按钮 */}
+      {/* 1. 精简指挥台页头：单一视觉主按钮，辅助动作降噪收纳 */}
       <header className="ops-dash-head">
         <div className="ops-dash-title">
           <h1>
-            指挥台
+            网站守护指挥台
             {guest && <Tag>访客只读</Tag>}
           </h1>
-          <p>实时观测站点运行态势、链路拓扑与受控自愈</p>
+          <p>查看需要处理的告警和站点最近状态。</p>
         </div>
-        <Space wrap size={8}>
+        <Space wrap size={6} className="ops-dash-actions">
           <Button
+            type="text"
+            size="small"
             icon={<ReloadOutlined />}
+            title="刷新态势"
             onClick={() => {
               void loadWorkspace();
               if (siteId) void loadSiteLive(siteId);
@@ -421,15 +389,15 @@ export default function Home({
           >
             刷新
           </Button>
-          <Button className="desktop-pin" icon={<RobotOutlined />} onClick={openPin}>
+          <Button type="text" size="small" className="desktop-pin" icon={<RobotOutlined />} onClick={openPin}>
             {pinned ? '恢复抽屉' : '钉选助手'}
           </Button>
           {canWrite && (
             <>
-              <Button icon={<KeyOutlined />} onClick={() => setCredentialsOpen(true)}>
+              <Button type="text" size="small" icon={<KeyOutlined />} onClick={() => setCredentialsOpen(true)}>
                 租户凭据
               </Button>
-              <Button type="primary" icon={<PlusOutlined />} onClick={() => setWizardOpen(true)}>
+              <Button type={sites.length?'primary':'default'} className="ops-primary-cta" icon={<PlusOutlined />} onClick={() => setWizardOpen(true)}>
                 接入新服务器
               </Button>
             </>
@@ -440,12 +408,19 @@ export default function Home({
       {guest && (
         <div className="ops-guest-inline" role="status">
           <i className="ops-guest-inline-dot" aria-hidden="true" />
-          <span>当前为访客浏览模式：可全景查看站点态势与演示会话，配置凭据、接入 Agent 与审批执行需使用普通账号登录。</span>
+          <span>当前展示教学站点，访客可以查看告警、查阅手册和提问。</span>
         </div>
       )}
 
       {/* 2. KPI 概览 + 活跃告警 + 精简站点态势卡片 + SLA 脉冲 */}
-      <SiteFleet
+      {canWrite && !loadingSites && !sitesError && !sites.length && !fleet.length ? (
+        <Card title="从哪里开始？">
+          <Space wrap>
+            <Button type="primary" onClick={()=>navigate('/websites?create=1')}>添加网站</Button>
+            <Button onClick={()=>navigate('/support?mode=paste')}>粘贴日志排查</Button>
+          </Space>
+        </Card>
+      ) : <SiteFleet
           sites={
             fleet.length
               ? fleet
@@ -490,7 +465,7 @@ export default function Home({
                       <Tag color={managedStateColor(featuredIncident.status)}>
                         {managedStateLabel(featuredIncident.status)}
                       </Tag>
-                      {featuredIncident.email_sent && <Tag color="blue">已发 SMTP 告警</Tag>}
+
                     </Space>
                     <Button
                       type="link"
@@ -501,93 +476,13 @@ export default function Home({
                     </Button>
                   </div>
                   <p className="v2-alert-summary">
-                    {featuredIncident.report?.summary || '已收集异常观测，请查看故障证据和当前处置状态。'}
+                    {featuredIncident.ticket ? '待核对动作：'+(MANAGED_ACTIONS[featuredIncident.ticket.action]||featuredIncident.ticket.action)+(featuredIncident.ticket.params.target?' · '+featuredIncident.ticket.params.target:'') : featuredIncident.report?.summary}
                   </p>
                   {new Set(activeIncidents.map(item => item.site_id)).size > 1 && (
                     <p className="muted">
                       受影响站点 {Array.from(new Set(activeIncidents.map(item => item.site_name))).join('、')}
                     </p>
                   )}
-                  <div className="v2-alert-footer">
-                    {featuredIncident.ticket ? (
-                      <>
-                        <Space wrap size={8}>
-                          <Tag
-                            icon={<SafetyCertificateOutlined />}
-                            color={managedStateColor(featuredIncident.ticket.status)}
-                          >
-                            {MANAGED_ACTIONS[featuredIncident.ticket.action] || featuredIncident.ticket.action}
-                            {featuredIncident.ticket.params.target
-                              ? ` (${featuredIncident.ticket.params.target})`
-                              : ''}{' '}
-                            · {managedStateLabel(featuredIncident.ticket.status)}
-                          </Tag>
-                          <Typography.Text code className="v2-hash-chip">
-                            {featuredIncident.ticket.expected_state_hash.slice(0, 22)}…
-                          </Typography.Text>
-                        </Space>
-                        <Space wrap>
-                          {featuredIncident.ticket.status === 'pending' && canWrite && (
-                            <>
-                              <Button
-                                type="primary"
-                                danger
-                                disabled={guard.global_readonly}
-                                onClick={() =>
-                                  modal.confirm({
-                                    title: '批准此受控自愈动作？',
-                                    content:
-                                      '执行前系统将向 Node Agent 重新核对现场状态 Hash 与故障是否仍存在，若已人工修复将自动防漂移中止。',
-                                    okText: '确认批准',
-                                    onOk: () => decideTicket(featuredIncident.ticket!, true),
-                                  })
-                                }
-                              >
-                                批准修复（含防漂移预检）
-                              </Button>
-                              <Button onClick={() => void decideTicket(featuredIncident.ticket!, false)}>拒绝</Button>
-                            </>
-                          )}
-                          <Button
-                            icon={<RobotOutlined />}
-                            onClick={() =>
-                              openAssistant({
-                                siteId: featuredIncident.site_id,
-                                incidentId: featuredIncident.id,
-                                question: `请结合现场告警「${featuredIncident.classification}」帮我解读根因与风险。`,
-                              })
-                            }
-                          >
-                            让助手解读
-                          </Button>
-                        </Space>
-                      </>
-                    ) : (
-                      <Space wrap>
-                        {featuredIncident.kind === 'application' && featuredIncident.status === 'open' && canWrite && (
-                          <Button
-                            type="primary"
-                            disabled={guard.global_readonly}
-                            onClick={() => setProposalOpen(true)}
-                          >
-                            发起受控自愈提案
-                          </Button>
-                        )}
-                        <Button
-                          icon={<RobotOutlined />}
-                          onClick={() =>
-                            openAssistant({
-                              siteId: featuredIncident.site_id,
-                              incidentId: featuredIncident.id,
-                              question: `站点出现告警「${featuredIncident.classification}」，请帮我排查原因。`,
-                            })
-                          }
-                        >
-                          交给运维助手分析
-                        </Button>
-                      </Space>
-                    )}
-                  </div>
                 </section>
               )}
 
@@ -617,7 +512,7 @@ export default function Home({
               )}
             </>
           }
-        />
+        />}
 
       {/* 3. 当前聚焦站点：统一选择器 + 实时链路拓扑与慢请求拆解 */}
       {!loadingSites && currentSite && (
@@ -1242,47 +1137,6 @@ export default function Home({
           </Form.Item>
           <Button htmlType="submit" type="primary" block>
             保存站点
-          </Button>
-        </Form>
-      </Modal>
-
-      <Modal
-        open={proposalOpen}
-        destroyOnHidden
-        title="发起受控自愈审批提案"
-        footer={null}
-        onCancel={() => setProposalOpen(false)}
-      >
-        <Form
-          form={proposalForm}
-          layout="vertical"
-          initialValues={{ action: 'restart_container' }}
-          onFinish={values => void submitProposal(values)}
-        >
-          <Form.Item label="白名单修复动作" name="action" rules={[{ required: true }]}>
-            <Select
-              options={Object.entries(MANAGED_ACTIONS).map(([value, label]) => ({
-                value,
-                label: `${label} (${value})`,
-              }))}
-            />
-          </Form.Item>
-          <Form.Item noStyle shouldUpdate={(a, b) => a.action !== b.action}>
-            {({ getFieldValue }) => {
-              const act = getFieldValue('action');
-              if (act !== 'restart_container' && act !== 'rollback_container') return null;
-              return (
-                <Form.Item label="目标容器" name="target" rules={[{ required: true, message: '请选择目标容器' }]}>
-                  <Select
-                    placeholder="选择白名单内目标容器"
-                    options={containers.map(c => ({ value: c.name, label: `${c.name} (${c.status})` }))}
-                  />
-                </Form.Item>
-              );
-            }}
-          </Form.Item>
-          <Button type="primary" htmlType="submit" loading={proposalBusy} block>
-            采集状态 Hash 并生成审批单
           </Button>
         </Form>
       </Modal>

@@ -1,17 +1,17 @@
 import { Alert, Button, Form, Input, Modal, Space } from 'antd';
-import type { PersonalModel } from './api';
+import { savedAuth, type PersonalModel } from './api';
 
 export type { PersonalModel } from './api';
 
 const DEFAULT_PERSONAL_MODEL: PersonalModel = {endpoint: 'https://api.deepseek.com', model: 'deepseek-flash'};
 const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 
-function modelUrl(endpoint: string) {
+function modelUrl(endpoint: string, guest: boolean) {
   const url = new URL(endpoint);
   const loopback = LOOPBACK_HOSTS.includes(url.hostname);
-  if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) ||
+  if ((guest && loopback) || (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) ||
       url.origin === window.location.origin || url.username || url.password || url.search || url.hash) {
-    throw new Error('请输入独立的 HTTPS 模型网关，或本机回环地址');
+    throw new Error(guest?'请输入可从公网访问的 HTTPS 模型网关':'请输入独立的 HTTPS 模型网关，或本机回环地址');
   }
   return url.href.replace(/\/+$/, '');
 }
@@ -20,11 +20,12 @@ export default function AssistantSettings({value, save, close}: {
   value: PersonalModel | null; save: (model: PersonalModel | null) => void; close: () => void;
 }) {
   const [form] = Form.useForm<PersonalModel>();
+  const guest=!!savedAuth()?.is_guest;
   return <Modal open title="模型设置" onCancel={close} footer={null}>
     <Form form={form} layout="vertical" initialValues={value ?? DEFAULT_PERSONAL_MODEL}
       onFinish={fields => {
         try {
-          const endpoint = modelUrl(fields.endpoint.trim());
+          const endpoint = modelUrl(fields.endpoint.trim(),guest);
           save({endpoint, model: fields.model.trim(), key: fields.key?.trim()});
         } catch (error) { form.setFields([{name: 'endpoint', errors: [(error as Error).message]}]); }
       }}>
@@ -37,7 +38,7 @@ export default function AssistantSettings({value, save, close}: {
           description="发起对话时 API Key 会经网络发往后端临时调用，存在明文传输风险。建议仅使用临时或低额度 Key，正式环境请通过 HTTPS 访问。"
         />
       )}
-      <p className="muted">切换后将统一用于整套助手工作流（聊天问答、手册检索、证据诊断与复测），检索、权限与审批仍由 OpsWarden 管理。凭据仅保存在当前页面内存，发给后端临时调用，不落库、不记录日志，刷新页面即清除。</p>
+      <p className="muted">{guest?'自带模型用于助手问答，手册使用关键词检索，问答不占平台额度。':'切换后用于聊天问答、手册检索、证据诊断与复测。'} 凭据保存在当前页面内存，随问答交给后端临时调用，刷新页面后清除。</p>
       <Form.Item name="endpoint" label="Base URL" rules={[{required: true, whitespace: true}]}>
         <Input placeholder="https://你的网关/v1" />
       </Form.Item>

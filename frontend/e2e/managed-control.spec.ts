@@ -57,7 +57,9 @@ test('v2.3 指挥台、实时多轮规划、租户急停和检索调试',async({
   await expect(trace.getByText('已加载站点热状态与运维须知')).toBeVisible();
   await expect(trace.getByText('模型规划 · 第 3 轮',{exact:true})).toBeVisible();
   await expect(trace.getByText('后验核对通过',{exact:true})).toBeVisible();
-  await trace.getByRole('button',{name:/query_metric_trend/}).click();
+  const trendSummary=/取得 \d+ 项指标或探针趋势|当前时间范围内暂无趋势样本/;
+  await trace.getByRole('button',{name:trendSummary}).click();
+  await expect(trace.locator('.ops-trace-result')).toContainText('query_metric_trend');
   await expect(trace.locator('.ops-trace-result')).toContainText('untrusted_log_data');
   await expect(trace.locator('.ops-trace-result')).toContainText('"window": "2h"');
 
@@ -68,7 +70,7 @@ test('v2.3 指挥台、实时多轮规划、租户急停和检索调试',async({
   trace=chat.getByRole('region',{name:'执行过程'}).last();
   await trace.getByRole('button',{name:/思考过程/}).click();
   await expect(trace.getByText('模型规划 · 第 3 轮',{exact:true})).toBeVisible();
-  await trace.getByRole('button',{name:/query_metric_trend/}).click();
+  await trace.getByRole('button',{name:trendSummary}).click();
   await expect(trace.locator('.ops-trace-result')).toContainText('untrusted_log_data');
 
   await page.goto('/home');
@@ -127,7 +129,7 @@ test('v2.3 指挥台、实时多轮规划、租户急停和检索调试',async({
       if(path===savedChat) {
         const replay=page.getByRole('region',{name:'执行过程'}).last();
         await replay.getByRole('button',{name:/思考过程/}).click();
-        await replay.getByRole('button',{name:/query_metric_trend/}).click();
+        await replay.getByRole('button',{name:trendSummary}).click();
         await expect(replay.locator('.ops-trace-result')).toContainText('untrusted_log_data');
       }
       await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),{message:path}).toBeLessThanOrEqual(0);

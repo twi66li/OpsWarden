@@ -81,7 +81,9 @@ function summarizeTrace(entry: TraceEntry): string {
         return rec.status ? `HTTP ${rec.status}` : String(rec.state || '未知');
       })
       .join(' / ');
-    return `双次健康复测：${statuses || '已完成'} · 容器${entry.containers_healthy ? '运行正常' : '未完全恢复'}`;
+    const health = entry.health_probe as {status?:number}|undefined;
+    const comparison = health ? ` · 对照 ${entry.health_path} HTTP ${health.status || '未知'}` : '';
+    return `${entry.path || ''} 双次复测：${statuses || '已完成'} · 容器${entry.containers_healthy ? '运行正常' : '未完全恢复'}${comparison}`;
   }
   if (phase === 'rollback') {
     return entry.restored ? '复测未通过，已自动回滚至变更前快照' : '自动回滚未确认成功，请人工复核';
@@ -247,7 +249,7 @@ export default function ManagedIncidentDetail({
     ? incident.status === 'resolved'
       ? 'done'
       : 'idle'
-    : ticket.status === 'queued' || ticket.status === 'running'
+    : ticket.status === 'queued' || ticket.status === 'running' || ticket.status === 'awaiting_metric'
       ? 'active'
       : ticket.status === 'succeeded'
         ? 'done'
@@ -278,7 +280,7 @@ export default function ManagedIncidentDetail({
         executionState === 'done'
           ? '已恢复 ✓'
           : executionState === 'active'
-            ? '执行中'
+            ? (ticket?.status==='awaiting_metric'?'等待原指标恢复':'执行中')
             : executionState === 'warn'
               ? managedStateLabel(ticket?.status)
               : executionState === 'err'
@@ -362,6 +364,7 @@ export default function ManagedIncidentDetail({
           返回告警列表
         </Button>
         <Space wrap size={8}>
+          {incident.related_threads?.[0] && <Link to={'/aiops/chat/'+incident.related_threads[0]}>回到关联对话</Link>}
           {incident.case_id && (
             <Link to={`/issues/${incident.case_id}`}>
               <Button icon={<FileSearchOutlined />}>查看诊断报告与引用</Button>
@@ -385,6 +388,7 @@ export default function ManagedIncidentDetail({
                 {incident.site_name} · {incident.classification}
               </h2>
               <Tag color={managedStateColor(incident.status)}>{managedStateLabel(incident.status)}</Tag>
+              {incident.demo&&<Tag color="cyan">演示数据 · 只读</Tag>}
               {incident.email_sent && (
                 <Tag icon={<MailOutlined />} color="blue">
                   已发 SMTP 通知
@@ -416,10 +420,15 @@ export default function ManagedIncidentDetail({
       <div className="ops-incident-split">
         <div className="ops-incident-main">
           {/* 诊断摘要 */}
-          <Card size="small" title="AI 诊断摘要与定性结论">
+          <Card size="small" title={incident.status==='resolved'?'服务已恢复':'AI 诊断摘要与定性结论'}>
+            {incident.status==='resolved' ? <>
+              <p>{ticket?.status==='succeeded'?'处置复测通过':'监控已恢复'}{incident.resolved_at && ' · '+formatTime(incident.resolved_at)}</p>
+              {incident.report?.summary && <details><summary>查看此前的 AI 诊断</summary><p>{incident.report.summary}</p></details>}
+              {incident.case_id && <Link to={'/issues/'+incident.case_id}>继续根因复盘</Link>}
+            </> :
             <p className="ops-diagnosis-text">
               {incident.report?.summary || '系统已完成异常观测收敛，暂未生成文字诊断报告，可结合下方脱敏证据或交由运维助手分析。'}
-            </p>
+            </p>}
           </Card>
 
           {/* 受控自愈审批卡片 / 手动发起表单 */}
@@ -449,10 +458,11 @@ export default function ManagedIncidentDetail({
                   </strong>
                 </div>
                 <div className="ops-meta-cell is-wide">
-                  <span>防漂移期望 Hash (expected_state_hash)</span>
+                  {incident.metric && <p>复测条件：{incident.metric} · {incident.check_path || '原规则指标窗口'}</p>}
+                  <details><summary>核对审批时的状态指纹</summary>
                   <Typography.Text code copyable className="assistant-state-hash">
                     {ticket.expected_state_hash}
-                  </Typography.Text>
+                  </Typography.Text></details>
                 </div>
                 <div className="ops-meta-cell">
                   <span>令牌有效期</span>
@@ -460,7 +470,7 @@ export default function ManagedIncidentDetail({
                 </div>
                 <div className="ops-meta-cell">
                   <span>审批人</span>
-                  <strong className="mono">{ticket.decided_by || '等待租户确认'}</strong>
+                  <strong className="mono">{ticket.decided_by || (ticket.status==='pending'?'等待租户确认':'—')}</strong>
                 </div>
               </div>
 

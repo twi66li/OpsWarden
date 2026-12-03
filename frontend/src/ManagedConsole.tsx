@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Alert, App, Button, Card, Col, Empty, Form, Input, Modal, Row, Select, Space, Statistic, Table, Tabs, Tag, Typography } from 'antd';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Alert, App, Button, Card, Col, Empty, Form, Grid, Input, Modal, Row, Select, Space, Statistic, Table, Tabs, Tag, Typography } from 'antd';
+import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { RadarChartOutlined, RobotOutlined } from '@ant-design/icons';
-import { api, post, savedAuth } from './api';
+import { api, post } from './api';
 import { useAssistant } from './assistantContext';
 import PageHero from './PageHero';
 import { AgentConfigModal, RemoteLogsModal, TenantCredentialsModal } from './ManagedCredentialsModal';
@@ -22,13 +22,13 @@ import {
 } from './managedTypes';
 
 type Site = { id: string; name: string; url?: string };
-type Answer = { question: string; text: string };
+
 
 export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
   const { message, modal } = App.useApp();
   const {open:openAssistant,setSite:setAssistantSite}=useAssistant();
   const [params, setParams] = useSearchParams();
-  const view = params.has('incident') ? 'incidents' : params.get('view') || 'sites';
+  const view = params.has('incident') ? 'incidents' : params.get('view') === 'assist' ? 'sites' : params.get('view') || 'sites';
   const incidentId = params.get('incident');
   const [sites, setSites] = useState<Site[]>([]);
   const [siteId, setSiteId] = useState<string | undefined>(()=>params.get('site')||undefined);
@@ -41,11 +41,7 @@ export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
   const [settings, setSettings] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [error, setError] = useState('');
-  const [question, setQuestion] = useState('');
-  const [answers, setAnswers] = useState<Answer[]>([]);
-  const [phase, setPhase] = useState('');
-  const [asking, setAsking] = useState(false);
-  const [evidence, setEvidence] = useState<Record<string, unknown>>();
+  const compact = !Grid.useBreakpoint().sm;
   const [proposing, setProposing] = useState(false);
   useEffect(()=>{setAssistantSite(siteId);},[siteId,setAssistantSite]);
   const querySite = params.get('site');
@@ -68,8 +64,6 @@ export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
   useEffect(() => {
     setNode(undefined);
     setTopology(undefined);
-    setAnswers([]);
-    setEvidence(undefined);
     const controller = new AbortController();
     const refresh = async () => {
       try {
@@ -171,56 +165,19 @@ export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
     }
   }
 
-  async function ask() {
-    if (!siteId || !question.trim() || asking) return;
-    const request = question.trim();
-    setQuestion('');
-    setAsking(true);
-    setPhase('正在读取站点证据');
-    setAnswers(previous => [...previous, { question: request, text: '' }]);
-    try {
-      const response = await fetch(`${MANAGED_API}/sites/${siteId}/assist`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${savedAuth()?.access_token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question: request }),
-      });
-      if (!response.ok || !response.body) throw new Error('无法开始协同排查');
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const frames = buffer.split('\n\n');
-        buffer = frames.pop() || '';
-        for (const frame of frames) {
-          if (!frame.startsWith('data: ')) continue;
-          const event = JSON.parse(frame.slice(6));
-          if (event.type === 'phase') setPhase(event.message);
-          if (event.type === 'evidence') setEvidence(event.data);
-          if (event.type === 'token')
-            setAnswers(previous =>
-              previous.map((turn, index) => (index === previous.length - 1 ? { ...turn, text: turn.text + event.text } : turn)),
-            );
-        }
-      }
-    } catch (e) {
-      message.error((e as Error).message);
-    } finally {
-      setAsking(false);
-      setPhase('');
-    }
-  }
-
   const site = sites.find(item => item.id === siteId);
   const containers = node?.containers?.length ? node.containers : topology?.containers || [];
-  const workflowSite = <Select aria-label="工作流站点" value={siteId} placeholder="选择站点" onChange={setSiteId}
+  const chooseSite = (id:string) => {setSiteId(id);setParams({view,site:id});};
+  if (params.get('view') === 'assist' && !incidentId) {
+    return <Navigate replace to={'/aiops/chat' + (querySite ? '?site=' + encodeURIComponent(querySite) : '')}/>;
+  }
+  const workflowSite = <Select aria-label="工作流站点" value={siteId} placeholder="选择站点" onChange={chooseSite}
     options={sites.map(item=>({value:item.id,label:item.name}))} style={{minWidth:180,maxWidth:'100%'}}/>;
 
   return (
     <div className="page-stack">
-      <PageHero title="站点运维" description="查看站点运行指标、告警历史与受控自愈审批。" actions={<Space wrap>
+      <PageHero title={view==='incidents'?'告警历史':'站点运维'} description="查看站点运行指标、告警历史与受控自愈审批。" actions={<Space wrap>
+          {siteId&&<Link to={'/websites/'+siteId}>返回站点</Link>}
           <Button icon={<RobotOutlined/>} disabled={!siteId} onClick={()=>openAssistant({
             siteId,incidentId:incident?.id,snapshotId:incident?.snapshot_available?incident.id:undefined,telemetry:true,
             question:incident?`请分析告警「${incident.classification}」的原因和待核对证据。`:undefined,
@@ -257,7 +214,7 @@ export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
                       <Select
                         aria-label="纳管站点"
                         value={siteId}
-                        onChange={setSiteId}
+                        onChange={chooseSite}
                         listHeight={256}
                         options={sites.map(item => ({ value: item.id, label: item.name }))}
                         style={{ minWidth: 180 }}
@@ -327,7 +284,7 @@ export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
               <ManagedIncidentDetail
                 incident={incident}
                 containers={containers}
-                readOnly={readOnly}
+                readOnly={readOnly||!!incident?.demo}
                 proposing={proposing}
                 onBack={() => setParams({ view: 'incidents' })}
                 onDecide={decide}
@@ -344,10 +301,16 @@ export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
                   })
                 }
               />
-              {incident&&<IncidentWorkflow key={incident.id} incident={incident} readOnly={readOnly}/>}
+              {incident&&<IncidentWorkflow key={incident.id} incident={incident} readOnly={readOnly||!!incident.demo}/>}
             </div>
             ) : (
               <Card title="告警记录">
+                {compact ? <div className="incident-mobile-list">{alerts.length ? alerts.map(row=>
+                  <Link key={row.id} to={'/managed?incident='+row.id}>
+                    <Space wrap><Tag color={row.severity==='P1'||row.severity==='P0'?'red':'orange'}>{row.severity}</Tag>
+                      <Tag color={managedStateColor(row.status)}>{managedStateLabel(row.status)}</Tag></Space>
+                    <strong>{row.classification}</strong><small>{row.site_name} · 查看详情</small>
+                  </Link>) : <Empty description="暂无告警"/>}</div> :
                 <Table
                   rowKey="id"
                   dataSource={alerts}
@@ -359,7 +322,8 @@ export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
                       title: '定性',
                       dataIndex: 'classification',
                       render: (text: string, row: ManagedIncident) => (
-                        <Link to={`/managed?incident=${row.id}`}>{text}</Link>
+                        <Space size={6} wrap><Link to={`/managed?incident=${row.id}`}>{text}</Link>
+                          {row.demo&&<Tag color="cyan">演示</Tag>}</Space>
                       ),
                     },
                     { title: '级别', dataIndex: 'severity' },
@@ -369,7 +333,7 @@ export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
                       render: (v: string) => <Tag color={managedStateColor(v)}>{managedStateLabel(v)}</Tag>,
                     },
                   ]}
-                />
+                />}
               </Card>
             ),
           },
@@ -387,62 +351,6 @@ export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
             key:'operations',label:'站点任务',
             children:<div className="page-stack">{workflowSite}
               {siteId&&<SiteOperationsCenter key={siteId} siteId={siteId} readOnly={readOnly} incidents={alerts}/>}</div>,
-          },
-          {
-            key: 'assist',
-            label: '协同排障',
-            children: (
-              <Card
-                title="站点性能排查"
-                extra={
-                  <Select
-                    aria-label="排查站点"
-                    disabled={asking}
-                    value={siteId}
-                    onChange={setSiteId}
-                    options={sites.map(item => ({ value: item.id, label: item.name }))}
-                    style={{ minWidth: 150 }}
-                  />
-                }
-              >
-                <div className="page-stack" aria-live="polite">
-                  {answers.map((turn, i) => (
-                    <div key={i}>
-                      <Typography.Text strong>{turn.question}</Typography.Text>
-                      <p>{turn.text}</p>
-                    </div>
-                  ))}
-                  {phase && (
-                    <Typography.Text type="secondary" role="status">
-                      {phase}
-                    </Typography.Text>
-                  )}
-                  {evidence && (
-                    <details>
-                      <summary>查看指标、拓扑与请求样本</summary>
-                      <pre className="evidence-lines">{JSON.stringify(evidence, null, 2)}</pre>
-                    </details>
-                  )}
-                  <Input.TextArea
-                    aria-label="站点排查问题"
-                    rows={3}
-                    value={question}
-                    maxLength={2000}
-                    disabled={asking}
-                    onChange={event => setQuestion(event.target.value)}
-                  />
-                  <Button
-                    type="primary"
-                    style={{ width: 'fit-content' }}
-                    onClick={() => void ask()}
-                    loading={asking}
-                    disabled={!siteId || !question.trim()}
-                  >
-                    开始排查
-                  </Button>
-                </div>
-              </Card>
-            ),
           },
         ]}
       />

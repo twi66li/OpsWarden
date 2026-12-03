@@ -82,9 +82,9 @@ test('Docker 纳管站点审批修复及性能诊断', async ({page, request}) =
     await expect(page.getByText(/实收探针 [1-9]/)).toBeVisible();
     compose('exec','-T','target-app','sh','-ec',"printf '2.5\\n' > /app/data/slow.sec");
     await request.get('http://127.0.0.1:8086/orders');
-    await page.getByRole('tab',{name:'协同排障',exact:true}).click();
-    await page.getByLabel('站点排查问题').fill('哪个接口慢，主要耗时在哪里？');
-    await page.getByRole('button',{name:'开始排查',exact:true}).click();
+    await page.getByRole('button',{name:'交给助手',exact:true}).first().click();
+    await page.getByLabel('给维护助手发消息').fill('哪个接口慢，主要耗时在哪里？');
+    await page.getByRole('button',{name:'发送',exact:true}).click();
     await expect(page.getByText(/\/orders 的 P95.*上游占/)).toBeVisible({timeout:16000});
   } finally {
     compose('start','target-app');

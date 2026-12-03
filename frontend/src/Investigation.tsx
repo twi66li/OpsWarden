@@ -3,7 +3,6 @@ import { Alert, App, Button, Card, Collapse, Descriptions, Empty, Input, Modal, 
 import { savedAuth, api, followChat, formatTime, post, streamChat } from './api';
 import { Link } from 'react-router-dom';
 import ConversationList from './ConversationList';
-import DrillWalkthrough from './DrillWalkthrough';
 import StatusTag from './StatusTag';
 import type { AgentEvent, Approval, ChatMessage, Hit, Remediation, Run, Session, SessionHistory, PageData } from './types';
 
@@ -164,7 +163,6 @@ export default function Investigation({onSource, canApprove, initialId, initialR
   const elapsed=trace?.created_at&&trace.updated_at?(Date.parse(trace.updated_at)-Date.parse(trace.created_at))/1000:null;
   function retry(){setQuestion(trace?.data.question||[...messages].reverse().find(item=>item.role==='user')?.content||'');}
   return <div className="demo-workspace">
-    <DrillWalkthrough guest={guest} hasActiveChat={messages.length > 0} />
     <div className="investigation-grid">
     <aside className="session-panel"><div className="panel-heading"><strong>调查会话</strong>{!guest&&<Button size="small" disabled={busy} onClick={fresh}>新建</Button>}</div>
       <Input.Search aria-label="搜索演练会话" placeholder="搜索历史会话" onSearch={v=>{setSearch(v);setPage(1);}} />
@@ -184,13 +182,13 @@ export default function Investigation({onSource, canApprove, initialId, initialR
       </div>}
     </section>
     <aside className="evidence-panel"><div className="panel-heading"><strong>证据与执行过程</strong></div><div className="evidence-scroll">
-      {(busy||trace||lastEvent)&&<section className="investigation-summary" aria-label="本次调查摘要"><h4>本次调查</h4>{trace&&<StatusTag status={trace.status}/>}<p>{busy?'正在收集证据与整理结论':trace?.data.result?.message||trace?.data.result?.end_reason==='answered'&&'已保存本次调查回答；请结合证据核对。'||'按保存的执行记录查看进展。'}</p>{lastEvent&&<p>最近阶段：{labels[lastEvent.name||lastEvent.node||'']||'调查进展'} · {lastEvent.summary||lastEvent.message||'已记录'}</p>}{elapsed!==null&&Number.isFinite(elapsed)&&elapsed>=0&&<p className="muted">从开始至最后记录更新 {elapsed.toFixed(1)} 秒 · {formatTime(trace!.updated_at!)}</p>}
+      {(busy||trace||lastEvent)&&<section className="investigation-summary" aria-label="本次调查摘要"><h4>本次调查</h4>{trace&&<StatusTag status={trace.status}/>}<p>{busy?'正在收集证据与整理结论':trace?.data.result?.message||trace?.data.result?.end_reason==='answered'&&'已保存本次调查回答；请结合证据核对。'||'按保存的执行记录查看进展。'}</p>{lastEvent&&<p>最近阶段：{labels[lastEvent.name||lastEvent.node||'']||'调查进展'} · {(typeof lastEvent.summary==='string'?lastEvent.summary:undefined)||lastEvent.message||'已记录'}</p>}{elapsed!==null&&Number.isFinite(elapsed)&&elapsed>=0&&<p className="muted">从开始至最后记录更新 {elapsed.toFixed(1)} 秒 · {formatTime(trace!.updated_at!)}</p>}
         {!busy&&trace&&['interrupted','failed','cancelled'].includes(trace.status)&&<><p>原问题与已有记录保留，重新调查将创建一次新运行。</p><Button disabled={guest||!!approval} onClick={retry}>用已保存问题重新调查</Button></>}
       </section>}
       <h4>知识引用 · {hits.length}</h4>{!hits.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="检索到手册后显示来源" />}
       {hits.map((hit, i) => <button className="evidence-card" key={`${hit.chunk_id}-${i}`} onClick={() => onSource(hit)}><strong>[{hit.citation_id || i + 1}] {hit.doc_title}</strong><small>{hit.version ? `v${hit.version} · ` : ''}{hit.page_start ? `第${hit.page_start}页` : '文本来源'}</small><p>{hit.text.slice(0, 160)}</p><span>查看原文与上下文 →</span></button>)}
-      <Collapse className="section-bottom" size="small" items={[{key:'process',label:`执行过程 · ${events.length} 条记录${lastEvent?' · '+(labels[lastEvent.name||lastEvent.node||'']||'调查进展'):''}`,children:<Timeline items={events.map((event, i) => ({key: i, color: event.type === 'error' ? 'red' : 'blue', content: <><strong>{labels[event.name || event.node || ''] || (event.type === 'error' ? '执行异常' : '调查进展')}</strong>{event.at&&<time className="demo-message-time muted">{formatTime(event.at)}</time>}<p className="muted">{event.summary || event.message || (event.type === 'tool_start' ? '正在查询…' : '已记录')}</p><Collapse size="small" ghost items={[{key: 'raw', label: '查看记录', children: <pre>{JSON.stringify(event, null, 2)}</pre>}]} /></>}))}/>}]}/>
-      {guest&&trace?.data.demo_operation_id&&<Link to={'/operations/'+trace.data.demo_operation_id}>查看审批与三次复测</Link>}
+      <Collapse className="section-bottom" size="small" items={[{key:'process',label:`执行过程 · ${events.length} 条记录${lastEvent?' · '+(labels[lastEvent.name||lastEvent.node||'']||'调查进展'):''}`,children:<Timeline items={events.map((event, i) => ({key: i, color: event.type === 'error' ? 'red' : 'blue', content: <><strong>{labels[event.name || event.node || ''] || (event.type === 'error' ? '执行异常' : '调查进展')}</strong>{event.at&&<time className="demo-message-time muted">{formatTime(event.at)}</time>}<p className="muted">{(typeof event.summary==='string'?event.summary:undefined) || event.message || (event.type === 'tool_start' ? '正在查询…' : '已记录')}</p><Collapse size="small" ghost items={[{key: 'raw', label: '查看记录', children: <pre>{JSON.stringify(event, null, 2)}</pre>}]} /></>}))}/>}]}/>
+      {guest&&trace?.data.demo_operation_id&&<Link to={'/demo/repairs/'+trace.data.demo_operation_id}>查看审批与三次复测</Link>}
       {runId && <><small className="muted">Run {runId.slice(0, 12)}</small><Button size="small" onClick={() => api<Run>(`/api/agent/runs/${runId}`).then(setTrace).catch(e => message.error(e.message))}>读取完整记录</Button></>}
       {runId && repairEnabled && canApprove && <Button className="section-gap" disabled={busy} onClick={() => {setRepairReason(`根据本次调查，申请关闭 ${drillService} 的演练故障注入，并核对实际请求结果。`); setRepairOpen(true);}}>申请演练修复</Button>}
       {trace && <Collapse size="small" items={[{key: 'trace', label: '查看调查原始数据', children: <pre>{JSON.stringify(trace.data, null, 2)}</pre>}]} />}

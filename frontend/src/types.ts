@@ -7,16 +7,34 @@ export interface Hit {
   parent_text?: string; file_url?: string; content_type?: string; matched_text?: string; source_name?: string;
   source_kind?: 'official' | 'private'; applicable_version?: string; checked_at?: string; content_hash?: string;
 }
+export interface ChatApprovalTicket {
+  id: string;
+  incident_id: string;
+  action: string;
+  params: Record<string, string | boolean | undefined>;
+  expected_state_hash: string;
+  status: string;
+  decided_by?: string | null;
+  expires_at?: string;
+  site_id?: string;
+  site_name?: string;
+  reason?: string;
+  result?: { decision_at?: string; trace?: Record<string, unknown>[] };
+}
 export interface ChatMessage {
   role: string;
   content: string;
   created_at?: string;
   meta?: {
     run_id?: string;
+    managed_site_id?: string;
+    incident_id?:string;
+    incident_snapshot?:boolean;
     citations?: string[];
     hits?: Hit[];
     observations?: string[];
     trace?: AssistantTraceData;
+    approval_tickets?: ChatApprovalTicket[];
     case_id?: string;
     evidence_id?: string;
     workflow?: Workflow;
@@ -37,11 +55,16 @@ export interface SessionHistory {
   cases?: Record<string, PersonalCase & {active_run_id?: string | null}>;
 }
 export interface Approval { pending?: boolean; approval_id: string; ticket_draft: Record<string, unknown>; status?: string; created_at?: string }
+export type TrendMetric = {samples:number;first:number;last:number;peak:number;peak_at?:string;
+  first_at:string;last_at:string;points?:[string,number][];gap_starts?:string[]};
+export type TrendEvidence = {site?:string;source:string;from?:string;until?:string;offline?:boolean;status:string;
+  reason?:string;series?:Record<string,TrendMetric>};
 export interface AgentEvent {
+  trend?:TrendEvidence;
   type: string; answer?: string; delta?: string; message?: string; node?: string; name?: string; agent?: string;
   at?: string;
-  summary?: string; run_id?: string; hits?: Hit[]; approval?: Approval; approval_id?: string;
-  ticket_draft?: Record<string, unknown>; result?: Record<string, unknown>; end_reason?: string;
+  summary?: string | Omit<AssistantTraceData,'steps'|'tools'>; run_id?: string; hits?: Hit[]; approval?: Approval; approval_id?: string;
+  ticket_draft?: Record<string, unknown>; ticket?: ChatApprovalTicket; result?: Record<string, unknown>; end_reason?: string;
   support_report?: SupportReport;
   workflow?: string;
   status?: string;
@@ -60,6 +83,7 @@ export interface AgentEvent {
   tools?: {name:string; label?:string; args_brief?:string}[];
 }
 export type AssistantTraceData = {
+  retry_evidence?:string;
   status?: string;
   duration_ms?: number;
   rounds?: number;
@@ -71,7 +95,7 @@ export interface Run {
   run_id: string; status: string; created_at?:string; updated_at?:string;
   data: { question?:string; result?: AgentEvent; demo_operation_id?: string; events: { kind: string; at?:string; detail: AgentEvent | Record<string, unknown> }[] };
 }
-export interface KnowledgeDoc { id: string; title: string; source: string; chunk_count: number; active_version_id?: string }
+export interface KnowledgeDoc { id: string; title: string; source: string; chunk_count: number; active_version_id?: string; owned?:boolean }
 export interface Version {
   id: string; version_id: string; doc_id: string; number: number; filename: string; content_hash: string;
   parser: string; status: string; progress: number; error: string; warnings: string[]; active: boolean;
@@ -110,7 +134,7 @@ export interface HttpMonitor {
 export interface PreflightCheck { key:string; label:string; status:'pass'|'warn'|'fail'; detail:string }
 export interface PreflightResult { passed:boolean; risk_level:string; target:string; rollback_hint:string; summary:string; checks:PreflightCheck[] }
 export type Workflow = 'auto' | 'consult' | 'diagnose' | 'review' | 'history';
-export interface SupportEntry {caseId?: string; siteId?: string; workflow?: Workflow; question?: string}
+export interface SupportEntry {pasteLogs?: boolean; caseId?: string; siteId?: string; workflow?: Workflow; question?: string}
 export interface SubmittedEvidence { id: string; label: string; kind: 'initial' | 'check_result'; text: string; collected_at: string; submitted_at: string; endpoint?: string; step_index?: number; plan_revision?: number; summary?: EvidenceSummaryData; source_kind?:string }
 export interface EvidenceSummaryData {
   total_lines:number;request_count:number;failed_requests:number;
@@ -153,6 +177,7 @@ export interface SupportReport {
   evidence_scope?: {site_name?:string; environment?:string; endpoint?:string; sources:string[]; from?:string; until?:string};
 }
 export interface PersonalCase {
+  recovery?: {incident_id: string; verified: boolean; at: string | null} | null;
   severity?:string; labels?:string[]; updated_at?:string;
   id: string; title?: string; site_id?: string; status: string; created_at: string; saved?: boolean; profile?: Partial<Site>;
   archived?: boolean; draft?: boolean; kind?:string; site_name?:string; summary?:string; sample_checks?: SampleChecks;
