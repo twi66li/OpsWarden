@@ -74,6 +74,20 @@ def _advance_rule(db, site, rule, now):
                                                         "message": "规则已恢复，原待审批方案失效"}]})).rowcount
             if not expired:
                 return result
+        awaiting = db.query(ApprovalTicket).filter_by(tenant_id=site.tenant_id, incident_id=current.id,
+                                                     status="awaiting_metric").first()
+        if awaiting:
+            expected = current.data.get("rule_condition") or {}
+            if any(rule.data.get(key) != value for key, value in expected.items()):
+                return result
+            executed = next((_stamp(step.get("at")) for step in awaiting.result.get("trace", [])
+                             if step.get("phase") == "execution"), None)
+            if not executed or _stamp(result["from"]) < executed:
+                return result
+            awaiting.status = "succeeded"
+            awaiting.result = {**awaiting.result, "trace": [*awaiting.result.get("trace", []),
+                               {"phase": "metric_recovered", "at": event_at(None, now), "metric_result": result,
+                                "message": f"原规则窗口已恢复：{result['metric']} = {result['value']}，{result['samples']} 条样本"}]}
         current.status, current.resolved_at = "resolved", now
         if db.get(IncidentNotification, (current.id, "initial")):
             enqueue(db, current, "recovery", "规则已恢复，观测值回到恢复阈值。")
@@ -84,6 +98,7 @@ def _advance_rule(db, site, rule, now):
     row = Incident(tenant_id=site.tenant_id, site_id=site.id, fingerprint="rule:" + rule.id,
                    kind="rule", severity="P1", data={
                        "rule_id": rule.id, "rule_name": name, "rule_result": result,
+                       "rule_condition": {key:rule.data.get(key) for key in ("metric","path","window_minutes","min_samples","threshold","recover_below")},
                        "endpoint": rule.data.get("path") or "", "stream_silenced": silenced,
                        "skill": rule.data.get("skill"), "target": rule.data.get("target"),
                    })

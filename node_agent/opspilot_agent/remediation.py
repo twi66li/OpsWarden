@@ -138,7 +138,7 @@ def execute(config, action, params, approval):
         if action == "restart_container":
             snapshot["before"] = current["container"]
             write_json(saved_path(config, ticket), snapshot)
-            actions.command("docker", "restart", "--time", "3", config.container(params.get("target")))
+            actions.command("docker", "restart", "--time", "3", config.container(params.get("target")), timeout=30)
             return {"snapshot_id": ticket, "reversible": False, "state_hash": state(config, action, params)["state_hash"]}
         if action == "reload_nginx_safe":
             snapshot["before"] = read_nginx(config)

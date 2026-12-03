@@ -31,6 +31,7 @@ def ensure_visitor_context(db, site):
 def ensure_visitor(db):
     from app.services.visitor_drills import ensure_visitor_drills
     from app.services.visitor_history import ensure_visitor_history
+    from app.services.visitor_operations import ensure_visitor_operations
 
     existing = db.query(User).filter_by(username=VISITOR_USERNAME).first()
     if existing and existing.id != VISITOR_ID:
@@ -53,6 +54,7 @@ def ensure_visitor(db):
     if previous:
         ensure_visitor_context(db, previous)
         ensure_visitor_history(db, previous)
+        ensure_visitor_operations(db)
         if get_settings().drill_enabled:
             ensure_visitor_drills(db)
         db.commit()
@@ -99,6 +101,7 @@ def ensure_visitor(db):
                      {"title": title, "actor": "教学示例", "note": "预置教学记录，非真实采集。"})
     ensure_visitor_context(db, site)
     ensure_visitor_history(db, site)
+    ensure_visitor_operations(db)
     if get_settings().drill_enabled:
         ensure_visitor_drills(db)
     db.commit()

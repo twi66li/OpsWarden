@@ -92,7 +92,7 @@ class WSSAgentExecutor(NodeExecutor):
             frame["approval"] = approval
         node.pending[request_id] = future
         try:
-            timeout = max(self.timeout, 50) if action in ("rollback_container", "restore_snapshot") else self.timeout
+            timeout = max(self.timeout, 50) if action in ("restart_container", "rollback_container", "restore_snapshot") else self.timeout
             async with asyncio.timeout(timeout):
                 async with node.send_lock:
                     if approval is not None:

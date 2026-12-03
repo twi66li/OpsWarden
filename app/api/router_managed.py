@@ -116,6 +116,7 @@ def control(user: AuthUser = Depends(authenticated_user), db: Session = Depends(
             "last_heartbeat_at": max((node["last_heartbeat_at"] for node in agents if node["last_heartbeat_at"]),
                                      default=None),
             "pending_approvals": tickets(db, viewer).filter(ApprovalTicket.status == "pending").count(),
+            "active_alerts": _owned_incidents(db, viewer).filter(Incident.status.in_(("open", "needs_review"))).count(),
             "kb_version": kb["version"], "kb_doc_count": kb["doc_count"], "tokens": ledger["used"],
             "daily_token_limit": limit or personal["limit"]}
 
@@ -209,11 +210,14 @@ def save_model(body: ModelIn, user: AuthUser = Depends(require_workspace_user), 
 
 
 def _model_input(body):
+    allow_loopback = get_settings().app_env == "development"
     try:
-        endpoint = validate_custom_model_endpoint(body.endpoint, allow_loopback=get_settings().app_env == "development")
+        endpoint = validate_custom_model_endpoint(body.endpoint, allow_loopback=allow_loopback)
     except (ValueError, OSError) as exc:
         raise HTTPException(400, "模型网关须使用可解析的公网 HTTPS 地址，开发环境可用回环地址") from exc
-    return CustomModelConfig(endpoint, body.model, body.api_key.get_secret_value())
+    return CustomModelConfig(
+        endpoint, body.model, body.api_key.get_secret_value(), require_public_ip=not allow_loopback
+    )
 
 
 @router.get("/models")
@@ -355,7 +359,17 @@ async def site_checkup(site_id: str, user: AuthUser = Depends(require_workspace_
     url, node = site.data.get("url"), _site_agent(site)
     smtp_configured = db.get(EncryptedCredential, (user.tenant_id, SMTP_CREDENTIAL, "")) is not None
     db.rollback()
-    return await checks(user.tenant_id, site_id, url, node, smtp_configured)
+    from starlette.concurrency import run_in_threadpool
+
+    from app.services.managed_context import query_metric_trend
+
+    result = await checks(user.tenant_id, site_id, url, node, smtp_configured)
+    history = await run_in_threadpool(query_metric_trend, user.tenant_id, site_id, "2h")
+    for key, metric in (("host_samples", "mem_pct"), ("probe_samples", "elapsed_ms")):
+        row = history.get("series", {}).get(metric)
+        result[key] = ({"status": "ok", "detail": f"近两小时 {row['samples']} 条", "at": row["last_at"]}
+                       if row else {"status": "unavailable", "detail": "近两小时无样本，请检查节点心跳或定时探针"})
+    return result
 
 
 @router.post("/sites/{site_id}/test-notification")
@@ -440,9 +454,12 @@ def demo_logs(site_id: str, source_id: Literal["nginx_error", "nginx_access"] = 
               user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
     from app.services.visitor_service import DEMO_RECORD_PREFIX, VISITOR_ID, VISITOR_TENANT
 
-    owned_site(db, user, site_id)
+    site = owned_site(db, user, site_id)
     if user.tenant_id != VISITOR_TENANT or user.user_id != VISITOR_ID:
         raise HTTPException(404, "没有演示日志")
+    samples = site.data.get("demo_operations", {}).get("logs", {}).get(source_id)
+    if samples is not None:
+        return {"source_id": source_id, "text": "\n".join(samples[-lines:]), "sample": True}
     cases = (db.query(SupportCase).join(ChatSession, SupportCase.session_id == ChatSession.id)
              .filter(SupportCase.site_id == site_id, SupportCase.tenant_id == user.tenant_id,
                      SupportCase.user_id == user.user_id, ChatSession.deleted_at.is_(None),
@@ -451,6 +468,17 @@ def demo_logs(site_id: str, source_id: Literal["nginx_error", "nginx_access"] = 
                 for line in str(item.get("text", "")).splitlines()
                 if (" HTTP" in line) == (source_id == "nginx_access")]
     return {"source_id": source_id, "text": redact("\n".join(excerpts[-lines:])[:32000])["text"], "sample": True}
+
+
+@router.get("/sites/{site_id}/demo-operations")
+def demo_operations(site_id: str, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    from app.services.visitor_service import VISITOR_ID, VISITOR_TENANT
+
+    site = owned_site(db, user, site_id)
+    data = site.data.get("demo_operations")
+    if user.tenant_id != VISITOR_TENANT or user.user_id != VISITOR_ID or not data:
+        raise HTTPException(404, "没有演示运维数据")
+    return {**data, "logs": list(data["logs"])}
 
 
 @router.get("/sites/{site_id}/topology")
@@ -473,15 +501,21 @@ def _incident_dict(incident, site):
     from app.services.managed_monitor import CLASSIFICATIONS
 
     return {"id": incident.id, "site_id": incident.site_id, "site_name": site.data.get("name", "站点"),
-            "kind": incident.kind, "classification": incident.data.get("rule_name", CLASSIFICATIONS[incident.kind]), "severity": incident.severity,
+            "kind": incident.kind,
+            "classification": incident.data.get("classification") or incident.data.get("rule_name") or CLASSIFICATIONS.get(incident.kind, "对话受控运维工单"),
+            "severity": incident.severity,
             "status": incident.status, "opened_at": incident.opened_at.isoformat() + "Z",
-            "case_id": incident.case_id, "email_sent": bool(incident.data.get("email_sent"))}
+            "resolved_at": incident.resolved_at.isoformat() + "Z" if incident.resolved_at else None,
+            "case_id": incident.case_id, "email_sent": bool(incident.data.get("email_sent")),
+            "demo": incident.data.get("demo") is True}
 
 
-def _owned_incident(db, user, incident_id):
+def _owned_incident(db, user, incident_id, *, editable=False):
     row = _owned_incidents(db, user).filter(Incident.id == incident_id).first()
     if row is None:
         raise HTTPException(404, "站点告警不存在")
+    if editable and row[0].data.get("demo") is True:
+        raise HTTPException(403, "演示告警仅供查看")
     return row
 
 
@@ -507,6 +541,7 @@ def incidents(site_id: str | None = None, user: AuthUser = Depends(get_current_u
 
 @router.get("/incidents/{incident_id}")
 def incident_detail(incident_id: str, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    from app.services.incident_evidence import case_evidence
     from app.services.incident_notifications import list_notices
     from app.services.managed_approval import ticket_dict
 
@@ -516,12 +551,30 @@ def incident_detail(incident_id: str, user: AuthUser = Depends(get_current_user)
             .first()) if incident.case_id else None
     notices = list_notices(db, incident_id)
     snapshot = db.get(IncidentEvidence, incident_id)
-    return {**_incident_dict(incident, site), "ticket": ticket_dict(ticket) if ticket else None, "notices": notices,
+    evidence = case.data.get("evidence", []) if case else []
+    if snapshot and incident.data.get("demo") is True:
+        evidence = case_evidence(snapshot.data)
+    threads = (db.query(AgentRun.session_id).join(ChatSession, ChatSession.id == AgentRun.session_id)
+               .filter(ChatSession.tenant_id == user.tenant_id, ChatSession.user_id == user.user_id,
+                       ChatSession.deleted_at.is_(None), AgentRun.data["incident_id"].as_string() == incident.id)
+               .order_by(AgentRun.created_at.desc()).limit(20).all())
+    return {**_incident_dict(incident, site), "related_threads": list(dict.fromkeys(row[0] for row in threads)),
+            "check_path": incident.data.get("endpoint"), "metric": (incident.data.get("rule_result") or {}).get("metric"),
+            "ticket": ticket_dict(ticket) if ticket else None, "notices": notices,
             "email_sent": bool(incident.data.get("email_sent")) or any(
                 row["phase"] == "initial" and row["status"] == "sent" for row in notices),
             "snapshot_available": snapshot is not None,
-            "probe": incident.data.get("probe"), "report": case.data.get("report") if case else None,
-            "evidence": case.data.get("evidence", []) if case else []}
+            "probe": incident.data.get("probe"), "report": case.data.get("report") if case else incident.data.get("demo_report"),
+            "evidence": evidence}
+
+
+@router.get("/demo-replay")
+def recorded_docker_exercise(_user: AuthUser = Depends(get_current_user)):
+    from app.services.managed_context import docker_replay, replay_trend
+
+    record = docker_replay()
+    return {"source": record["source"], "incident": record["incident"], "trend": replay_trend("2h"),
+            "observations": record["observations"], "exceptions": record.get("exceptions", [])}
 
 
 @router.get("/incidents/{incident_id}/snapshot")
@@ -538,7 +591,7 @@ def retry_notice(incident_id: str, phase: Literal["initial", "analysis", "recove
                  user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)):
     from app.services.incident_notifications import retry
 
-    _owned_incident(db, user, incident_id)
+    _owned_incident(db, user, incident_id, editable=True)
     retry(db, incident_id, phase)
     return {"queued": True}
 
@@ -554,7 +607,7 @@ def runbook_draft(incident_id: str, user: AuthUser = Depends(require_workspace_u
     from app.services.custom_model import build_custom_llm, load_tenant_model
     from app.services.incident_runbook import draft
 
-    result = draft(db, *_owned_incident(db, user, incident_id))
+    result = draft(db, *_owned_incident(db, user, incident_id, editable=True))
     fast = load_tenant_model(db, user.tenant_id, "fast")
     db.rollback()
     if fast:
@@ -577,7 +630,7 @@ def publish_runbook(incident_id: str, body: RunbookIn, user: AuthUser = Depends(
     from app.services.incident_runbook import draft
     from app.services.knowledge_access import personal_namespace
 
-    incident, site = _owned_incident(db, user, incident_id)
+    incident, site = _owned_incident(db, user, incident_id, editable=True)
     draft(db, incident, site)
     title = redact(body.title.strip())["text"]
     markdown = redact(body.markdown.strip())["text"]
@@ -612,10 +665,7 @@ async def propose(incident_id: str, body: ProposalIn, user: AuthUser = Depends(r
     from app.container import get_container
     from app.services.managed_approval import request_action
 
-    row = _owned_incidents(db, user).filter(Incident.id == incident_id).first()
-    if row is None:
-        raise HTTPException(404, "站点告警不存在")
-    incident, site = row
+    incident, site = _owned_incident(db, user, incident_id, editable=True)
     if incident.status != "open" or not (incident.kind == "application" or incident.data.get("endpoint")):
         raise HTTPException(409, "当前问题不接受新处置申请")
     if body.action in ("restart_container", "rollback_container") and not body.target:
@@ -627,22 +677,73 @@ async def propose(incident_id: str, body: ProposalIn, user: AuthUser = Depends(r
     return await request_action(get_container(), incident_id, user.tenant_id, site_id, body.action, params)
 
 
+class ChatApprovalIn(BaseModel):
+    action: Literal["restart_container", "reload_nginx_safe", "rollback_container", "cleanup_temp_logs"]
+    target: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
+    reason: str = Field(default="", max_length=240)
+    session_id: str | None = Field(default=None, max_length=64)
+
+
+@router.post("/sites/{site_id}/chat-approval")
+async def create_chat_approval(site_id: str, body: ChatApprovalIn, user: AuthUser = Depends(require_workspace_user),
+                               db: Session = Depends(get_db)):
+    from app.container import get_container
+    from app.services.chat_service import get_session
+    from app.services.managed_approval import ACTION_LABELS, request_chat_action
+
+    site = owned_site(db, user, site_id)
+    site_name = site.data.get("name", "站点")
+    thread_id = None
+    if body.session_id:
+        thread = get_session(db, user.tenant_id, body.session_id, user.user_id)
+        if not thread or not thread.assistant_chat:
+            raise HTTPException(404, "会话不存在")
+        thread_id = thread.id
+    db.rollback()
+    ticket = await request_chat_action(
+        get_container(), user.tenant_id, site_id, body.action, body.target,
+        reason=body.reason, session_id=thread_id,
+    )
+    payload = {**ticket, "site_name": site_name}
+    if thread_id:
+        def _record_message():
+            with SessionLocal() as wdb:
+                label = ACTION_LABELS.get(body.action, body.action)
+                desc = f"已提交受控运维审批工单：{label}" + (f"（目标：{body.target}）" if body.target else "") + "。请核对现场状态 Hash 后点击「同意并执行自愈」。"
+                wdb.add(Message(
+                    tenant_id=user.tenant_id, session_id=thread_id, role="assistant", content=desc,
+                    meta={"managed_site_id": site_id, "approval_tickets": [payload]},
+                ))
+                wdb.commit()
+        await run_in_threadpool(_record_message)
+    return payload
+
+
+class PriorTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=2400)
+
+
 class AssistIn(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     evidence: str | None = Field(default=None, max_length=8000)
     incident_id: str | None = Field(default=None, max_length=64)
     session_id: str | None = Field(default=None, max_length=64)
     request_id: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
+    mode: Literal["auto", "diagnose", "interpret"] = "diagnose"
+    allow_actions: bool = False
+    history: list[PriorTurn] = Field(default_factory=list, max_length=6)
 
 
-def _save_assist(user, site_id, body, output, steps, hits, summary):
+def _save_assist(user, site_id, body, output, steps, hits, summary, approval_tickets=()):
     with SessionLocal() as db:
         thread = db.query(ChatSession).filter_by(id=body.session_id, tenant_id=user.tenant_id,
                                                 user_id=user.user_id, deleted_at=None, assistant_chat=True).with_for_update().first()
         if thread is None or db.query(AgentRun.id).filter_by(session_id=thread.id, request_id=body.request_id).first():
             return
+        incident_id = body.incident_id or next((t.get("incident_id") for t in approval_tickets if t.get("incident_id")), None)
         run = AgentRun(id=_uuid(), tenant_id=user.tenant_id, session_id=thread.id, request_id=body.request_id, mode="site_assist",
-                       status="completed", data={"managed_site_id": site_id, "incident_id": body.incident_id},
+                       status=summary.get("status", "completed"), data={"managed_site_id": site_id, "incident_id": incident_id},
                        event_seq=len(steps))
         db.add(run)
         db.flush()
@@ -650,26 +751,37 @@ def _save_assist(user, site_id, body, output, steps, hits, summary):
             db.add(AgentRunEvent(run_id=run.id, tenant_id=user.tenant_id, seq=index, kind=step["type"], detail=step))
         observations = [step.get("message") or " · ".join(filter(None, [step.get("name"), step.get("summary")]))
                         for step in steps if step["type"] in ("phase", "tool")]
-        trace = {**summary, "steps": [step for step in steps if step["type"] in ("phase", "plan_round", "tool_plan")],
+        trace = {**summary, "steps": [step for step in steps if step["type"] in ("phase", "plan_round", "plan_round_end", "tool_plan")],
                  "tools": [step for step in steps if step["type"] == "tool"]}
-        db.add_all([Message(tenant_id=user.tenant_id, session_id=thread.id, role="user", content=redact(body.question)["text"]),
+        assistant_meta = {"run_id": run.id, "incident_id": incident_id, "incident_snapshot": bool(body.incident_id), "managed_site_id": site_id, "observations": observations,
+                          "hits": hits, "trace": trace}
+        if approval_tickets:
+            assistant_meta["approval_tickets"] = list(approval_tickets)
+        db.add_all([Message(tenant_id=user.tenant_id, session_id=thread.id, role="user", content=redact(body.question)["text"],
+                            meta={"managed_site_id": site_id}),
                     Message(tenant_id=user.tenant_id, session_id=thread.id, role="assistant", content=output,
-                            meta={"run_id": run.id, "observations": observations, "hits": hits, "trace": trace})])
+                            meta=assistant_meta)])
         db.commit()
 
 
+@router.post("/assist")
 @router.post("/sites/{site_id}/assist")
-async def assist(site_id: str, body: AssistIn, user: AuthUser = Depends(authenticated_user),
-                 db: Session = Depends(get_db)):
+async def assist(body: AssistIn, request: Request, user: AuthUser = Depends(authenticated_user),
+                 db: Session = Depends(get_db), site_id: str | None = None):
     from app.container import get_container
-    from app.services.assistant_quota import claim_chat
+    from app.services.assistant_intent import social_reply
+    from app.services.assistant_quota import claim_chat, claim_visitor_answer
+    from app.services.cache import check_rate_limit
     from app.services.chat_service import get_history, get_session
+    from app.services.custom_model import parse_custom_model_headers
     from app.services.incident_evidence import get_snapshot
     from app.services.managed_assist import stream
 
+    container = get_container()
     viewer = workspace_viewer(user)
-    site = owned_site(db, viewer, site_id)
-    profile = site.data
+    site = owned_site(db, viewer, site_id) if site_id is not None else None
+    profile = site.data if site else {}
+    greeting = social_reply(body.question)
     snapshot = None
     history = []
     if body.incident_id:
@@ -687,28 +799,44 @@ async def assist(site_id: str, body: AssistIn, user: AuthUser = Depends(authenti
         if existing:
             return StreamingResponse(iter(['data: {"type":"done"}\n\n']), media_type="text/event-stream")
         history = [{"role": row["role"], "content": redact(row["content"])["text"][:2400]}
-                   for row in get_history(db, thread.id, limit=6)]
+                   for row in get_history(db, thread.id, limit=6, managed_site_id=site_id, generic_chat=site_id is None)]
+    elif user.is_guest:
+        history = [{"role": row.role, "content": redact(row.content)["text"][:2400]} for row in body.history]
     db.rollback()
-    if body.session_id:
+    custom = None if greeting else await run_in_threadpool(
+        parse_custom_model_headers, request, allow_loopback=not user.is_guest and container.settings.app_env != "production")
+    if user.is_guest:
+        if not check_rate_limit(container.cache, f"guest-assist:{user.user_id}", container.settings.rate_limit_per_minute):
+            raise HTTPException(429, "请求过于频繁，请稍后再试")
+        if custom is None and not greeting:
+            if not body.request_id:
+                raise HTTPException(422, "平台问答需要请求编号")
+            await run_in_threadpool(claim_visitor_answer, user, body.request_id)
+    if body.session_id and not greeting:
         await run_in_threadpool(claim_chat, user, body.session_id)
 
     async def events():
-        output, steps, hits = [], [], []
-        async with aclosing(stream(get_container(), user, site_id, body.question, evidence=body.evidence,
-                                   profile=profile, viewer_id=viewer.user_id, snapshot=snapshot, history=history)) as feed:
+        output, steps, hits, approval_tickets = [], [], [], []
+        async with aclosing(stream(container, user, site_id, body.question, evidence=body.evidence,
+                                   profile=profile, viewer_id=viewer.user_id, snapshot=snapshot, history=history,
+                                   mode=body.mode, allow_actions=body.allow_actions, session_id=body.session_id,
+                                   **({"custom_model": custom} if custom else {}))) as feed:
             async for event in feed:
                 event.setdefault("at", _now().isoformat() + "Z")
                 if event["type"] == "answer_reset":
                     output.clear()
                 if event["type"] == "token":
                     output.append(event["text"])
-                if event["type"] in ("tool", "tool_start", "phase", "model_call", "plan_round", "tool_plan"):
+                if event["type"] in ("tool", "tool_start", "phase", "model_call", "plan_round", "plan_round_end", "tool_plan"):
                     steps.append(event)
                 if event["type"] == "retrieval":
                     hits = event["hits"]
-                if event["type"] == "done" and body.session_id and output:
-                    await run_in_threadpool(_save_assist, user, site_id, body, "".join(output), steps, hits,
-                                            event.get("summary", {}))
+                if event["type"] == "approval_ticket" and isinstance(event.get("ticket"), dict):
+                    approval_tickets.append(event["ticket"])
+                if event["type"] == "done" and body.session_id and (output or approval_tickets):
+                    final_text = "".join(output) or "已提交受控运维审批工单，请核对下方工单卡片后决定是否执行。"
+                    await run_in_threadpool(_save_assist, user, site_id, body, final_text, steps, hits,
+                                            event.get("summary", {}), approval_tickets)
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(events(), media_type="text/event-stream",

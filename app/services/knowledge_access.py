@@ -10,7 +10,15 @@ def personal_namespace(user_id: str) -> str:
 
 
 def readable_namespaces(user):
-    return (user.tenant_id, personal_namespace(user.user_id))
+    return (user.tenant_id, *personal_read_namespaces(user))
+
+
+def personal_read_namespaces(user):
+    if user.is_guest:
+        from app.services.visitor_service import VISITOR_ID
+
+        return (personal_namespace(user.user_id), personal_namespace(VISITOR_ID))
+    return (personal_namespace(user.user_id),)
 
 
 def kb_summary(db, user):

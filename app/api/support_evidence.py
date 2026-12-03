@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.auth.deps import AuthUser, get_current_user
+from app.auth.deps import AuthUser, authenticated_user, get_current_user
 from app.db.base import get_db
 from app.services.case_service import assert_editable
 from app.services.evidence_checks import summarize_evidence
@@ -16,7 +16,7 @@ router = APIRouter()
 
 
 @router.post("/evidence/preview")
-def preview(body: EvidenceIn, user: AuthUser = Depends(get_current_user)):
+def preview(body: EvidenceIn, user: AuthUser = Depends(authenticated_user)):
     result = redact(body.text)
     return {
         **result,

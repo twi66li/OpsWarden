@@ -10,6 +10,7 @@ from sqlalchemy.orm import sessionmaker
 from app.config import get_settings
 from app.db.base import Base, SessionLocal
 from app.db.models import (
+    ApprovalRequest,
     ApprovalTicket,
     Incident,
     IncidentEvidence,
@@ -30,6 +31,45 @@ def make_site(client, name):
     auth = register(client, name, "synthetic-password")
     site = client.post("/api/support/sites", headers=auth, json={"name": name, "url": "https://example.test/health"}).json()
     return auth, site["id"]
+
+
+def test_pending_work_and_verified_case_recovery(client):
+    owner, site_id = make_site(client, "workflow-recovery")
+    outsider, _ = make_site(client, "workflow-recovery-other")
+    case = client.post("/api/support/cases", headers=owner, json={"site_id": site_id, "title": "订单 503"}).json()
+    with SessionLocal() as db:
+        site = db.get(WebsiteProfile, site_id)
+        incident = Incident(tenant_id=site.tenant_id, site_id=site_id, case_id=case["id"], kind="application",
+                            severity="P1", fingerprint="orders", status="awaiting_approval",
+                            data={"classification": "订单异常"})
+        db.add(incident)
+        db.flush()
+        ticket = ApprovalTicket(tenant_id=site.tenant_id, incident_id=incident.id, thread_id=incident.id,
+                                action="repair", expected_state_hash="fixture", expires_at=_now() + timedelta(hours=1))
+        draft = ApprovalRequest(tenant_id=site.tenant_id, session_id=case["id"], ticket_draft={"title": "订单跟进"})
+        db.add_all([ticket, draft])
+        db.commit()
+        incident_id, ticket_id, draft_id = incident.id, ticket.id, draft.id
+
+    pending = "/api/workspace/pending-work?q=订单"
+    items = client.get(pending, headers=owner).json()["items"]
+    assert {(item["kind"], item["id"]) for item in items} == {("repair", incident_id), ("draft", draft_id)}
+    assert client.get(pending, headers=outsider).json()["total"] == 0
+    with SessionLocal() as db:
+        incident = db.get(Incident, incident_id)
+        incident.status, incident.resolved_at = "resolved", _now()
+        db.get(ApprovalTicket, ticket_id).status = "succeeded"
+        db.commit()
+
+    assert [item["id"] for item in client.get(pending, headers=owner).json()["items"]] == [draft_id]
+    detail = client.get("/api/support/cases/" + case["id"], headers=owner).json()
+    assert detail["status"] == case["status"]
+    assert detail["recovery"]["verified"] and detail["recovery"]["at"]
+    assert detail["recovery"]["incident_id"] == incident_id
+    for path in ("/api/workspace/cases", "/api/support/cases"):
+        result = client.get(path, headers=owner).json()
+        records = result["items"] if isinstance(result, dict) else result
+        assert next(row for row in records if row["id"] == case["id"])["recovery"] == detail["recovery"]
 
 
 def test_incident_workflow_migration(tmp_path):

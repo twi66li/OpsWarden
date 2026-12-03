@@ -1,6 +1,7 @@
 """检查站点接入的各条链路。"""
 
 import asyncio
+from datetime import datetime, timezone
 
 from app.executor import NodeUnavailable
 from app.executor.wss import executor
@@ -25,7 +26,8 @@ async def checks(tenant_id, site_id, url, node, smtp_configured):
             result = await executor.execute_readonly(tenant_id, site_id, "tail_log", {"source_id": source, "lines": 1})
         except NodeUnavailable:
             return {"status": "failed", "detail": "请检查 Agent 日志白名单和文件读取权限"}
-        return {"status": "ok", "detail": "可读取" if result.get("text") else "可读取，日志为空"}
+        return {"status": "ok", "at": datetime.now(timezone.utc).isoformat(),
+                "detail": "可读取" if result.get("text") else "可读取，日志为空"}
 
     probe_result, access, error = await asyncio.gather(probe(), log("nginx_access"), log("nginx_error"))
     return {

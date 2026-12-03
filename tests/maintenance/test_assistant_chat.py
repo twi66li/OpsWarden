@@ -64,11 +64,11 @@ def test_plain_chat_retrieves_and_preserves_owned_manual_excerpts(client, admin_
     assert client.get(f"/api/kb/chunks/{hits[0]['chunk_id']}", headers=owner).status_code == 200
     assert client.get(f"/api/kb/chunks/{hits[0]['chunk_id']}", headers=other).status_code == 404
 
-    assert ask(owner, session, "你好")["hits"] == []
-    assert prompts[-1] == "你好"
+    greeting = ask(owner, session, "你好")
+    assert greeting["hits"] == [] and greeting["answer"] == "你好！有什么可以帮你？"
     missing = ask(other, new_chat(client, other), "按我上传的手册介绍系统")
     assert missing["hits"] == [] and "没有在你已生效的手册中找到" in missing["answer"]
-    assert len(prompts) == 2
+    assert len(prompts) == 1
 
 
 def test_plain_chat_connection_failure_reports_model_error(client, monkeypatch):
@@ -81,13 +81,13 @@ def test_plain_chat_connection_failure_reports_model_error(client, monkeypatch):
 
     monkeypatch.setattr(get_container().llm, "_api", UnreachableModel(), raising=False)
     response = client.post("/api/agent/chat/stream", headers=user, json={
-        "session_id": session, "message": "hi", "workflow": "chat",
+        "session_id": session, "message": "DNS 是什么", "workflow": "chat",
         "request_id": str(uuid.uuid4()), "background": True,
     })
     assert response.status_code == 200
     assert "连接平台模型失败，请稍后重试" in response.text
     history = client.get(f"{ROOT}/{session}", headers=user).json()["messages"]
-    assert [(message["role"], message["content"]) for message in history] == [("user", "hi")]
+    assert [(message["role"], message["content"]) for message in history] == [("user", "DNS 是什么")]
 
 
 def test_guest_assistant_can_replay_but_cannot_write(client):
@@ -246,7 +246,6 @@ def test_custom_model_shares_agent_workflow_and_blocks_ssrf(client, monkeypatch,
         HEADER_ENDPOINT,
         HEADER_KEY,
         HEADER_MODEL,
-        _ephemeral_runs,
         validate_custom_model_endpoint,
     )
 
@@ -393,10 +392,9 @@ def test_custom_model_shares_agent_workflow_and_blocks_ssrf(client, monkeypatch,
         assert report["verification"]["verdict"] == "inconclusive"
         assert "请先确认检查方案" in report["summary"]
 
-        # 3. 凭据绝不落库，不进内存残留，也不扣平台 Token 额度
+        # 3. 同步/流式路径的凭据不进入数据库或消息，也不扣平台 Token 额度
         assert len(seen_calls) >= 2
         assert client.get("/api/assistant/usage", headers=user).json()["tokens"]["used"] == 0
-        assert not _ephemeral_runs
         with SessionLocal() as db:
             runs_dump = json.dumps([r.data for r in db.query(AgentRun).all()], ensure_ascii=False)
             msgs_dump = json.dumps([(m.content, m.meta) for m in db.query(Message).all()], ensure_ascii=False)

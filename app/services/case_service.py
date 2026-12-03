@@ -3,7 +3,7 @@
 from fastapi import HTTPException
 from sqlalchemy import update
 
-from app.db.models import ChatSession, SupportCase
+from app.db.models import ApprovalTicket, ChatSession, Incident, SupportCase, WebsiteProfile
 
 CASE_STATUSES = {
     "investigating",
@@ -61,6 +61,26 @@ def create_case_record(db, tenant_id, user_id, title, problem, *, actor, site=No
     return case
 
 
+def case_recoveries(db, user, case_ids):
+    """展示关联告警的最新监控结局，个人复盘状态仍由维护者确认。"""
+    if not case_ids:
+        return {}
+    rows = (db.query(Incident.case_id, Incident.id, Incident.status, Incident.resolved_at, ApprovalTicket.status)
+            .join(WebsiteProfile, WebsiteProfile.id == Incident.site_id)
+            .outerjoin(ApprovalTicket, ApprovalTicket.incident_id == Incident.id)
+            .filter(Incident.tenant_id == user.tenant_id, WebsiteProfile.user_id == user.user_id,
+                    WebsiteProfile.deleted_at.is_(None), Incident.case_id.in_(case_ids))
+            .order_by(Incident.opened_at.desc(), Incident.id.desc()).all())
+    latest = {}
+    for case_id, incident_id, status, resolved_at, ticket_status in rows:
+        if case_id not in latest:
+            latest[case_id] = {
+                "incident_id": incident_id, "verified": ticket_status == "succeeded",
+                "at": resolved_at.isoformat() + "Z" if resolved_at else None,
+            } if status == "resolved" else None
+    return latest
+
+
 def list_cases(db, user, site_id=None, kind=None, status=None, archived=None):
     query = (
         db.query(SupportCase, ChatSession)
@@ -74,8 +94,9 @@ def list_cases(db, user, site_id=None, kind=None, status=None, archived=None):
     if site_id:
         query = query.filter(SupportCase.site_id == site_id)
     rows = query.order_by(SupportCase.created_at.desc()).all()
+    recoveries = case_recoveries(db, user, [c.session_id for c, _ in rows])
     return [
-        case_item(c, s)
+        {**case_item(c, s), "recovery": recoveries.get(c.session_id)}
         for c, s in rows
         if (not kind or c.data.get("kind", "problem") == kind)
         and (kind != "problem" or not c.data.get("draft"))

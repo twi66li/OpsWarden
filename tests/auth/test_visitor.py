@@ -1,12 +1,16 @@
 """访客走原有登录与会话校验，独立示例只读；全程不调用模型。"""
 
+from types import SimpleNamespace
+from uuid import uuid4
+
 import pytest
 
 from app.config import get_settings
 from app.db.base import SessionLocal
-from app.db.models import ApprovalRequest, ApprovalTicket, ChatSession, Incident, SupportCase
+from app.db.models import ApprovalRequest, ApprovalTicket, ChatSession, Document, Incident, SupportCase
 from app.services.visitor_service import VISITOR_ID, VISITOR_TENANT, VISITOR_USERNAME, ensure_visitor
 from tests.conftest import register
+from tests.rag.test_knowledge_files import text_pdf
 
 
 def visitor_login(client):
@@ -17,13 +21,135 @@ def visitor_login(client):
     return {'Authorization': 'Bearer ' + auth['access_token']}
 
 
+def test_visitor_three_platform_turns_and_byok_bypass(client, monkeypatch):
+    from app.services import custom_model, managed_assist
+
+    calls = []
+
+    async def stream(*args, **kwargs):
+        calls.append(kwargs.get('custom_model'))
+        yield {'type': 'token', 'text': '已核对测试证据'}
+        yield {'type': 'done'}
+
+    monkeypatch.setattr(managed_assist, 'stream', stream)
+    monkeypatch.setattr(custom_model, '_resolve_host', lambda *_: ['93.184.216.34'])
+    headers = visitor_login(client)
+    path = '/api/managed/sites/visitor-example-site/assist'
+    req = {'question': '检查状态', 'request_id': str(uuid4())}
+    assert client.post(path, headers=headers, json=req).is_success
+    assert client.post(path, headers=headers, json=req).status_code == 409
+    for _ in range(2):
+        assert client.post(path, headers=headers, json={**req, 'request_id': str(uuid4())}).is_success
+    req['request_id'] = str(uuid4())
+    assert client.post(path, headers=headers, json=req).status_code == 429
+    byok = {**headers, 'X-OpsPilot-Model-Endpoint': 'https://gateway.example/v1',
+            'X-OpsPilot-Model-Id': 'guest-model', 'X-OpsPilot-Model-Key': 'synthetic-key'}
+    assert client.post(path, headers=byok, json=req).is_success
+    assert len(calls) == 4 and calls[-1].model == 'guest-model'
+    report = client.get('/api/assistant/usage', headers=headers).json()
+    assert report['chats'] == {'used': 3, 'limit': 3}
+    assert report['tokens']['limit'] == 1_000_000
+    client.cookies.clear()
+    assert client.get('/api/assistant/usage', headers=visitor_login(client)).json()['chats']['used'] == 0
+
+
+def test_visitor_pdf_limit_isolation_and_free_search(client, monkeypatch, tmp_path):
+    from app.container import get_container
+    from app.services.assistant_quota import model_allowance, model_ledgers
+    from app.services.budget import BudgetExceededError
+    from app.services.ingestion_service import process_version
+
+    container = get_container()
+    monkeypatch.setattr(container.settings, 'kb_storage_path', str(tmp_path))
+    monkeypatch.setattr(container.settings, 'pdf_parser_mode', 'mineru')
+    monkeypatch.setattr('app.api.router_kb.enqueue', process_version)
+    client.cookies.clear()
+    first = visitor_login(client)
+    path = '/api/support/documents/upload'
+
+    def upload(texts):
+        return client.post(path, headers=first, files={'file': ('visitor.pdf', text_pdf(*texts), 'application/pdf')})
+
+    assert upload(['sample'] * 21).status_code == 400
+    response = upload([f'ISOLATED_PDF_POOL runbook section {number}' for number in range(1, 21)])
+    assert response.status_code == 202, response.text
+    doc, version = response.json()['doc_id'], response.json()['version_id']
+    version_url = '/api/kb/versions/' + version
+    result = client.get(version_url, headers=first).json()
+    assert result['status'] == 'ready' and result['parser'] == 'pypdf' and len(result['pages']) == 20, result
+    assert upload(['different PDF']).status_code == 429
+    assert client.get('/api/assistant/usage', headers=first).json()['uploads'] == {'used': 1, 'limit': 1}
+    assert client.get(version_url + '/file', headers=first).status_code == 200
+    with SessionLocal() as db:
+        upload_owner = db.get(Document, doc).created_by
+    with model_allowance(upload_owner, VISITOR_TENANT):
+        ledger, = model_ledgers(SimpleNamespace(model_limits={'embedding-test': 2_000_000, 'chat-test': 2_000_000}))
+        ledger.commit(ledger.reserve('embedding', 'embedding-test', 999_999), 999_999)
+        with pytest.raises(BudgetExceededError):
+            ledger.reserve('chat', 'chat-test', 2)
+    assert client.get('/api/assistant/usage', headers=first).json()['tokens']['used'] == 999_999
+
+    def no_embedding(*_):
+        pytest.fail('访客关键词检索不应使用 Embedding')
+
+    monkeypatch.setattr(container.embedder, 'embed', no_embedding)
+    client.cookies.clear()
+    second = visitor_login(client)
+    assert client.get(version_url, headers=second).status_code == 404
+    assert client.get('/api/kb/documents/' + doc, headers=second).status_code == 404
+    query = {'query': 'ISOLATED_PDF_POOL', 'doc_ids': [doc], 'include_official': False}
+    search = '/api/maintenance/retrieval-test'
+    assert client.post(search, headers=second, json=query).json()['hits'] == []
+    assert {row['doc_id'] for row in client.post(search, headers=first, json=query).json()['hits']} == {doc}
+    preview = client.post('/api/support/evidence/preview', headers=second,
+                          json={'text': 'password=visitor-proof-secret', 'label': '输入日志'})
+    assert preview.is_success and 'visitor-proof-secret' not in preview.json()['text']
+
+
+def test_visitor_operations_samples_use_consistent_read_only_records(client):
+    with SessionLocal() as db:
+        ensure_visitor(db)
+    headers = visitor_login(client)
+    root = '/api/managed'
+    alerts = client.get(root + '/incidents', headers=headers).json()
+    assert len(alerts) == 3 and all(row['demo'] for row in alerts)
+    assert {row['status'] for row in alerts} == {'open', 'awaiting_approval', 'resolved'}
+    control = client.get(root + '/control', headers=headers).json()
+    assert (control['active_alerts'], control['pending_approvals']) == (1, 1)
+    for row in alerts:
+        site = f"{root}/sites/{row['site_id']}"
+        incident = f"{root}/incidents/{row['id']}"
+        operations = client.get(site + '/demo-operations', headers=headers).json()
+        assert operations['rule']['incident_id'] == row['id']
+        assert len(operations['metrics']) == 5 and len(operations['backups']) == 2
+        snapshot = client.get(incident + '/snapshot', headers=headers).json()
+        assert snapshot['items'] and snapshot['demo']
+        log = client.get(site + '/demo-logs?source_id=nginx_access', headers=headers).json()
+        assert log['text'].splitlines() == [line['text'] for line in snapshot['logs'][0]['lines']]
+        assert client.get(site + '/logs?source_id=nginx_access', headers=headers).status_code == 403
+        reports = client.get(site + '/reports', headers=headers).json()['items']
+        assert reports[0]['new_incidents'][0]['id'] == row['id']
+        if row['status'] == 'resolved':
+            detail = client.get(incident, headers=headers).json()
+            assert detail['ticket']['result']['trace'][-1]['samples'] == [{'state': 'normal', 'status': 200}] * 2
+    owner = register(client, 'visitor_operations_other_owner', 'pass123456')
+    assert client.get(root + '/incidents', headers=owner).json() == []
+    assert client.get(root + '/sites/visitor-example-site/demo-operations', headers=owner).status_code == 404
+
+
 def test_visitor_has_examples_and_seeding_is_idempotent(client):
     options = client.get('/auth/options').json()
     assert options['guest_enabled'] is True and 'visitor' not in options and 'password' not in options
     headers = visitor_login(client)
     assert client.get('/auth/me', headers=headers).json()['is_guest'] is True
     sites = client.get('/api/support/sites', headers=headers).json()
-    assert len(sites) == 3
+    assert len(sites) == 5
+    assert any(site['id'] == 'visitor-demo-site-test' and site['environment'] == 'test' for site in sites)
+    assert any(site['id'] == 'visitor-demo-docker-replay' for site in sites)
+    replay = client.get('/api/managed/demo-replay', headers=headers).json()
+    assert replay['incident']['after'] == [200, 200] and replay['incident']['before'] == 503
+    assert replay['trend']['series']['mem_pct']['samples'] == len(replay['observations']['host'])
+    assert replay['trend']['series']['elapsed_ms']['samples'] == len(replay['observations']['probes'])
     primary = next(site for site in sites if site['id'] == 'visitor-example-site')
     assert '教学' in primary['name'] and len(primary.get('probe_history', [])) >= 10
     assert len(primary.get('doc_ids', [])) >= 2
@@ -84,6 +210,8 @@ def test_demo_source_password_and_guest_share_workspace_without_write_access(cli
     assert client.get('/api/managed/incidents/' + incident_id, headers=guest).json()['ticket']['status'] == 'rejected'
     assert client.post(outcome, headers=full, json={'approved': False}).status_code == 200
     assert client.post(outcome, headers=full, json={'approved': True}).status_code == 409
+    demo = '/api/managed/approvals/visitor-demo-ops-checkout-approval/decision'
+    assert client.post(demo, headers=full, json={'approved': True}).status_code == 403
 
 
 @pytest.mark.parametrize('method,path,body', [
@@ -92,7 +220,6 @@ def test_demo_source_password_and_guest_share_workspace_without_write_access(cli
     ('DELETE', '/api/support/cases/visitor-example-502', None),
     ('POST', '/api/agent/chat', {'session_id': 'visitor-example-502', 'message': '不能调用模型'}),
     ('POST', '/auth/password', {'current_password': 'invalid-password', 'new_password': 'changed-pass-123'}),
-    ('POST', '/api/maintenance/retrieval-test', {'query': '不能消耗模型额度', 'doc_ids': [], 'include_official': True}),
     ('POST', '/api/sessions/delete', {'ids': ['visitor-example-502']}),
     ('PUT', '/api/maintenance/cases/visitor-example-502/metadata', {'severity': 'P0', 'labels': []}),
     ('POST', '/api/agent/approvals/visitor-demo-export-approval/decide', {'approved': True}),
@@ -103,7 +230,7 @@ def test_visitor_cannot_write_or_start_analysis(client, method, path, body):
     assert '只读体验' in response.json()['detail']
 
 
-def test_visitor_cannot_read_personal_data_or_upload(client):
+def test_visitor_cannot_read_personal_data_or_upload_non_pdf(client):
     personal = register(client, 'visitor_isolation_owner', 'pass123456')
     own_site = client.post('/api/support/sites', headers=personal, json={'name': '私人网站'}).json()
     visitor = visitor_login(client)
@@ -111,7 +238,7 @@ def test_visitor_cannot_read_personal_data_or_upload(client):
     assert client.get('/api/support/sites/visitor-example-site', headers=personal).status_code == 404
     upload = client.post('/api/support/documents/upload', headers=visitor,
                          files={'file': ('manual.txt', b'cannot upload', 'text/plain')})
-    assert upload.status_code == 403
+    assert upload.status_code == 400
 
 
 def test_visitor_reads_only_published_demo_approvals_and_evaluations(client):
@@ -146,13 +273,26 @@ def test_visitor_demo_conversations_are_read_only_and_outside_chat_quota(client)
     assert len(demo) == 12 and {thread['created_at'][5:7] for thread in demo} == {'08', '09', '10', '11'}
     url = '/api/assistant/conversations/' + demo[-1]['id']
     detail = client.get(url, headers=headers).json()
-    assert detail['read_only'] and len(detail['messages']) == 6
+    assert detail['read_only'] and len(detail['messages']) >= 6
     times = [item['created_at'] for item in detail['messages']]
     assert times == sorted(set(times))
     assert len({thread['created_at'][11:] for thread in demo}) == len(demo)
     assert client.patch(url, json={'title': '不可修改'}, headers=headers).status_code == 403
     assert client.delete(url, headers=headers).status_code == 403
     assert client.get('/api/assistant/usage', headers=headers).json()['chats']['used'] == 0
+
+
+def test_product_demo_reads_only_published_case_conversations(client):
+    root = '/api/assistant/demo-cases'
+    assert client.get(root).status_code == 401
+    owner = register(client, 'demo-reader', 'synthetic-password')
+    private = client.post('/api/assistant/conversations', headers=owner, json={'title': '私有对话'}).json()['id']
+    cases = client.get(root, headers=owner).json()
+    assert len(cases) == 12 and all(case['id'].startswith('visitor-demo-') for case in cases)
+    selected = client.get(root + '/' + cases[0]['id'], headers=owner).json()
+    assert selected['read_only'] and len(selected['messages']) >= 6
+    assert selected['context']['site'] and selected['context']['evidence']
+    assert client.get(root + '/' + private, headers=owner).status_code == 404
 
 
 def test_visitor_drill_replay_links_run_and_approved_samples(client, admin_headers, enable_drill, monkeypatch):

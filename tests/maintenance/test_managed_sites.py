@@ -381,3 +381,21 @@ def test_remediation_drift_and_failed_retest_rollback(monkeypatch):
     monkeypatch.setattr(managed_approval, "_probe", failing)
     assert asyncio.run(managed_approval._repair(record, trace)) == "rolled_back"
     assert calls == [("reload_nginx_safe", state_hash), ("restore_snapshot", after_hash)]
+
+    async def split_probe(url):
+        return {"state":"normal", "status":200} if url.endswith("/health") else await failing(url)
+
+    calls.clear()
+    trace.clear()
+    record.update(url="http://example.test/orders", health_url="http://example.test/health", metric="http_5xx")
+    monkeypatch.setattr(managed_approval, "_probe", split_probe)
+    assert asyncio.run(managed_approval._repair(record, trace)) == "rolled_back"
+    retest = next(row for row in trace if row["phase"] == "retest")
+    assert retest["path"] == "/orders" and retest["health_probe"]["status"] == 200
+    assert [sample["status"] for sample in retest["samples"]] == [502, 502]
+
+    # 即使路由现在 HTTP 200，延迟告警仍要核对原指标。
+    record["metric"] = "latency_p95"
+    monkeypatch.setattr(managed_approval, "_current_rule", lambda _: {"status": "firing"})
+    monkeypatch.setattr(managed_approval, "_probe", healthy)
+    assert asyncio.run(managed_approval._repair(record, [])) == "awaiting_metric"

@@ -327,6 +327,7 @@ class RunRecorder:
         *,
         background=False,
         queued=False,
+        byok_pending=False,
         idempotency_key=None,
         lease_owner=None,
         lease_seconds=None,
@@ -399,6 +400,7 @@ class RunRecorder:
             "question": question,
             "workflow": workflow,
             **({"background": True} if background else {}),
+            **({"byok_pending": True, "byok_required": True} if byok_pending else {}),
             "config": {k: getattr(settings, k, None) for k in config_keys},
             "source_sha256": {p: hashlib.sha256((root / p).read_bytes()).hexdigest() for p in sources},
             "backends": {

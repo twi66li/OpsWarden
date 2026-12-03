@@ -836,7 +836,7 @@ def process_version(
 
             settings = container.settings
             pdf_mode = getattr(settings, "pdf_parser_mode", "pypdf")
-            if not parsed_path and Path(filename).suffix.lower() == ".pdf" and (
+            if not parsed_path and not base_index_config.get("visitor_pdf") and Path(filename).suffix.lower() == ".pdf" and (
                 pdf_mode == "mineru" or (pdf_mode == "auto" and settings.mineru_api_key.get_secret_value().strip())
             ):
                 def check_lease():

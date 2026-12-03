@@ -11,6 +11,7 @@ from app.container import get_container
 from app.db.base import SessionLocal, get_db
 from app.db.models import SupportCase
 from app.services import agent_service, background_runs, chat_service
+from app.services.assistant_intent import social_reply
 from app.services.assistant_quota import claim_chat, model_allowance
 from app.services.cache import check_rate_limit
 from app.services.case_service import assert_editable
@@ -42,8 +43,10 @@ def _check_session_and_ratelimit(user: AuthUser, db: Session, session_id: str, w
 def chat(body: ChatIn, request: Request, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
     """非流式诊断：一次返回最终结果与全部过程事件（便于测试与调试）。"""
     container = _check_session_and_ratelimit(user, db, body.session_id, body.workflow)
-    custom_model = parse_custom_model_headers(request, allow_loopback=container.settings.app_env != "production")
-    existing = existing_request(db, body, user)
+    greeting = body.workflow == "chat" and social_reply(body.message)
+    custom_model = None if greeting else parse_custom_model_headers(
+        request, allow_loopback=container.settings.app_env != "production")
+    existing = existing_request(db, body, user, custom_model)
     if existing:
         return JSONResponse(
             {**existing.data.get("result", {}), "run_id": existing.id, "status": existing.status},
@@ -64,8 +67,10 @@ def chat_stream(body: ChatIn, request: Request, user: AuthUser = Depends(get_cur
     # 前置校验使用短生命周期同步工作单元，流式响应开始前立即归还数据库连接。
     with SessionLocal() as db:
         container = _check_session_and_ratelimit(user, db, body.session_id, body.workflow)
-        custom_model = parse_custom_model_headers(request, allow_loopback=container.settings.app_env != "production")
-        existing = existing_request(db, body, user)
+        greeting = body.workflow == "chat" and social_reply(body.message)
+        custom_model = None if greeting else parse_custom_model_headers(
+            request, allow_loopback=container.settings.app_env != "production")
+        existing = existing_request(db, body, user, custom_model)
         existing_info = (
             {
                 "id": existing.id,
@@ -78,21 +83,19 @@ def chat_stream(body: ChatIn, request: Request, user: AuthUser = Depends(get_cur
         )
     if existing_info is None:
         claim_chat(user, body.session_id)
-    # 多副本下自带模型凭据不落盘，不跨进程入队；单副本时走进程内短暂绑定，仍支持断线续传与停止生成。
-    use_background = body.background and not (custom_model is not None and container.settings.multi_replica_enabled)
+    # 临时 BYOK 通过带 TTL 的加密共享缓存传递，后台运行同样支持多副本与断线续传。
+    use_background = body.background
     if use_background and (existing_info is None or existing_info["background"]):
-        if existing_info is None:
-            try:
-                run_id = background_runs.enqueue(container, user, body, custom_model=custom_model)
-            except HTTPException as exc:
-                # 断线重试可能先于原请求提交返回。同一请求只订阅已经创建的运行。
-                with SessionLocal() as db:
-                    retry_existing = existing_request(db, body, user) if exc.status_code == 409 else None
-                    if retry_existing is None or not retry_existing.data.get("background"):
-                        raise
-                    run_id = retry_existing.id
-        else:
-            run_id = existing_info["id"]
+        try:
+            # 已有 pending 运行也必须重新进入此入口，以补绑中断的 BYOK 配置。
+            run_id = background_runs.enqueue(container, user, body, custom_model=custom_model)
+        except HTTPException as exc:
+            # 断线重试可能先于原请求提交返回。同一请求只订阅已经创建的运行。
+            with SessionLocal() as db:
+                retry_existing = existing_request(db, body, user, custom_model) if exc.status_code == 409 else None
+                if retry_existing is None or not retry_existing.data.get("background"):
+                    raise
+                run_id = retry_existing.id
         generator = background_runs.subscribe(run_id, user.tenant_id, user.user_id)
     elif existing_info is not None:
         import json
@@ -242,7 +245,7 @@ def cancel_run(run_id: str, user: AuthUser = Depends(get_current_user), db: Sess
     return {"run_id": run.id, "status": request_cancel(db, run)}
 
 
-def existing_request(db, body, user):
+def existing_request(db, body, user, custom_model=None):
     from app.db.models import AgentRun
     from app.services.support_service import redact
 
@@ -256,6 +259,7 @@ def existing_request(db, body, user):
     if run and (
         run.data["question"] not in (body.message, redact(body.message)["text"])
         or run.data.get("workflow", "auto") != body.workflow
+        or bool(run.data.get("byok_required")) != (custom_model is not None)
     ):
-        raise HTTPException(409, "同一请求编号不能用于不同问题或工作流")
+        raise HTTPException(409, "同一请求编号不能用于不同问题、工作流或模型配置")
     return run

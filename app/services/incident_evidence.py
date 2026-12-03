@@ -146,7 +146,7 @@ def get_snapshot(db, incident_id, site_id=None, *, guest=False):
     snapshot = db.get(IncidentEvidence, incident_id)
     if snapshot is None or (site_id and snapshot.data.get("site_id") != site_id):
         raise HTTPException(404, "故障证据尚未采集")
-    if guest:
+    if guest and snapshot.data.get("demo") is not True:
         return {**snapshot.data, "logs": [
             {"source": name, "status": "unavailable", "reason": "访客仅可查看演示日志", "lines": []} for name in SOURCES
         ]}

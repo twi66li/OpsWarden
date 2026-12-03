@@ -248,7 +248,7 @@ def _chat_once(container, db, tenant_id, user_id, username, session_id, question
     """非流式诊断：返回最终结果与全部过程事件（便于测试与调试）。"""
     _ensure_idempotent_message(db, tenant_id, session_id, "user", question, meta={"run_id": run_id}, run_id=run_id)
     db.commit()
-    history = chat_service.get_history(db, session_id, limit=6)
+    history = chat_service.get_history(db, session_id, limit=6, generic_chat=workflow == "chat")
     config = {"configurable": {"thread_id": session_id}}
     input_state = {
         "question": question,
@@ -379,7 +379,8 @@ def _background_input(db, run, tenant_id, session_id, input_state):
             saved = locked.data.get("background_input")
             if saved:
                 return saved
-            prior = chat_service.get_history(db, session_id, limit=5)
+            prior = chat_service.get_history(
+                db, session_id, limit=5, generic_chat=input_state.get("support_workflow") == "chat")
             prepared = {**input_state, "history": prior + [{"role": "user", "content": input_state["question"]}]}
             _ensure_idempotent_message(
                 db,
@@ -458,7 +459,7 @@ def _chat_stream(container, tenant_id, user_id, username, session_id, question, 
                 db.commit()
                 return {
                     **base_input,
-                    "history": chat_service.get_history(db, session_id, limit=6),
+                    "history": chat_service.get_history(db, session_id, limit=6, generic_chat=workflow == "chat"),
                     "support_context": context_for_session(db, session_id, tenant_id, user_id),
                 }
 

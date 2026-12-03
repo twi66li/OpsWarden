@@ -13,7 +13,7 @@ from sqlalchemy import update
 
 from app.config import get_settings
 from app.db.base import SessionLocal
-from app.db.models import ApprovalTicket, Incident, WebsiteProfile, _now, _uuid
+from app.db.models import ApprovalTicket, Incident, SiteAlertRule, WebsiteProfile, _now, _uuid
 from app.executor import NodeUnavailable
 from app.executor.approval import sign_approval
 from app.executor.wss import executor
@@ -62,7 +62,7 @@ def _find(incident_id):
 def _create(container, incident_id, action, params, state_hash, *, automatic=False):
     with SessionLocal() as db:
         incident = db.get(Incident, incident_id, with_for_update=True)
-        if not incident or incident.status != "open":
+        if not incident or incident.status != "open" or incident.data.get("demo") is True:
             return None
         require_writes(db, incident.tenant_id)
         site = db.get(WebsiteProfile, incident.site_id)
@@ -87,6 +87,60 @@ def _create(container, incident_id, action, params, state_hash, *, automatic=Fal
         incident.data = {**incident.data, "notified": False}
         db.commit()
         return ticket_dict(ticket)
+
+
+ACTION_LABELS = {
+    "restart_container": "重启容器",
+    "reload_nginx_safe": "安全重载 Nginx",
+    "rollback_container": "回滚容器版本",
+    "cleanup_temp_logs": "清理临时日志",
+}
+
+
+def _create_chat_incident(tenant_id, site_id, action, target, reason, session_id=None):
+    with SessionLocal() as db:
+        label = ACTION_LABELS.get(action, action)
+        title = (reason or "").strip()[:160] or (f"对话提议：{label} ({target})" if target else f"对话提议：{label}")
+        incident = Incident(
+            tenant_id=tenant_id,
+            site_id=site_id,
+            fingerprint=f"chat:{site_id}:{_uuid()[:12]}",
+            kind="chat_action",
+            severity="P2",
+            status="open",
+            data={
+                "source": "assistant_chat",
+                "classification": title,
+                "reason": (reason or "").strip()[:240],
+                "session_id": session_id,
+                "notified": True,
+                "analysis_complete": True,
+                "allow_healthy_precheck": True,
+            },
+        )
+        db.add(incident)
+        db.commit()
+        return incident.id, title
+
+
+async def request_chat_action(container, tenant_id, site_id, action, target=None, *, reason="", session_id=None):
+    if action not in ACTION_LABELS:
+        raise HTTPException(422, "不支持的白名单动作")
+    if action in ("restart_container", "rollback_container") and not target:
+        raise HTTPException(422, "重启或回滚容器必须提供白名单目标容器")
+    if action not in ("restart_container", "rollback_container") and target:
+        raise HTTPException(422, "该动作不需要指定目标容器")
+    await asyncio.to_thread(check_dispatch, tenant_id, site_id)
+    params = ({"target": target} if target else
+              {"use_previous": True} if action == "reload_nginx_safe" else {})
+    checked = await action_state(tenant_id, site_id, action, params)
+    if not checked.get("state_hash"):
+        raise HTTPException(409, "站点 Agent 未确认该动作或目标不在白名单内")
+    incident_id, title = await asyncio.to_thread(_create_chat_incident, tenant_id, site_id, action, target, reason, session_id)
+    ticket = await asyncio.to_thread(_create, container, incident_id, action, params, checked["state_hash"], automatic=False)
+    if ticket is None:
+        raise HTTPException(409, "创建审批工单失败，请稍后重试")
+    return {**ticket, "site_id": site_id, "reason": title}
 
 
 async def request_action(container, incident_id, tenant_id, site_id, action, params, *, automatic=False):
@@ -144,6 +198,8 @@ def decide(container, db, ticket_id, user, approved):
     if result is None:
         raise HTTPException(404, "审批单不存在")
     ticket, incident = result
+    if incident.data.get("demo") is True:
+        raise HTTPException(403, "演示审批仅供查看")
     if approved:
         require_writes(db, user.tenant_id)
     if ticket.status != "pending":
@@ -159,6 +215,8 @@ def decide(container, db, ticket_id, user, approved):
     config = {"configurable": {"thread_id": ticket.thread_id}}
     snapshot = graph.get_state(config)
     decision = graph.invoke(Command(resume=approved), config) if snapshot.next else snapshot.values
+    if not snapshot.next and "approved" not in decision:
+        raise HTTPException(409, "审批挂起检查点已失效，请重新发起审批工单")
     if decision.get("approved") is not approved:
         raise HTTPException(409, "已有审批决定，请刷新工单")
     ticket.status = "queued" if approved else "rejected"
@@ -201,12 +259,16 @@ def _claim(ticket_id):
             incident.status = "needs_review"
             db.commit()
             return None
-        url = site.data.get("url", "")
+        health_url = site.data.get("url", "")
+        url = health_url
         if incident.kind == "rule" and (endpoint := incident.data.get("endpoint")):
             parts = urlsplit(url)
             url = urlunsplit((parts.scheme, parts.netloc, endpoint, "", ""))
         record = {**ticket_dict(ticket), "tenant_id": site.tenant_id, "site_id": site.id,
-                  "url": url, "site_name": site.data.get("name", "站点")}
+                  "url": url, "health_url": health_url, "metric": (incident.data.get("rule_result") or {}).get("metric"),
+                  "rule_id": incident.data.get("rule_id"), "rule_condition": incident.data.get("rule_condition"),
+                  "aggregate_rule": not incident.data.get("endpoint"), "site_name": site.data.get("name", "站点"),
+                  "allow_healthy_precheck": bool(incident.data.get("allow_healthy_precheck"))}
         db.commit()
         return record
 
@@ -227,6 +289,9 @@ def _outcome(ticket_id, status, trace):
             incident.status = "resolved"
             incident.resolved_at = _now()
             enqueue(db, incident, "recovery", "处置成功，外部探针和容器复测通过。")
+        elif status == "awaiting_metric":
+            incident.status = "needs_review"
+            enqueue(db, incident, "outcome", "授权动作已执行，等待原告警规则窗口复测。")
         else:
             incident.status = "needs_review"
             enqueue(db, incident, "outcome", f"处置状态 {status}，请查阅执行轨迹。")
@@ -250,15 +315,42 @@ async def _probe(url):
         return {"state": "unknown"}
 
 
+def _current_rule(record):
+    from app.services.site_rules import evaluate
+
+    with SessionLocal() as db:
+        rule = db.get(SiteAlertRule, record.get("rule_id")) if record.get("rule_id") else None
+        if not rule or rule.site_id != record["site_id"] or not rule.enabled:
+            return {"status": "unavailable"}
+        condition = record.get("rule_condition") or {}
+        if any(rule.data.get(key) != value for key, value in condition.items()):
+            return {"status": "changed"}
+        return evaluate(db, rule.site_id, rule.data, _now())
+
+
 async def _repair(record, trace):
     def note(phase, **detail):
         trace.append({"phase": phase, "at": _now().isoformat() + "Z", **detail})
 
     tenant, site, action, params = (record[key] for key in ("tenant_id", "site_id", "action", "params"))
     prior, state = await asyncio.gather(_probe(record["url"]), action_state(tenant, site, action, params))
-    note("precheck", probe=prior, state_hash=state.get("state_hash"))
+    async def health_comparison():
+        url = record.get("health_url")
+        if not url or url == record["url"]:
+            return {}
+        return {"health_path": urlsplit(url).path or "/", "health_probe": await _probe(url)}
+
+    path = urlsplit(record["url"]).path or "/"
+    window_rule = bool(record.get("metric") and (record["metric"] != "http_5xx" or record.get("aggregate_rule")))
+    rule_check = await asyncio.to_thread(_current_rule, record) if window_rule else None
+    abnormal = rule_check["status"] == "firing" if rule_check else prior["state"] == "abnormal" or prior.get("timeout")
+    note("precheck", probe=prior, path=path, state_hash=state.get("state_hash"),
+         **({"metric_result": rule_check} if rule_check else {}), **await health_comparison())
     current = state.get("state_hash")
-    if not current or current != record["expected_state_hash"] or not (prior["state"] == "abnormal" or prior.get("timeout")):
+    require_abnormal = not record.get("allow_healthy_precheck")
+    if not current or current != record["expected_state_hash"] or (
+        require_abnormal and not abnormal
+    ):
         note("stale", message="线上状态已变化或无法证实故障仍存在，原方案失效")
         return "stale"
     secret = await asyncio.to_thread(_secret, tenant, site)
@@ -272,8 +364,12 @@ async def _repair(record, trace):
     post = await executor.execute_readonly(tenant, site, "list_containers", {})
     targets = [row for row in post["containers"] if not params.get("target") or row["name"] == params["target"]]
     healthy = bool(targets) and all(row["status"] == "running" for row in targets)
-    note("retest", samples=samples, containers_healthy=healthy)
+    note("retest", path=path, samples=samples, containers_healthy=healthy, **await health_comparison())
     if healthy and all(item["state"] == "normal" for item in samples):
+        # 延迟、水位和全站比例必须等待原规则窗口恢复，HTTP 200 不能替代其阈值。
+        if window_rule:
+            note("metric_review", message="动作已执行；等待原告警指标达到恢复阈值", metric=record["metric"])
+            return "awaiting_metric"
         return "succeeded"
     if result.get("reversible") and result.get("snapshot_id") and result.get("state_hash"):
         rollback = {"snapshot_id": result["snapshot_id"]}

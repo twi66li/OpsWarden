@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import or_, select, update
+from sqlalchemy import false, func, or_, select, true, update
 from starlette.concurrency import run_in_threadpool
 
 from app.config import get_settings
@@ -31,6 +31,7 @@ from app.services.run_service import (
     check_lease,
     get_run,
     live_events,
+    lock_run_row,
     make_lease_token,
     make_run_idempotency_key,
     make_worker_id,
@@ -108,6 +109,7 @@ def claim_next_run(
         conditions = [
             AgentRun.status.in_(ACTIVE),
             AgentRun.data["background"].as_boolean().is_(True),
+            func.coalesce(AgentRun.data["byok_pending"].as_boolean(), false()).isnot(true()),
             or_(
                 AgentRun.lease_owner.is_(None),
                 AgentRun.lease_expires_at.is_(None),
@@ -162,6 +164,7 @@ def claim_next_run(
                     .where(
                         AgentRun.id == cand_id,
                         AgentRun.status.in_(ACTIVE),
+                        func.coalesce(AgentRun.data["byok_pending"].as_boolean(), false()).isnot(true()),
                         AgentRun.attempt == current_attempt,
                         or_(
                             AgentRun.lease_owner.is_(None),
@@ -425,8 +428,66 @@ def _find_idempotent_run(db, tenant_id: str, session_id: str, request_id: str | 
     return None
 
 
+def _validate_existing_run(existing: AgentRun, body, question: str, custom_model) -> str:
+    if (
+        existing.data.get("question") not in (body.message, question)
+        or existing.data.get("workflow", "auto") != body.workflow
+        or bool(existing.data.get("byok_required")) != (custom_model is not None)
+    ):
+        raise HTTPException(409, "同一请求编号不能用于不同问题、工作流或模型配置")
+    return existing.id
+
+
+def _activate_byok_run(container, factory, run_id: str, tenant_id: str, config) -> None:
+    from app.services.custom_model import bind_run_custom_model, clear_run_custom_model
+
+    try:
+        def _prepare():
+            with factory() as db:
+                run = lock_run_row(db, run_id, tenant_id)
+                if run is None or run.status not in ACTIVE or not run.data.get("byok_pending"):
+                    raise HTTPException(409, "运行已结束，无法绑定自带模型")
+
+        run_with_sqlite_retry(_prepare)
+        bind_run_custom_model(container, run_id, config)
+
+        def _activate():
+            with factory() as db:
+                run = lock_run_row(db, run_id, tenant_id)
+                if run is None or run.status not in ACTIVE or not run.data.get("byok_pending"):
+                    raise HTTPException(409, "运行已结束，无法绑定自带模型")
+                run.data = {**run.data, "byok_pending": False}
+                db.commit()
+            return True
+
+        run_with_sqlite_retry(_activate)
+    except Exception:
+        def _fail_pending():
+            with factory() as db:
+                run = lock_run_row(db, run_id, tenant_id)
+                if run is None or run.status not in ACTIVE or not run.data.get("byok_pending"):
+                    return False
+                run.status = "failed"
+                run.data = {**run.data, "byok_pending": False, "result": {
+                    "status": "failed", "error_type": "CustomModelUnavailable", "custom_model": True,
+                }}
+                db.commit()
+                return True
+
+        try:
+            failed = run_with_sqlite_retry(_fail_pending)
+        except Exception as exc:
+            failed = False
+            logger.error("byok_run_failure_commit_failed run_id=%s error_type=%s", run_id, type(exc).__name__)
+        if failed:
+            try:
+                clear_run_custom_model(container, run_id)
+            except Exception as exc:
+                logger.warning("byok_run_cache_cleanup_failed run_id=%s error_type=%s", run_id, type(exc).__name__)
+        raise
+
+
 def enqueue(container, user, body, *, idempotency_key: str | None = None, custom_model=None):
-    from app.services.custom_model import bind_run_custom_model
 
     if _worker is None:
         raise HTTPException(503, "调查后台尚未就绪")
@@ -441,12 +502,7 @@ def enqueue(container, user, body, *, idempotency_key: str | None = None, custom
     resolved_key = idempotency_key or make_run_idempotency_key(body.session_id, body.request_id)
 
     def _validate_existing(existing: AgentRun) -> str:
-        if (
-            existing.data.get("question") not in (body.message, question)
-            or existing.data.get("workflow", "auto") != body.workflow
-        ):
-            raise HTTPException(409, "同一请求编号不能用于不同问题或工作流")
-        return existing.id
+        return _validate_existing_run(existing, body, question, custom_model)
 
     def _lookup_existing():
         with factory() as db:
@@ -456,6 +512,8 @@ def enqueue(container, user, body, *, idempotency_key: str | None = None, custom
         existing = run_with_sqlite_retry(_lookup_existing)
         if existing is not None:
             run_id = _validate_existing(existing)
+            if existing.data.get("byok_pending"):
+                _activate_byok_run(container, factory, run_id, user.tenant_id, custom_model)
             runtime = _current_runtime()
             if runtime is not None:
                 runtime.wake_event.set()
@@ -472,20 +530,26 @@ def enqueue(container, user, body, *, idempotency_key: str | None = None, custom
             body.workflow,
             background=True,
             queued=True,
+            byok_pending=custom_model is not None,
             idempotency_key=resolved_key,
+            session_factory=factory,
         )
         run_id = recorder.id
+        byok_pending = custom_model is not None
     except HTTPException as exc:
         if exc.status_code == 409 and (resolved_key or body.request_id):
             existing = run_with_sqlite_retry(_lookup_existing)
             if existing is not None and existing.data.get("background"):
                 run_id = _validate_existing(existing)
+                byok_pending = bool(existing.data.get("byok_pending"))
             else:
                 raise
         else:
             raise
 
-    bind_run_custom_model(run_id, custom_model)
+    if byok_pending:
+        _activate_byok_run(container, factory, run_id, user.tenant_id, custom_model)
+
     runtime = _current_runtime()
     if runtime is not None:
         runtime.wake_event.set()
@@ -581,6 +645,7 @@ def execute(
                 user.username if user else None,
                 user.tenant_id if user else None,
                 personal_error,
+                bool(run.data.get("byok_required")),
             )
 
     meta = run_with_sqlite_retry(_load_meta)
@@ -596,6 +661,7 @@ def execute(
         user_username,
         user_tenant_id,
         personal_error,
+        byok_required,
     ) = meta
 
     recorder = RunRecorder(
@@ -606,16 +672,21 @@ def execute(
         attempt=lease.attempt,
         session_factory=factory,
     )
+    from app.services.assistant_intent import social_reply
     from app.services.custom_model import (
         clear_run_custom_model,
         custom_llm_context,
+        load_run_custom_model,
         load_tenant_model,
-        pop_run_custom_model,
     )
 
-    custom_model = pop_run_custom_model(run_id)
+    custom_model = None
     try:
-        if custom_model is None and user_id and user_tenant_id == run_tenant_id:
+        greeting = run_workflow == "chat" and social_reply(run_question)
+        if byok_required:
+            # 临时 BYOK 配置恢复失败时必须终止，禁止回退租户模型或平台模型。
+            custom_model = load_run_custom_model(container, run_id, required=True)
+        elif not greeting and user_id and user_tenant_id == run_tenant_id:
             with factory() as db:
                 custom_model = load_tenant_model(db, run_tenant_id)
         with _lease_heartbeat(
@@ -703,7 +774,7 @@ def execute(
                     {
                         "status": "failed",
                         "error_type": type(exc).__name__,
-                        **({"custom_model": True} if custom_model is not None else {}),
+                        **({"custom_model": True} if byok_required else {}),
                     }
                 )
             except LeaseLostError:
@@ -711,7 +782,22 @@ def execute(
                 return False
         return True
     finally:
-        clear_run_custom_model(run_id)
+        if byok_required:
+            try:
+                def _terminal():
+                    with factory() as db:
+                        run = db.get(AgentRun, run_id)
+                        return run is not None and run.status not in ACTIVE
+
+                if run_with_sqlite_retry(_terminal):
+                    clear_run_custom_model(container, run_id)
+            except Exception as exc:
+                # 清理失败不覆盖已经持久化的运行结果；异常残留由 TTL 回收。
+                logger.warning(
+                    "byok_run_cache_cleanup_failed run_id=%s error_type=%s",
+                    run_id,
+                    type(exc).__name__,
+                )
         _notify(run_id)
 
 

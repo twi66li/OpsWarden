@@ -215,12 +215,14 @@ class ChatAPI:
         skip_budget: bool = False,
         allow_model_switch: bool = True,
         follow_redirects: bool = True,
+        require_public_ip: bool = False,
         timeout: float = 60,
     ):
         # 真实平台供应商入口：无持久账本配置即 fail closed；仅用户自带模型（BYOK）显式跳过平台账本
         self._skip_budget = skip_budget
         self._allow_model_switch = allow_model_switch
         self._follow_redirects = follow_redirects
+        self._require_public_ip = require_public_ip
         if skip_budget:
             self._budget = None
         else:
@@ -235,9 +237,11 @@ class ChatAPI:
         host = (urlsplit(base_url or "").hostname or "").lower().strip("[]")
         self._trust_env = host not in ("localhost", "127.0.0.1", "::1")
         if not follow_redirects:
+            from app.services.custom_model import make_byok_http_client
+
             self.client = OpenAI(
                 **self._client_options,
-                http_client=httpx.Client(follow_redirects=False, timeout=timeout, trust_env=self._trust_env),
+                http_client=make_byok_http_client(timeout, self._trust_env, require_public_ip=require_public_ip),
             )
         else:
             self.client = OpenAI(**self._client_options)
@@ -266,8 +270,10 @@ class ChatAPI:
             if (remaining := tool_time_left()) is not None:
                 options["timeout"] = min(options["timeout"], remaining)
             if not self._follow_redirects:
-                async with httpx.AsyncClient(
-                    follow_redirects=False, timeout=options["timeout"], trust_env=self._trust_env
+                from app.services.custom_model import make_byok_async_http_client
+
+                async with make_byok_async_http_client(
+                    options["timeout"], self._trust_env, require_public_ip=self._require_public_ip
                 ) as http_client:
                     async with AsyncOpenAI(**options, http_client=http_client) as client:
                         response = await client.chat.completions.create(**params)
@@ -472,7 +478,8 @@ class ChatAPI:
             )
             record["usage"] = response.usage.model_dump() if response.usage else {}
             message = response.choices[0].message
-            if response.choices[0].finish_reason == "length" or not (message.content or message.tool_calls):
+            record["finish_reason"] = response.choices[0].finish_reason
+            if record["finish_reason"] == "length" or not (message.content or message.tool_calls):
                 raise ValueError("模型工具调用输出为空或被截断")
             result = {"role": "assistant", "content": message.content or ""}
             if message.tool_calls:
@@ -541,6 +548,7 @@ class ChatAPI:
                 else {}
             ),
         )
+        record["finish_reason"] = finish
         if finish == "length" or not (content or calls):
             raise ValueError("模型工具调用输出为空或被截断")
         result = {"role": "assistant", "content": "".join(content)}

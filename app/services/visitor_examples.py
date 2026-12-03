@@ -1,4 +1,4 @@
-"""示例商城的公开演示记录。时间按北京时间编写，人物和观测数据为虚构。"""
+"""公开演示项目的合成运维记录。时间按北京时间编写，人物和观测数据均为虚构。"""
 
 from typing import NamedTuple
 
@@ -28,6 +28,12 @@ class Incident(NamedTuple):
     review: Review
     turns: tuple[Turn, ...]
     verification: str = ""
+    site_id: str = "visitor-example-site"
+    severity: str = "P2"
+    impact: str = ""
+    change_window: str = ""
+    rollback: str = ""
+    acceptance: str = ""
 
 
 INCIDENTS = (
@@ -46,6 +52,11 @@ INCIDENTS = (
                  "三个节点的同路径样本一致，旁路资源未受影响。关闭这次跟进，下一版给商品图文件名带上内容版本。"),
         ),
         "2026-08-06T10:09:00+08:00 edge=east,north,south HTTP=200 ETag=v83\n08-06 10:10 home-hero.webp Age=903",
+        site_id="visitor-example-site", severity="P2",
+        impact="华东商品详情主图短时显示旧版本，结算和下单链路未受影响。",
+        change_window="09:30–10:00 低峰窗口，仅刷新单一静态资源。",
+        rollback="停止刷新任务；源站与其他页面缓存不做变更。",
+        acceptance="华东、华北、华南同路径均返回 ETag v83，首页其他资源 Age 保持连续。",
     ),
     Incident(
         "receipt", "账单导出返回 403", "/billing/export",
@@ -62,6 +73,11 @@ INCIDENTS = (
                  "功能和权限的复测结果都符合预期。工单记录这两次请求编号和签名期限，账单不需要重新导出。"),
         ),
         "2026-08-15T14:20:00+08:00 fresh_link same_tenant HTTP=200\n08-15 14:22 fresh_link other_tenant HTTP=403",
+        site_id="visitor-demo-site-billing", severity="P2",
+        impact="财务人员无法下载已打开超过 30 分钟的账单，未影响账单生成和账务数据。",
+        change_window="验收环境先行验证，随后在工作日低峰发布页面提示。",
+        rollback="保留原 30 分钟签名期限，关闭新入口后回退为重新打开账单页。",
+        acceptance="同租户新链接返回 200，跨租户请求仍返回 403，过期链接出现重新生成入口。",
     ),
     Incident(
         "stock", "库存接口偶发超时", "/inventory",
@@ -76,7 +92,14 @@ INCIDENTS = (
                  "异常集中在库存同步外部读取。证据不足以支持重启商城，先核对仓库侧逾时记录和两端的请求编号。"),
             Turn("08-27 08:52", "08-27 09:01", "夜班没重启，02:29 后请求恢复。仓库侧还没导出日志，能结案吗？",
                  "可以记录样本恢复，根因继续待核对。保留一条次夜观察任务，比较正常批次与超时批次的大小和上游耗时。"),
+            Turn("08-28 02:41", "08-28 02:43", "次夜同一同步窗口跑了 16 个批次，没有 504；仓库侧仍未给出前一晚链路。",
+                 "记录恢复样本但不把它写成根因修复。维持观察，等仓库侧链路与批次大小补齐后再决定是否调整超时或批次。"),
         ),
+        site_id="visitor-example-site", severity="P2",
+        impact="夜间库存查询偶发超时，库存同步窗口内部分运营查询延迟，订单写入正常。",
+        change_window="仅保留夜间同步窗口的只读观测，不执行全站重启。",
+        rollback="无配置变更；若后续调整批次，先恢复原批次大小。",
+        acceptance="同一窗口连续两晚无 504，并取得仓库侧请求链路和批次大小对照。",
     ),
     Incident(
         "session", "登录后偶发跳回首页", "/auth/refresh",
@@ -93,6 +116,11 @@ INCIDENTS = (
                  "登录、刷新和退出的证据闭环完成。记录两种浏览器的结果后结案，并把 Cookie 路径加入入口发布用例。"),
         ),
         "2026-09-05T10:31:00+08:00 login_refresh success=10/10 browsers=chrome,safari\n09-05 10:34 after_logout refresh_http=401",
+        site_id="visitor-demo-site-test", severity="P1",
+        impact="登录后刷新订单页可能丢失会话，影响验收回归中的账户与订单流程。",
+        change_window="先在认证回归环境调整 Cookie Path，再进入下一次发布窗口。",
+        rollback="恢复旧入口路由与 Cookie Path，并撤销新代理规则。",
+        acceptance="Chrome、Safari 各 5 轮登录和刷新成功；退出后刷新请求保持 401。",
     ),
     Incident(
         "queue", "订单通知晚到十几分钟", "/orders/notifications",
@@ -109,6 +137,11 @@ INCIDENTS = (
                  "主链路样本恢复。关闭通知延迟工单，另跟进失败事件的数据修复，避免直接重放造成重复通知。"),
         ),
         "2026-09-16T21:02:00+08:00 partition=3 lag=22\n09-16 21:05 notification recent_orders=5 duplicate_sends=0",
+        site_id="visitor-example-site", severity="P1",
+        impact="第 3 分区订单通知延迟十余分钟，订单创建成功但客户通知滞后。",
+        change_window="当班处理单条毒消息，不暂停其他分区消费者。",
+        rollback="将隔离事件恢复至原队列前先停用回放，避免重复通知。",
+        acceptance="积压回落至 30 以下，连续 5 笔新订单各收到一次通知，隔离事件原文保留。",
     ),
     Incident(
         "report", "高峰报表被限流", "/reports/daily",
@@ -125,6 +158,11 @@ INCIDENTS = (
                  "样本表明队列节奏有效，3 次限流均按响应头等待。记录报表最终完成时间和验收批次后关闭跟进。"),
         ),
         "2026-09-25T08:36:00+08:00 batch_done=74/74 retry_429=3 max_report_delay_s=41",
+        site_id="visitor-demo-site-billing", severity="P2",
+        impact="整点日报批次频繁触发上游限流，部分报表延迟但没有丢失。",
+        change_window="次日整点批次前调整客户端退避与并发节奏。",
+        rollback="恢复原队列节奏并停止新批次策略；不修改上游限流阈值。",
+        acceptance="整点批次全部完成，429 按 Retry-After 退避，最大延迟不高于 60 秒。",
     ),
     Incident(
         "payment", "支付回调重复到达", "/payments/callback",
@@ -141,6 +179,8 @@ INCIDENTS = (
                  "幂等复测通过。记录三次请求与唯一记账条目，历史对账继续独立跟进，避免把修复与冲正混在一个工单里。"),
         ),
         "2026-10-09T15:43:00+08:00 callback_replay attempts=3 ledger_writes=1 receipts=3",
+        site_id="visitor-demo-site-billing", severity="P1", impact="重复回调产生两条记账记录，需人工核对受影响订单。",
+        change_window="测试订单回放验收后安排低峰发布。", rollback="回退回调处理版本，保留接收审计。", acceptance="同事件重放三次仅记账一次。",
     ),
     Incident(
         "search", "检索接口响应变慢", "/catalog/search",
@@ -156,6 +196,8 @@ INCIDENTS = (
             Turn("10-19 16:15", "10-19 16:18", "过滤条件收窄后 P95 190ms，但宽查询的执行计划还要等 DBA 看。",
                  "先把两组数据登记到同一记录。宽查询尚未验收，保留跟进，拿到排序行数和扫描范围再确认改动。"),
         ),
+        severity="P2", impact="宽条件价格排序查询变慢，其他路由延迟正常。", change_window="待 DBA 核对执行计划后安排。",
+        rollback="维持连接池原配置。", acceptance="相同查询条件下核对执行计划与 P95。",
     ),
     Incident(
         "shipment", "发货状态更新延迟", "/shipments",
@@ -172,6 +214,8 @@ INCIDENTS = (
                  "在线样本与积压回放都通过。把两个队列的消费位点留在工单，并在下一次迁移单里加目标队列核对。"),
         ),
         "2026-10-29T18:20:00+08:00 recent_shipments=3 status_age_s<60\n10-29 18:23 replayed=46 duplicates=0",
+        severity="P1", impact="仓库已发货但客服后台状态未更新。", change_window="当班灰度切换并分批回放。",
+        rollback="恢复旧队列路由，保留消费位点。", acceptance="新订单状态及时更新，积压回放无重复更新。",
     ),
     Incident(
         "promotion", "促销价格刷新不一致", "/promotions",
@@ -188,6 +232,8 @@ INCIDENTS = (
                  "前后两个生效边界均已核对。把 revision 比对加入促销发布检查，关闭这次页面缓存跟进。"),
         ),
         "2026-11-06T16:05:00+08:00 in_campaign page=79 checkout=79\n11-07 09:14 after_campaign page=89 checkout=89",
+        severity="P2", impact="活动页展示价格与结算价格不一致。", change_window="确认结算价格后刷新活动页面。",
+        rollback="停止刷新并恢复活动页面缓存策略。", acceptance="活动内外页面与结算价格一致。",
     ),
     Incident(
         "checkout", "结算慢请求复盘", "/checkout",
@@ -203,6 +249,8 @@ INCIDENTS = (
             Turn("11-18 17:40", "11-18 17:42", "分路由看板有了，本周工作日高峰请求量只有上次的六成，目前没法做等量比较。",
                  "工单继续处理中。保留未达到对照条件的说明，下次同时记录请求量、连接等待和 5xx，再决定是否关闭。"),
         ),
+        severity="P1", impact="高峰时结算延迟上升，恢复原因仍待确认。", change_window="下次同等级流量窗口观察。",
+        rollback="只读观察，无需回滚。", acceptance="同流量窗口对照请求量、连接等待和 5xx。",
     ),
     Incident(
         "export", "大报表导出等待时间过长", "/reports/export",
@@ -218,5 +266,7 @@ INCIDENTS = (
             Turn("11-26 09:32", "11-26 09:34", "审批里补了大小文件分布，负责人要求再给一份大报表 p95，昨天没有按尺寸聚合。",
                  "保持待审批，先补按尺寸分组的等待和执行 P95。上线目标写成小文件等待下降且大文件无新增堆积。"),
         ),
+        site_id="visitor-demo-site-billing", severity="P2", impact="小报表排队约八分钟，执行本身仅需数秒。",
+        change_window="补齐容量数据后确定。", rollback="恢复原队列路由并保留在途任务。", acceptance="小文件等待下降且大文件无新增堆积。",
     ),
 )

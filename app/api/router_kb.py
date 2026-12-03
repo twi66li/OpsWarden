@@ -108,6 +108,20 @@ def _store_upload(file, title, doc_id, parsed_file, user, db, version_id, contai
     parsed_data = parsed_file.file.read(10 * 1024 * 1024 + 1) if parsed_file else b""
     if not data or len(data) > 10 * 1024 * 1024 or len(parsed_data) > 10 * 1024 * 1024:
         raise HTTPException(400, "原文件和解析文件各不超过10MB，原文件不能为空")
+    if user.is_guest:
+        from io import BytesIO
+
+        from pypdf import PdfReader
+
+        if Path(filename).suffix.lower() != ".pdf" or parsed_file:
+            raise HTTPException(400, "访客仅可上传原始 PDF 文件")
+        try:
+            pdf = PdfReader(BytesIO(data))
+            pages = 0 if pdf.is_encrypted else len(pdf.pages)
+        except Exception as exc:
+            raise HTTPException(400, "无法读取 PDF，请检查文件格式") from exc
+        if not 1 <= pages <= 20:
+            raise HTTPException(400, "访客 PDF 须为未加密的 1–20 页文档")
     if parsed_file and (Path(filename).suffix.lower() != ".pdf" or not parsed_data):
         raise HTTPException(400, "MinerU解析结果必须与原PDF一同上传")
     title = title.strip() or Path(filename).stem
@@ -185,7 +199,7 @@ def _store_upload(file, title, doc_id, parsed_file, user, db, version_id, contai
         content_hash=digest,
         original_path=str(original),
         parsed_path=parsed_path,
-        index_config={"input_hash": input_hash},
+        index_config={"input_hash": input_hash, **({"visitor_pdf": True} if user.is_guest else {})},
     )
     db.add(version)
     if site and doc.id not in site.data.get("doc_ids", []):
@@ -195,7 +209,7 @@ def _store_upload(file, title, doc_id, parsed_file, user, db, version_id, contai
 
 
 @router.get("/versions/{version_id}")
-def get_version(version_id: str, user: AuthUser = Depends(get_current_user)):
+def get_version(version_id: str, user: AuthUser = Depends(authenticated_user)):
     with SessionLocal() as db:
         version, doc = _get_version(db, version_id, user)
         chunks = db.scalars(select(DocumentChunk).filter_by(version_id=version.id, tenant_id=version.tenant_id)).all()
@@ -203,7 +217,7 @@ def get_version(version_id: str, user: AuthUser = Depends(get_current_user)):
 
 
 @router.get("/versions/{version_id}/file")
-def get_original(version_id: str, user: AuthUser = Depends(get_current_user)):
+def get_original(version_id: str, user: AuthUser = Depends(authenticated_user)):
     with SessionLocal() as db:
         version, _ = _get_version(db, version_id, user)
         original_path = version.original_path
@@ -214,7 +228,7 @@ def get_original(version_id: str, user: AuthUser = Depends(get_current_user)):
 
 
 @router.get("/versions/{version_id}/status")
-def version_status(version_id: str, user: AuthUser = Depends(get_current_user)):
+def version_status(version_id: str, user: AuthUser = Depends(authenticated_user)):
     with SessionLocal() as db:
         version, doc = _get_version(db, version_id, user)
         return _version_dict(version, doc)
@@ -258,7 +272,7 @@ def activate_version(version_id: str, user: AuthUser = Depends(get_current_user)
 
 
 @router.get("/chunks/{chunk_id}")
-def get_chunk(chunk_id: str, user: AuthUser = Depends(get_current_user)):
+def get_chunk(chunk_id: str, user: AuthUser = Depends(authenticated_user)):
     with SessionLocal() as db:
         chunk = db.scalar(
             select(DocumentChunk).where(
@@ -312,7 +326,7 @@ def list_documents(user: AuthUser = Depends(get_current_user)):
 
 
 @router.get("/documents/{doc_id}")
-def get_document(doc_id: str, user: AuthUser = Depends(get_current_user)):
+def get_document(doc_id: str, user: AuthUser = Depends(authenticated_user)):
     with SessionLocal() as db:
         doc = db.scalar(
             select(Document).where(
@@ -329,11 +343,12 @@ def get_document(doc_id: str, user: AuthUser = Depends(get_current_user)):
             "source": doc.source,
             "content": doc.content,
             "chunk_count": doc.chunk_count,
+            "owned": doc.created_by == user.user_id,
         }
 
 
 @router.get("/documents/{doc_id}/versions")
-def list_versions(doc_id: str, user: AuthUser = Depends(get_current_user)):
+def list_versions(doc_id: str, user: AuthUser = Depends(authenticated_user)):
     with SessionLocal() as db:
         doc = db.scalar(
             select(Document).where(
@@ -409,12 +424,13 @@ def debug_search(body: DebugSearchIn, user: AuthUser = Depends(authenticated_use
         raise HTTPException(429, "资料检索过于频繁，请一分钟后重试")
     viewer = workspace_viewer(user)
     site = owned_site(db, viewer, body.site_id) if body.site_id else None
+    owner = user if body.scope == "personal" else viewer
     namespace = {"official": OFFICIAL_TENANT, "workspace": viewer.tenant_id,
-                 "personal": personal_namespace(viewer.user_id)}[body.scope]
+                 "personal": personal_namespace(owner.user_id)}[body.scope]
     query = db.query(Document.id, Document.active_version_id).filter(
         Document.tenant_id == namespace, Document.deleted_at.is_(None))
     if body.scope != "official":
-        query = query.filter(Document.created_by == viewer.user_id, Document.active_version_id.is_not(None))
+        query = query.filter(Document.created_by == owner.user_id, Document.active_version_id.is_not(None))
         if site is not None:
             query = query.filter(Document.id.in_(site.data.get("doc_ids", [])))
     versions = dict(query.all())

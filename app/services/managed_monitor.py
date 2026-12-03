@@ -251,6 +251,25 @@ def _finish_analysis(incident_id, body):
         db.commit()
 
 
+def _pending_rule_proposal(incident_id):
+    from app.db.models import SiteAlertRule
+    from app.services.site_automation import WRITE_SKILLS
+    from app.services.site_rules import evaluate
+
+    with SessionLocal() as db:
+        incident = db.get(Incident, incident_id)
+        if not incident.case_id or incident.status != "open" or incident.data.get("skill") not in WRITE_SKILLS:
+            return None
+        rule = db.get(SiteAlertRule, incident.data.get("rule_id"))
+        if not rule or not rule.enabled or rule.site_id != incident.site_id:
+            return None
+        if any(rule.data.get(k) != v for k, v in (incident.data.get("rule_condition") or {}).items()):
+            return None
+        if evaluate(db, incident.site_id, rule.data, _now())["status"] == "firing":
+            return incident.data
+        return None
+
+
 async def _advance(container, item):
     incident_id, site_id, tenant_id, _name, kind = item
     policy, readonly = await asyncio.to_thread(_ensure_initial, incident_id)
@@ -260,6 +279,12 @@ async def _advance(container, item):
         await asyncio.to_thread(_finish_analysis, incident_id, "")
         return
     await capture(incident_id)
+    if kind == "rule" and policy == "L2" and not readonly:
+        proposal = await asyncio.to_thread(_pending_rule_proposal, incident_id)
+        if proposal:
+            from app.services.site_automation import run_rule_skill
+
+            await run_rule_skill(container, incident_id, tenant_id, site_id, proposal)
     state = await asyncio.to_thread(_case_state, incident_id, container)
     if state is None:
         return
@@ -276,9 +301,10 @@ async def _advance(container, item):
             if kind == "application" and state["status"] in ("open", "awaiting_approval"):
                 ticket = await suggest(container, incident_id, tenant_id, site_id, state["data"])
             if kind == "rule" and state["status"] == "open" and state["data"].get("skill"):
-                from app.services.site_automation import run_rule_skill
+                from app.services.site_automation import WRITE_SKILLS, run_rule_skill
 
-                ticket = await run_rule_skill(container, incident_id, tenant_id, site_id, state["data"])
+                if policy != "L2" or state["data"]["skill"] not in WRITE_SKILLS:
+                    ticket = await run_rule_skill(container, incident_id, tenant_id, site_id, state["data"])
     except HTTPException as exc:
         if exc.status_code != 423:
             raise

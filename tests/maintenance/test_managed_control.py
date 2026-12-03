@@ -111,6 +111,24 @@ def test_automatic_policy_and_notification_mute(client, monkeypatch):
             assert db.get(IncidentNotification, (incident, "analysis")) is None
 
 
+def test_rule_can_reach_manual_approval_while_diagnosis_is_running(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.services import site_automation
+
+    item = ("incident", "site", "tenant", "订单", "rule")
+    proposal = {"skill": "restart_container", "endpoint": "/orders"}
+    propose = AsyncMock()
+    monkeypatch.setattr(managed_monitor, "capture", AsyncMock())
+    monkeypatch.setattr(managed_monitor, "_case_state", lambda *_: None)
+    monkeypatch.setattr(managed_monitor, "_pending_rule_proposal", lambda _: proposal)
+    monkeypatch.setattr(site_automation, "run_rule_skill", propose)
+    for policy, locked in [("L1", False), ("L2", True), ("L2", False)]:
+        monkeypatch.setattr(managed_monitor, "_ensure_initial", lambda _, p=policy, locked=locked: (p, locked))
+        asyncio.run(managed_monitor._advance(None, item))
+    propose.assert_awaited_once_with(None, "incident", "tenant", "site", proposal)
+
+
 def test_trend_and_hot_context_are_site_bound_and_escaped(client):
     owner, site = make_site(client, "control-telemetry")
     tenant, _, _ = make_incident(site)
@@ -225,3 +243,96 @@ def test_retrieval_debug_uses_visibility_and_real_cached_routes(client, monkeypa
     assert client.get(ROOT + "/control", headers=outsider).json()["kb_version"] == outsider_version
     overview = client.get("/api/eval/overview", headers=owner).json()
     assert overview["recall_at_5"] == 1.0 and overview["token_reduction"] == 61.67
+
+
+def test_approval_decide_reconciles_checkpoint_after_db_commit_failure(client, monkeypatch):
+    from app.auth.deps import AuthUser
+    from app.db.models import ApprovalTicket
+
+    owner, site = make_site(client, "approval-reconcile")
+    tenant, user_id, incident_id = make_incident(site)
+    user = AuthUser(user_id=user_id, tenant_id=tenant, username="approval-reconcile", role="user")
+    container = get_container()
+    ticket = managed_approval._create(container, incident_id, "restart_container", {"target": "app"}, "sha256:h1")
+    assert ticket["status"] == "pending"
+
+    # 1. 故障注入：LangGraph checkpoint 已 resume=True，但紧接着 db.commit() 失败回滚
+    with SessionLocal() as db:
+        def failing_commit():
+            db.rollback()
+            raise RuntimeError("simulated db commit failure")
+
+        monkeypatch.setattr(db, "commit", failing_commit)
+        with pytest.raises(RuntimeError, match="simulated db commit failure"):
+            managed_approval.decide(container, db, ticket["id"], user, True)
+
+    with SessionLocal() as db:
+        row = db.get(ApprovalTicket, ticket["id"])
+        assert row.status == "pending"
+        # 2. 此时若改发相反决定（False），必须被检查点拦截返 409，绝不脑裂
+        with pytest.raises(HTTPException) as conflict:
+            managed_approval.decide(container, db, ticket["id"], user, False)
+        assert conflict.value.status_code == 409
+        # 3. 重试相同决定（True），应对账补提交为 queued
+        reconciled = managed_approval.decide(container, db, ticket["id"], user, True)
+        assert reconciled["status"] == "queued"
+
+    # 4. 极端情况：检查点快照缺失（空状态）须显式返 409 而非误判
+    _, _, lost_incident = make_incident(site)
+    lost_ticket = managed_approval._create(container, lost_incident, "restart_container", {"target": "app"}, "sha256:h2")
+    with SessionLocal() as db:
+        db.get(ApprovalTicket, lost_ticket["id"]).thread_id = "managed-nonexistent-checkpoint"
+        db.commit()
+        with pytest.raises(HTTPException) as missing:
+            managed_approval.decide(container, db, lost_ticket["id"], user, True)
+        assert missing.value.status_code == 409 and "检查点" in missing.value.detail
+
+
+def test_byok_dns_rebinding_blocked_at_tcp_connect_and_pins_public_ip(monkeypatch):
+    import httpcore
+
+    dns_state = {"ips": {"8.8.8.8"}}
+    monkeypatch.setattr(custom_model, "_resolve_host", lambda _host, _port: set(dns_state["ips"]))
+
+    # 1. 校验期解析为公网 IP 通过，require_public_ip=True
+    config = custom_model.CustomModelConfig(
+        custom_model.validate_custom_model_endpoint("https://rebind.example.com/v1", allow_loopback=False),
+        "gpt-test",
+        "sk-test",
+        require_public_ip=True,
+    )
+    sync_client = custom_model.make_byok_http_client(5.0, trust_env=False, require_public_ip=config.require_public_ip)
+    async_client = custom_model.make_byok_async_http_client(
+        5.0, trust_env=False, require_public_ip=config.require_public_ip
+    )
+    try:
+        # 2. 模拟建连瞬间 DNS 重绑定至回环/云元数据地址：同步与异步 backend 均立刻拦截
+        for evil_ip in ("127.0.0.1", "169.254.169.254", "10.0.0.5"):
+            dns_state["ips"] = {evil_ip}
+            with pytest.raises(httpcore.ConnectError):
+                sync_client._transport._pool._network_backend.connect_tcp("rebind.example.com", 443)
+            with pytest.raises(httpcore.ConnectError):
+                asyncio.run(async_client._transport._pool._network_backend.connect_tcp("rebind.example.com", 443))
+
+        # 3. 恢复合法公网 IP 时，底层 connect_tcp 收到的是已钉死的公网 IP 而非原域名（消除二次 DNS 解析）
+        dns_state["ips"] = {"93.184.216.34", "1.1.1.1"}
+        seen_sync, seen_async = [], []
+        monkeypatch.setattr(
+            httpcore.SyncBackend, "connect_tcp",
+            lambda _self, host, port, **_kw: seen_sync.append((host, port)) or "sync-stream",
+        )
+
+        async def fake_async_connect(_self, host, port, **_kw):
+            seen_async.append((host, port))
+            return "async-stream"
+
+        monkeypatch.setattr(httpcore.AnyIOBackend, "connect_tcp", fake_async_connect)
+        assert sync_client._transport._pool._network_backend.connect_tcp("rebind.example.com", 443) == "sync-stream"
+        assert asyncio.run(
+            async_client._transport._pool._network_backend.connect_tcp("rebind.example.com", 443)
+        ) == "async-stream"
+        assert seen_sync == [("1.1.1.1", 443)]
+        assert seen_async == [("1.1.1.1", 443)]
+    finally:
+        sync_client.close()
+        asyncio.run(async_client.aclose())

@@ -4,23 +4,25 @@ from typing import Generic, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import Text, case, cast, func, or_
+from sqlalchemy import Text, case, cast, func, literal, or_
 from sqlalchemy.orm import Session
 
-from app.auth.deps import AuthUser, get_current_user
+from app.auth.deps import AuthUser, authenticated_user, get_current_user, workspace_viewer
 from app.config import get_settings
 from app.db.base import get_db
 from app.db.models import (
     ApprovalRequest,
+    ApprovalTicket,
     ChatSession,
     Document,
+    Incident,
     RemediationRequest,
     SupportCase,
     Ticket,
     WebsiteProfile,
 )
-from app.services.case_service import case_item
-from app.services.knowledge_access import personal_namespace
+from app.services.case_service import case_item, case_recoveries
+from app.services.knowledge_access import personal_read_namespaces
 from app.services.visitor_service import DEMO_DRILL_PREFIX, DEMO_RECORD_PREFIX
 
 router = APIRouter(prefix="/api/workspace", tags=["workspace"])
@@ -124,8 +126,6 @@ def read_page(kind, params, user, db):
             )
         query = query.order_by(SupportCase.created_at.desc(), SupportCase.session_id.desc())
 
-        def serialize(row):
-            return case_item(*row)
     elif kind == "sites":
         query = db.query(WebsiteProfile).filter_by(tenant_id=user.tenant_id, user_id=user.user_id, deleted_at=None)
         if params.environment:
@@ -165,9 +165,7 @@ def read_page(kind, params, user, db):
         def serialize(row):
             return {"id": row.id, "title": row.title, "created_at": row.created_at.isoformat()}
     elif kind == "documents":
-        query = db.query(Document).filter_by(
-            tenant_id=personal_namespace(user.user_id), created_by=user.user_id, deleted_at=None
-        )
+        query = db.query(Document).filter(Document.tenant_id.in_(personal_read_namespaces(user)), Document.deleted_at.is_(None))
         if params.q:
             query = query.filter(Document.title.icontains(params.q, autoescape=True))
         query = query.order_by(Document.created_at.desc(), Document.id.desc())
@@ -179,6 +177,7 @@ def read_page(kind, params, user, db):
                 "source": row.source,
                 "chunk_count": row.chunk_count,
                 "active_version_id": row.active_version_id,
+                "owned": row.created_by == user.user_id,
             }
     elif kind in ("approvals", "tickets", "remediations"):
         if kind == "remediations" and not get_settings().drill_enabled:
@@ -240,6 +239,12 @@ def read_page(kind, params, user, db):
         raise HTTPException(404, "列表不存在")
     total = query.order_by(None).count()
     rows = query.offset((params.page - 1) * params.page_size).limit(params.page_size).all()
+    if kind == "cases":
+        recoveries = case_recoveries(db, user, [c.session_id for c, _ in rows])
+
+        def serialize(row):
+            return {**case_item(*row), "recovery": recoveries.get(row[0].session_id)}
+
     if kind == "sites":
         from app.services.maintenance_service import site_summaries
         from app.services.webhook_service import public_site_data
@@ -255,6 +260,35 @@ def read_page(kind, params, user, db):
         "page": params.page,
         "page_size": params.page_size,
     }
+
+
+@router.get("/pending-work")
+def pending_work(params: PageQuery = Depends(), user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    drafts = db.query(
+        ApprovalRequest.id.label("id"), literal("draft").label("kind"),
+        func.coalesce(ApprovalRequest.ticket_draft["title"].as_string(), "跟进工单").label("title"),
+        ApprovalRequest.created_at.label("created_at"),
+    ).filter_by(tenant_id=user.tenant_id, status="pending")
+    if user.is_guest:
+        drafts = drafts.filter(ApprovalRequest.id.startswith(DEMO_RECORD_PREFIX))
+    repairs = (db.query(
+        Incident.id, literal("repair"),
+        func.coalesce(Incident.data["classification"].as_string(), Incident.data["rule_name"].as_string(),
+                      ApprovalTicket.action), ApprovalTicket.created_at,
+    ).join(ApprovalTicket, ApprovalTicket.incident_id == Incident.id)
+        .join(WebsiteProfile, WebsiteProfile.id == Incident.site_id)
+        .filter(Incident.tenant_id == user.tenant_id, ApprovalTicket.tenant_id == user.tenant_id,
+                WebsiteProfile.user_id == user.user_id, WebsiteProfile.deleted_at.is_(None),
+                ApprovalTicket.status == "pending", Incident.status == "awaiting_approval"))
+    items = drafts.union_all(repairs).subquery()
+    query = db.query(items)
+    if params.q:
+        query = query.filter(items.c.title.icontains(params.q, autoescape=True))
+    total = query.count()
+    rows = (query.order_by(items.c.created_at.desc(), items.c.kind, items.c.id)
+            .offset((params.page - 1) * params.page_size).limit(params.page_size))
+    return {"items": [dict(row._mapping) for row in rows], "total": total,
+            "page": params.page, "page_size": params.page_size}
 
 
 @router.get("/cases", response_model=PageResult[CaseItem])
@@ -274,6 +308,6 @@ def sessions(params: PageQuery = Depends(), user: AuthUser = Depends(get_current
 
 @router.get("/{kind}", response_model=PageResult[dict])
 def other(
-    kind: str, params: PageQuery = Depends(), user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)
+    kind: str, params: PageQuery = Depends(), user: AuthUser = Depends(authenticated_user), db: Session = Depends(get_db)
 ):
-    return read_page(kind, params, user, db)
+    return read_page(kind, params, user if kind == "documents" else workspace_viewer(user), db)

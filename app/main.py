@@ -192,6 +192,7 @@ class WorkspaceFiles(StaticFiles):
             "support",
             "knowledge",
             "investigation",
+            "demo",
             "operations",
             "evaluation",
             "aiops",

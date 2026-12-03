@@ -74,7 +74,8 @@ def events(db, user, site_id, hours, outcome, query, *, now=None, since=None):
         category, label = SITE_EVENTS[row.kind]
         safe = {key: redact(str(row.detail[key])[:500])["text"] for key in ("title", "note", "target", "http_status") if key in row.detail}
         status = row.detail.get("state") or ("normal" if row.kind == "http_probe_normal" else "abnormal" if category != "site_change" else "recorded")
-        add(f"event-{row.id}", row.resource_id, category, safe.get("title", label), entry["at"], status, safe)
+        add(f"event-{row.id}", row.resource_id, category, safe.get("title", label), entry["at"], status, safe,
+            incident_id=row.detail.get("incident_id"))
 
     incidents = (db.query(Incident).filter(Incident.tenant_id == user.tenant_id, Incident.site_id.in_(selected),
                  Incident.opened_at >= cutoff.replace(tzinfo=None)).order_by(Incident.opened_at.desc()).limit(500))
@@ -110,7 +111,7 @@ def _run_rows(db, user, runs):
                   AgentRunEvent.run_id.in_([row.id for row in runs]),
                   AgentRunEvent.kind.in_(("tool", "model_call"))).all()):
         observations[entry.run_id].append(entry)
-    return [{"id": row.id, "kind": "run", "mode": row.mode, "status": row.status,
+    return [{"id": row.id, "kind": "run", "mode": row.mode, "status": row.status, "demo": row.data.get("demo") is True,
              "at": event_at(None, row.created_at),
              "tools": sum(event.kind == "tool" and event.detail.get("executed", True) is True for event in observations[row.id]),
              "tokens": _run_tokens(observations[row.id])}
@@ -131,6 +132,7 @@ def _approval(row, incident, site, approver=None):
     return {"id": row.id, "kind": "approval", "mode": row.action, "status": row.status,
             "at": event_at(None, row.created_at), "site_id": site.id, "site_name": site.data.get("name", "站点"),
             "incident_id": incident.id, "approver": approver, "target": row.params.get("target"),
+            "demo": incident.data.get("demo") is True,
             "expected_state_hash": row.expected_state_hash}
 
 

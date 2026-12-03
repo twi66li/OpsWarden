@@ -61,6 +61,20 @@ class TrendArgs(_Args):
     window: Literal["30m", "2h", "24h"] = "2h"
 
 
+class RemediationProposalArgs(_Args):
+    action: Literal["restart_container", "reload_nginx_safe", "rollback_container", "cleanup_temp_logs"]
+    target: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
+    reason: str = Field(min_length=2, max_length=240)
+
+    @model_validator(mode="after")
+    def validate_target(self):
+        if self.action in ("restart_container", "rollback_container") and not self.target:
+            raise ValueError("重启或回滚容器必须提供白名单 target 容器名")
+        if self.action not in ("restart_container", "rollback_container") and self.target:
+            raise ValueError("该动作不需要 target 容器名")
+        return self
+
+
 NODE_TOOLS = ("get_host_metrics", "list_containers", "tail_log", "inspect_site_topology",
               "query_nginx_slow_summary", "query_metric_trend")
 
@@ -80,6 +94,7 @@ ARGUMENTS = {
     "inspect_site_topology": _Args,
     "query_nginx_slow_summary": _Args,
     "query_metric_trend": TrendArgs,
+    "propose_remediation": RemediationProposalArgs,
 }
 DESCRIPTIONS = {
     "get_host_metrics": "只读取得当前纳管站点主机 CPU、内存及磁盘使用率。",
@@ -88,6 +103,7 @@ DESCRIPTIONS = {
     "inspect_site_topology": "只读取得当前纳管站点 Nginx 路由、容器和 Compose 依赖。",
     "query_nginx_slow_summary": "只读统计当前纳管站点 Nginx 请求状态、P95/P99 和上游耗时。",
     "query_metric_trend": "只读查询已绑定站点的历史主机指标和 HTTP 探针延迟，窗口可选 30m、2h、24h。",
+    "propose_remediation": "仅创建待人工审批的受控运维工单（触发 LangGraph interrupt 挂起并采集现场 state_hash），绝不直接执行写操作。仅支持白名单动作 restart_container、reload_nginx_safe、rollback_container、cleanup_temp_logs；容器动作前必须先通过 list_containers 确认白名单容器名。",
     "read_evidence_lines": "只读查看本次已提交证据的原文。传入证据编号和实际起止行号，每次最多12行。",
     "get_site_overview": "只读查询当前选中网站的实际背景、关联资料和本人问题概况；没有关联网站时返回no_data，不代表实时运行状态。",
     "search_saved_cases": "只读查询本人在同一网站确认保存的处理案例，作为历史参考，不代表本次根因。",
@@ -229,14 +245,18 @@ def run_tool_loop(
             message = api.tool_turn(messages, schemas, allow_tools=allow_tools,
                                     **({"output_cap": output_cap} if output_cap is not None else {}))
         except (BudgetExceededError, BudgetLedgerError):
+            push_live({"type": "plan_round_end", "round": number, "status": "blocked", "summary": "模型额度或账本阻止继续"})
             raise  # 预算停止/账本失败是基础设施停机信号，不伪装成一次普通模型失败
         except RunCancelled:
             raise
         except Exception as exc:
+            push_live({"type": "plan_round_end", "round": number, "status": "error", "summary": "模型调用失败"})
             return finish(f"模型调用失败（{type(exc).__name__}），当前证据不足，无法确认诊断结论。", "model_error")
         messages.append(message)
         emit("assistant_message", message)
         calls = message.get("tool_calls", [])
+        push_live({"type": "plan_round_end", "round": number, "status": "ok",
+                   "summary": f"模型返回 {len(calls)} 项工具请求" if calls else "已取得模型回复"})
         if not calls:
             answer = message.get("content") or "模型未给出可用答案，当前证据不足。"
             if used == max_tool_calls:

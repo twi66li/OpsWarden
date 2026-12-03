@@ -21,7 +21,7 @@ from app.services.knowledge_access import personal_namespace
 from app.services.visitor_examples import INCIDENTS, Turn
 from app.services.visitor_service import DEMO_RECORD_PREFIX, VISITOR_ID, VISITOR_TENANT
 
-HISTORY_VERSION = 3
+HISTORY_VERSION = 4
 
 
 def stamp(value: str) -> datetime:
@@ -378,6 +378,17 @@ def _ensure_visitor_sites_and_events(db, primary_site) -> None:
                 "demo_history_version": HISTORY_VERSION,
             },
         ),
+        (
+            "visitor-demo-site-test", "09-01 10:00",
+            {"name": "交易回归测试环境（示例）", "url": "", "environment": "test",
+             "group": "核心交易", "owner": "陈越", "framework": "FastAPI + Nginx",
+             "deployment": "Docker Compose", "database": "PostgreSQL 16 + Redis 7",
+             "versions": "Python 3.12", "doc_ids": ["visitor-demo-doc-nginx"],
+             "dependencies": [{"source": "Nginx", "target": "auth-api", "note": "登录与会话回归"},
+                              {"source": "auth-api", "target": "PostgreSQL", "note": "测试账户数据"}],
+             "notes": "隔离的测试数据与认证回归环境，不接收生产流量。",
+             "demo_history_version": HISTORY_VERSION},
+        ),
     )
     for site_id, created_str, data in extra_sites:
         existing = db.get(WebsiteProfile, site_id)
@@ -431,6 +442,7 @@ def ensure_visitor_history(db, site):
     site.created_at = min(site.created_at, stamp("08-03 10:00"))
     _ensure_visitor_docs(db)
     _ensure_visitor_sites_and_events(db, site)
+    db.flush()
     _upgrade_legacy_examples(db)
     for example in INCIDENTS:
         root = DEMO_RECORD_PREFIX + example.key
@@ -439,6 +451,7 @@ def ensure_visitor_history(db, site):
         if previous and previous.data.get("demo_history_version") == HISTORY_VERSION:
             continue
         title = "示例：" + example.title
+        example_site = db.get(WebsiteProfile, example.site_id)
         save_demo_session(db, case_id, title, example.turns)
         save_demo_session(db, chat_id, example.title, example.turns, assistant_chat=True)
         at, updated_at = stamp(example.turns[0].asked_at), stamp(example.turns[-1].answered_at)
@@ -458,10 +471,11 @@ def ensure_visitor_history(db, site):
                   "hypotheses": [], "missing_info": [], "references": [], "steps": [],
                   "verification": {"verdict": "sample_recovered" if example.verification else "inconclusive",
                                    "evidence_ids": [e["id"] for e in evidence], "reason": outcome}}
-        db.merge(SupportCase(session_id=case_id, tenant_id=tenant, user_id=owner, site_id=site.id,
-                             status="user_resolved" if example.verification else "investigating", severity="P2",
+        db.merge(SupportCase(session_id=case_id, tenant_id=tenant, user_id=owner, site_id=example_site.id,
+                             status="user_resolved" if example.verification else "investigating", severity=example.severity,
                              labels=["演示历史"], created_at=at, updated_at=updated_at,
-                             data={"kind": "problem", "profile": site.data, "revision": 1, "archived": False,
+                             data={"kind": "problem", "profile": example_site.data, "revision": 1, "archived": False,
+                                   "impact": example.impact,
                                    "problem": {"symptom": example.title, "endpoint": example.endpoint},
                                    "report": report, "report_hits": [], "evidence": evidence,
                                    "solution": outcome if example.verification else "",
@@ -471,12 +485,14 @@ def ensure_visitor_history(db, site):
         decided = stamp(review.decided_at) if review.decided_at else None
         db.merge(ApprovalRequest(id=approval_id, tenant_id=tenant, session_id=case_id, requested_by=review.requester,
                                  ticket_draft={"title": example.title + "跟进", "description": example.follow_up,
-                                               "severity": "P2"}, status=review.status, created_at=stamp(review.requested_at),
+                                               "severity": example.severity, "impact": example.impact,
+                                               "change_window": example.change_window, "rollback": example.rollback,
+                                               "acceptance": example.acceptance}, status=review.status, created_at=stamp(review.requested_at),
                                  decided_at=decided, decided_by=review.reviewer, comment=review.comment))
         if review.status == "approved":
             db.merge(Ticket(id=root + "-ticket", tenant_id=tenant, session_id=case_id, approval_id=approval_id,
                             title=example.title + "跟进", description=example.follow_up + "\n进展：" + outcome,
-                            severity="P2", status="resolved" if example.verification else "open",
+                            severity=example.severity, status="resolved" if example.verification else "open",
                             created_by=review.requester, approver=review.reviewer, decision_comment=review.comment,
                             created_at=decided, decided_at=decided))
 
