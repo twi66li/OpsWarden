@@ -28,6 +28,7 @@ def evaluate(db, site_id, config, end):
     start = end - timedelta(minutes=config["window_minutes"])
     metric = config["metric"]
     path = config.get("path") or ""
+    sampling = {}
     if metric in ROUTE_METRICS:
         rows = query(db, site_id, start, end, kind="log", path=path)
         if metric == "http_5xx":
@@ -45,11 +46,14 @@ def evaluate(db, site_id, config, end):
         rows = query(db, site_id, start, end, kind="metric").limit(1500).all()
         values = [row.data[metric] for row in rows if row.data.get(metric) is not None]
         count, value = len(values), max(values, default=None)
+        if metric == "mem_pct" and count:
+            latest = max(row.at for row in rows if row.data.get(metric) is not None)
+            sampling["last_sample_at"] = event_at(None, latest)
     status = "insufficient"
     if value is not None and count >= config["min_samples"]:
         status = "firing" if value >= config["threshold"] else "recovered" if value <= config["recover_below"] else "between"
     return {"status": status, "value": round(value, 2) if value is not None else None, "samples": count,
-            "from": event_at(None, start), "until": event_at(None, end), "metric": metric, "path": path}
+            "from": event_at(None, start), "until": event_at(None, end), "metric": metric, "path": path, **sampling}
 
 
 def _advance_rule(db, site, rule, now):
@@ -65,6 +69,16 @@ def _advance_rule(db, site, rule, now):
             current.data = {**current.data, "stream_silenced": silenced}
         if previously_silenced and not silenced and result["status"] == "firing":
             enqueue(db, current, "initial", f"{current.severity} · {current.data['rule_name']}")
+        if result["metric"] == "mem_pct":
+            since = _stamp(current.data.get("memory_below_since"))
+            if result["status"] == "recovered":
+                sampled = _stamp(result["last_sample_at"])
+                if not since:
+                    current.data = {**current.data, "memory_below_since": result["last_sample_at"]}
+                if not since or sampled - since < timedelta(minutes=rule.data["window_minutes"]):
+                    return result
+            elif since:
+                current.data = {**current.data, "memory_below_since": None}
         if result["status"] != "recovered":
             return result
         if current.status == "awaiting_approval":

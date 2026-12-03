@@ -62,10 +62,10 @@ def _snapshot_source(incident_id):
         if incident is None or db.get(IncidentEvidence, incident_id):
             return None
         site = db.get(WebsiteProfile, incident.site_id)
-        return incident.tenant_id, site.id, incident.opened_at, incident.data.get("rule_result")
+        return incident.tenant_id, site.id, incident.opened_at, incident.data.get("rule_result"), incident.data.get("skill")
 
 
-def _save(incident_id, start, end, logs, captured):
+def _save(incident_id, start, end, logs, captured, runtime=None):
     with SessionLocal() as db:
         incident = db.get(Incident, incident_id, with_for_update=True)
         if db.get(IncidentEvidence, incident_id):
@@ -89,6 +89,7 @@ def _save(incident_id, start, end, logs, captured):
         db.add(IncidentEvidence(incident_id=incident_id, data={
             **timeline, "captured_at": event_at(None, captured), "opened_at": event_at(None, incident.opened_at),
             "site_id": site.id, "incident_id": incident.id, "probes": samples[-20:], "logs": logs,
+            **({"route_runtime": runtime} if runtime else {}),
             **({"rule": incident.data["rule_result"]} if incident.data.get("rule_result") else {}),
         }))
         db.commit()
@@ -116,7 +117,7 @@ async def capture(incident_id):
     source = await asyncio.to_thread(_snapshot_source, incident_id)
     if not source:
         return
-    tenant_id, site_id, opened, rule = source
+    tenant_id, site_id, opened, rule, skill = source
     opened = _utc_event_time(opened)
     start = opened - timedelta(minutes=10)
     captured = _now()
@@ -124,7 +125,14 @@ async def capture(incident_id):
     if rule:
         start, end = _utc_event_time(rule["from"]), _utc_event_time(rule["until"])
         logs = await asyncio.to_thread(_rule_logs, site_id, start, end, rule["path"])
-        await asyncio.to_thread(_save, incident_id, start, end, logs, captured)
+        runtime = None
+        if not skill and rule.get("path") and rule.get("metric") == "http_5xx":
+            try:
+                runtime = await executor.execute_readonly(tenant_id, site_id, "inspect_site_topology",
+                                                          {"route_path": rule["path"]})
+            except (NodeUnavailable, TimeoutError):
+                pass
+        await asyncio.to_thread(_save, incident_id, start, end, logs, captured, runtime)
         return
 
     async def collect(name):
@@ -155,6 +163,11 @@ def get_snapshot(db, incident_id, site_id=None, *, guest=False):
 
 def case_evidence(snapshot):
     result = []
+    if (runtime := snapshot.get("route_runtime")) and runtime.get("target"):
+        facts = "\n".join(f"{key}={runtime[key]}" for key in
+                          ("path", "upstream", "target", "status", "image", "created_at", "stable_image") if key in runtime)
+        result.append({"id": "route-runtime", "kind": "initial", "source_kind": "site_event", "label": "业务路由与运行版本",
+                       "text": facts, "collected_at": snapshot["captured_at"]})
     if rule := snapshot.get("rule"):
         result.append({"id": "rule-window", "kind": "initial", "source_kind": "site_event", "label": "告警规则观测",
                        "text": f"{rule['metric']} = {rule['value']}，{rule['samples']} 条样本",

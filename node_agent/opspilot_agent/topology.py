@@ -1,13 +1,15 @@
 """提取本地允许公开的拓扑和 Nginx 样本统计。"""
 
+import json
 import math
 import re
+import subprocess
 from collections import Counter, defaultdict
 from urllib.parse import urlsplit
 
 import yaml
 
-from .actions import containers, tail
+from .actions import command, containers, tail
 from .remediation import digest, read_nginx, remember_nginx
 
 _RECORD = re.compile(r"(\S+) \S+ (/\S*) HTTP/(?:1\.[01]|2(?:\.0)?) (\d{3}) elapsed=([\d.]+)s upstream=(.+)")
@@ -33,6 +35,53 @@ def topology(config, capture_healthy=False):
         services = {name: list(value.get("depends_on") or []) for name, value in raw.get("services", {}).items()}
     observed = containers(config)
     return {"state_hash": digest(current), "routes": routes, "compose_services": services, "containers": observed}
+
+
+def route_runtime(config, path):
+    """仅关联与网关同网络且 DNS 名称匹配的白名单容器。"""
+    text = re.sub(r"#[^\n]*", "", "\n".join(read_nginx(config)))
+    text = re.sub(r"\blocation\s+@\w+\s*\{\s*return\s+\d{3};\s*\}", "", text)
+    if (len(re.findall(r"\bserver\s*\{", text)) != 1
+            or re.search(r"\b(?:include|rewrite|try_files)\s|\blocation\s+(?!/)", text)):
+        return {}
+    routes = topology(config)["routes"]
+    locations = re.findall(r"\blocation\s+(/[^\s{]*)\s*\{", text)
+    if any(path.startswith(loc) and not any(r["path"] == loc for r in routes) for loc in locations):
+        return {}
+    matches = [r for r in routes if path.startswith(r["path"])]
+    if not matches or not config.nginx_container:
+        return {}
+    longest = max(len(r["path"]) for r in matches)
+    upstreams = {r["upstream"].split(":")[0] for r in matches if len(r["path"]) == longest}
+    if len(upstreams) != 1:
+        return {}
+    upstream = upstreams.pop()
+    spec = "{{.Name}}\t{{json .NetworkSettings.Networks}}\t{{.Created}}"
+    rows = command("docker", "inspect", "--type", "container", "--format", spec, *config.containers).splitlines()
+    info = {}
+    for row in rows:
+        name, networks, created = row.split("\t")
+        info[name.lstrip("/")] = (json.loads(networks), created)
+    gateway = info[config.nginx_container][0]
+    targets = [name for name, (nets, _) in info.items() if any(
+        name == upstream or upstream in (nets[net].get("Aliases") or [])
+        for net in gateway.keys() & nets.keys())]
+    if len(targets) != 1:
+        return {}
+    from .remediation import state
+
+    target = targets[0]
+    result = state(config, "restart_container", {"target": target})
+    facts = {"target": target, "upstream": upstream, "path": path, "created_at": info[target][1],
+             "status": result["container"]["status"], "image": result["container"]["image"],
+             "restart_hash": result["state_hash"]}
+    if config.compose_file and target in config.stable_images:
+        try:
+            rollback = state(config, "rollback_container", {"target": target})
+        except subprocess.CalledProcessError:
+            return facts
+        facts.update(stable_image=rollback["stable_image"], rollback_hash=rollback["state_hash"])
+    return facts
 
 
 def _quantile(samples, q):

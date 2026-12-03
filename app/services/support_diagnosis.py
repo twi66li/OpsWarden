@@ -90,6 +90,7 @@ def run_personal(container, state):
                 rounds = settings_view(db, state["tenant_id"])["max_diagnosis_rounds"]
     checks = analyze_samples(context)
     evidence = {item["id"]: item for item in context.get("evidence", [])} if workflow in ("diagnose", "review") else {}
+    auto_investigation = bool(node_tools and workflow == "diagnose" and "route-runtime" in evidence)
     summaries, visible = [], {}
     for evidence_id, item in evidence.items():
         overview, visible[evidence_id] = compact_evidence(item)
@@ -101,6 +102,19 @@ def run_personal(container, state):
     push_live({"type": "phase", "workflow": workflow, "message": "正在检索资料与核对证据"})
 
     def execute(name, args):
+        check_cancelled()
+        emit("diagnosis_progress", {"tool": name, "message": "正在读取"})
+        value = read(name, args)
+        observation = {"tool": name, "message": str(value.get("summary") or "读取结束")[:200]}
+        if name in node_tools and isinstance(value.get("data"), str):
+            from html import unescape
+
+            observation["excerpt"] = unescape(value["data"].removeprefix("<untrusted_log_data>").removesuffix(
+                "</untrusted_log_data>"))[:800]
+        emit("diagnosis_progress", observation)
+        return value
+
+    def read(name, args):
         if name in node_tools:
             return read_tool(state["tenant_id"], site_id, name, args)
         if name == "read_evidence_lines":
@@ -192,13 +206,23 @@ def run_personal(container, state):
                                               "不得查询演练站点、创建工单或执行自动修复。") if node_tools else SYSTEM)
                 + "\n当前任务规则："
                 + WORKFLOW_PROMPTS[workflow]
+                + ("\n本次为无人值守业务路径告警。已有现场证据优先，按需调用只读工具。"
+                   "当路由绑定的目标已退出，可提议 restart_container；若运行中的目标刚部署、"
+                   "镜像与已知稳定镜像不同且时间与故障吻合，可提议 rollback_container。"
+                   "输出可选 repair_proposal 对象，字段 action、target、reason、evidence。"
+                   'evidence 为对象数组，例如 [{"evidence_id":"route-runtime","line_start":1,"line_end":4},'
+                   '{"evidence_id":"rule-window","line_start":1,"line_end":1}]。按实际已读行号引用。'
+                   "单条错误、无归属、时间不符或依据不足时省略提案，说明还需哪些证据。"
+                   "最终只输出一个闭合的 JSON 对象，先写 summary，再写可选的 repair_proposal。"
+                   "不要重复原始日志或输出 Markdown。仅保留最相关的证据和必要说明，非必要字段可省略。"
+                   if auto_investigation else "")
                 + "\n以下为服务器提供的数据：\n"
                 + json.dumps(context_text, ensure_ascii=False),
                 # 检索串行调用Embedding和Rerank，8秒不足以覆盖正常的两次网络等待。
                 max_tool_calls=3,
                 max_rounds=rounds,
                 timeout=max(30, container.settings.tool_timeout_seconds),
-                output_cap=3072 if node_tools else None,
+                output_cap=(4096 if auto_investigation else 3072) if node_tools else None,
             )
     events = [{"type": "tool", **e, "summary": e["result"].get("summary", "检索结束")} for e in result["tool_events"]]
     hits = (
@@ -210,10 +234,8 @@ def run_personal(container, state):
         if result["end_reason"] != "answered":
             raise ValueError("模型未完成")
         parsed_report = OpenAIChatLLM._parse_json(result["answer"])
-        if node_tools and isinstance(parsed_report, dict) and isinstance(parsed_report.get("observations"), list):
-            parsed_report["observations"] = parsed_report["observations"][:5]
         report = validate_report(
-            SupportReport.model_validate(parsed_report),
+            SupportReport.from_managed_model(parsed_report) if node_tools else SupportReport.model_validate(parsed_report),
             context,
             hits,
             workflow,
@@ -245,6 +267,7 @@ def run_personal(container, state):
                 },
             )
     except ValueError as exc:
+        check_cancelled()
         reason = result["end_reason"] if result["end_reason"] != "answered" else "invalid_report"
         emit("support_report_invalid", {"end_reason": reason, "error_type": type(exc).__name__})
         with container.db_session() as db:

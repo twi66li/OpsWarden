@@ -84,6 +84,10 @@ def execute(config, action, params, approval=None):
 
         return state(config, params.get("action"), params.get("params", {}))
     if action == "inspect_site_topology":
+        if path := params.get("route_path"):
+            from .topology import route_runtime
+
+            return route_runtime(config, path)
         from .topology import topology
 
         return topology(config, params.get("capture_healthy") is True)

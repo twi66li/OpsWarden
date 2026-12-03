@@ -13,7 +13,7 @@ from sqlalchemy import update
 
 from app.config import get_settings
 from app.db.base import SessionLocal
-from app.db.models import ApprovalTicket, Incident, SiteAlertRule, WebsiteProfile, _now, _uuid
+from app.db.models import ApprovalTicket, Incident, IncidentEvidence, SiteAlertRule, WebsiteProfile, _now, _uuid
 from app.executor import NodeUnavailable
 from app.executor.approval import sign_approval
 from app.executor.wss import executor
@@ -59,7 +59,19 @@ def _find(incident_id):
         return ticket_dict(ticket) if ticket else None
 
 
-def _create(container, incident_id, action, params, state_hash, *, automatic=False):
+def _proposal_allowed(db, incident, site):
+    from app.services.site_history import _stamp
+
+    rule = db.get(SiteAlertRule, incident.data.get("rule_id"))
+    if not rule or rule.site_id != site.id or not rule.enabled:
+        return False
+    muted_until = _stamp(rule.data.get("muted_until"))
+    return (automatic_policy(site) in ("L2", "L3") and not (muted_until and muted_until > _now())
+            and not rule.data.get("skill") and all(rule.data.get(k) == v for k, v in
+                                                   incident.data.get("rule_condition", {}).items()))
+
+
+def _create(container, incident_id, action, params, state_hash, *, automatic=False, proposal=None):
     with SessionLocal() as db:
         incident = db.get(Incident, incident_id, with_for_update=True)
         if not incident or incident.status != "open" or incident.data.get("demo") is True:
@@ -69,6 +81,8 @@ def _create(container, incident_id, action, params, state_hash, *, automatic=Fal
         if not site or site.deleted_at:
             return None
         policy = automatic_policy(site)
+        if proposal and not _proposal_allowed(db, incident, site):
+            return None
         if automatic and policy not in ("L2", "L3"):
             return None
         ticket_id = _uuid()
@@ -83,6 +97,8 @@ def _create(container, incident_id, action, params, state_hash, *, automatic=Fal
             ticket.status = "queued"
             ticket.result = {"automatic": True, "decision_at": _now().isoformat() + "Z"}
         db.add(ticket)
+        if proposal:
+            ticket.result = {"proposal": proposal}
         incident.status = "awaiting_approval"
         incident.data = {**incident.data, "notified": False}
         db.commit()
@@ -153,6 +169,39 @@ async def request_action(container, incident_id, tenant_id, site_id, action, par
     if ticket is None:
         raise HTTPException(409, "当前问题已有工单或已关闭")
     return ticket
+
+
+async def propose_from_report(container, incident_id, tenant_id, site_id, report):
+    from app.services.maintenance_timeline import _utc_event_time
+
+    proposal = report.get("repair_proposal")
+    if not proposal:
+        return None
+    with SessionLocal() as db:
+        snap = db.get(IncidentEvidence, incident_id)
+        if not snap or snap.data.get("site_id") != site_id:
+            return None
+        runtime, rule = snap.data.get("route_runtime", {}), snap.data.get("rule", {})
+        if (not runtime.get("target") or proposal["target"] != runtime["target"] or not rule.get("path")
+                or runtime.get("path") != rule["path"] or rule.get("samples", 0) < 2):
+            return None
+        action = proposal["action"]
+        if action == "restart_container" and runtime.get("status") in ("dead", "exited"):
+            expected = runtime.get("restart_hash")
+        elif action == "rollback_container" and runtime.get("status") == "running":
+            created, alarm = _utc_event_time(runtime.get("created_at")), _utc_event_time(rule.get("until"))
+            if (not runtime.get("stable_image") or runtime["stable_image"] == runtime.get("image") or not created
+                    or not alarm or not timedelta(0) <= alarm - created <= timedelta(minutes=10)):
+                return None
+            expected = runtime.get("rollback_hash")
+        else:
+            return None
+    live = await executor.execute_readonly(tenant_id, site_id, "inspect_site_topology", {"route_path": rule["path"]})
+    key = "restart_hash" if action == "restart_container" else "rollback_hash"
+    if not expected or live.get("target") != proposal["target"] or live.get(key) != expected:
+        return None
+    return await asyncio.to_thread(_create, container, incident_id, action, {"target": proposal["target"]},
+                                   expected, proposal={**proposal, "path": rule["path"]})
 
 
 async def suggest(container, incident_id, tenant_id, site_id, observation):
@@ -249,6 +298,8 @@ def _claim(ticket_id):
             return None
         try:
             require_writes(db, ticket.tenant_id)
+            if ticket.result.get("proposal") and not _proposal_allowed(db, incident, site):
+                raise HTTPException(423, "站点策略或告警规则已变更，请重新核对提案")
             if ticket.result.get("automatic") and automatic_policy(site) != "L3":
                 raise HTTPException(423, "站点已静默或自动处置权限已变更")
         except HTTPException as exc:
@@ -341,6 +392,12 @@ async def _repair(record, trace):
         return {"health_path": urlsplit(url).path or "/", "health_probe": await _probe(url)}
 
     path = urlsplit(record["url"]).path or "/"
+    if record.get("result", {}).get("proposal"):
+        live = await executor.execute_readonly(tenant, site, "inspect_site_topology", {"route_path": path})
+        rule_now = await asyncio.to_thread(_current_rule, record)
+        if live.get("target") != params["target"] or rule_now["status"] in ("unavailable", "changed", "recovered"):
+            note("stale", message="业务路由、告警规则或故障状态已变化")
+            return "stale"
     window_rule = bool(record.get("metric") and (record["metric"] != "http_5xx" or record.get("aggregate_rule")))
     rule_check = await asyncio.to_thread(_current_rule, record) if window_rule else None
     abnormal = rule_check["status"] == "firing" if rule_check else prior["state"] == "abnormal" or prior.get("timeout")
@@ -364,8 +421,14 @@ async def _repair(record, trace):
     post = await executor.execute_readonly(tenant, site, "list_containers", {})
     targets = [row for row in post["containers"] if not params.get("target") or row["name"] == params["target"]]
     healthy = bool(targets) and all(row["status"] == "running" for row in targets)
-    note("retest", path=path, samples=samples, containers_healthy=healthy, **await health_comparison())
-    if healthy and all(item["state"] == "normal" for item in samples):
+    version = {}
+    if action == "rollback_container" and state.get("stable_image"):
+        observed = await action_state(tenant, site, action, params)
+        actual = observed.get("container", {}).get("image")
+        version = {"expected_image": state["stable_image"], "actual_image": actual,
+                   "image_verified": actual == state["stable_image"]}
+    note("retest", path=path, samples=samples, containers_healthy=healthy, **version, **await health_comparison())
+    if healthy and version.get("image_verified", True) and all(item["state"] == "normal" for item in samples):
         # 延迟、水位和全站比例必须等待原规则窗口恢复，HTTP 200 不能替代其阈值。
         if window_rule:
             note("metric_review", message="动作已执行；等待原告警指标达到恢复阈值", metric=record["metric"])

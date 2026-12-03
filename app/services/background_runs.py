@@ -230,6 +230,23 @@ def renew_run_lease(
         ts = now or _now()
         expires_at = ts + timedelta(seconds=ttl)
         with factory() as db:
+            managed = db.query(AgentRun).filter_by(
+                id=run_id, request_id="managed-incident-diagnosis", status="running",
+                lease_owner=lease_owner, lease_token=lease_token,
+            ).with_for_update().first()
+            if managed and managed.lease_expires_at and managed.lease_expires_at > ts:
+                last = db.query(AgentRunEvent.created_at).filter_by(run_id=run_id).order_by(
+                    AgentRunEvent.seq.desc()).limit(1).scalar() or managed.created_at
+                if ts - last >= timedelta(minutes=3):
+                    managed.status = "failed"
+                    managed.lease_expires_at = None
+                    managed.event_seq += 1
+                    managed.data = {**managed.data, "result": {"status": "failed", "end_reason": "diagnosis_stalled"}}
+                    db.add(AgentRunEvent(run_id=run_id, tenant_id=managed.tenant_id, seq=managed.event_seq,
+                                         kind="finished", detail={"status": "failed", "end_reason": "diagnosis_stalled"}))
+                    db.commit()
+                    _notify(run_id)
+                    return False
             updated = db.execute(
                 update(AgentRun)
                 .where(

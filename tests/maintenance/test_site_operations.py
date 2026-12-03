@@ -24,6 +24,35 @@ from tests.conftest import login_guest, register
 from tests.maintenance.test_managed_sites import master_key
 
 
+def test_memory_recovery_waits_for_later_observation(client):
+    auth = register(client, "memory-recovery-window", "synthetic-password")
+    site_id = client.post("/api/support/sites", headers=auth,
+                          json={"name": "内存恢复", "url": "https://example.test/health"}).json()["id"]
+    now = _now()
+    with SessionLocal() as db:
+        site = db.get(WebsiteProfile, site_id)
+        rule = SiteAlertRule(site_id=site_id, enabled=True, data={"name": "内存水位", "metric": "mem_pct",
+                             "threshold": 80, "recover_below": 65, "window_minutes": 1, "min_samples": 1})
+        db.add(rule)
+        db.flush()
+        def sample(second, percent):
+            at = now + timedelta(seconds=second)
+            db.add(SiteObservation(site_id=site_id, id=str(second), kind="metric", source="agent",
+                                   at=at - timedelta(seconds=1), data={"mem_pct": percent}))
+            db.flush()
+            site_rules._advance_rule(db, site, rule, at)
+            db.flush()
+        sample(0, 90)
+        alert = db.query(Incident).filter_by(site_id=site_id, kind="rule").one()
+        sample(65, 50)
+        assert alert.status == "open"
+        site_rules._advance_rule(db, site, rule, now + timedelta(seconds=73))
+        assert alert.status == "open"
+        sample(98, 55)
+        sample(126, 58)
+        assert alert.status == "resolved"
+
+
 def test_operations_migration(tmp_path):
     engine = create_engine(f"sqlite:///{(tmp_path / 'operations.db').as_posix()}")
     config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))

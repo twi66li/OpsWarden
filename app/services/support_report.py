@@ -47,7 +47,27 @@ class Verification(BaseModel):
     reason: str = Field(default="尚未提供处理后的检查结果", max_length=500)
 
 
+class RepairProposal(BaseModel):
+    action: Literal["restart_container", "rollback_container"]
+    target: str = Field(min_length=1, max_length=128)
+    reason: str = Field(min_length=1, max_length=350)
+    evidence: list[EvidenceSpan] = Field(min_length=1, max_length=4)
+
+    @model_validator(mode="before")
+    @classmethod
+    def parse_compact_references(cls, value):
+        if not isinstance(value, dict) or not isinstance(value.get("evidence"), list):
+            return value
+        refs = []
+        for item in value["evidence"]:
+            match = re.fullmatch(r"([\w-]+),\s*(\d+),\s*(\d+)", item) if isinstance(item, str) else None
+            refs.append({"evidence_id": match[1], "line_start": int(match[2]), "line_end": int(match[3])}
+                        if match else item)
+        return {**value, "evidence": refs}
+
+
 class SupportReport(BaseModel):
+    repair_proposal: RepairProposal | None = None
     summary: str = Field(min_length=1, max_length=500)
     observations: list[Observation] = Field(default_factory=list, max_length=5)
     hypotheses: list[Hypothesis | str] = Field(default_factory=list, max_length=3)
@@ -55,6 +75,19 @@ class SupportReport(BaseModel):
     steps: list[CheckStep] = Field(default_factory=list, max_length=3)
     references: list[int] = Field(default_factory=list, max_length=8)
     verification: Verification = Field(default_factory=Verification)
+
+    @classmethod
+    def from_managed_model(cls, draft):
+        if isinstance(draft, dict):
+            for key, limit in (("observations", 5), ("hypotheses", 3), ("steps", 3), ("references", 8)):
+                if isinstance(draft.get(key), list):
+                    draft[key] = draft[key][:limit]
+            for hypothesis in draft.get("hypotheses") or []:
+                if isinstance(hypothesis, dict):
+                    for key in ("supporting", "contradicting", "missing"):
+                        if isinstance(hypothesis.get(key), list):
+                            hypothesis[key] = hypothesis[key][:3]
+        return cls.model_validate(draft)
 
 
 _RECOVERY_CLAIM = re.compile(
@@ -94,6 +127,17 @@ def validate_report(report, context, hits, workflow="diagnose", *, visible=None)
 
     selected = {h["citation_id"] for h in hits}
     data = report.model_dump()
+    proposal = data.pop("repair_proposal", None)
+    if proposal:
+        spans = [verified_span(span) for span in report.repair_proposal.evidence]
+        endpoint = context.get("problem", {}).get("endpoint")
+        ids = {s["evidence_id"] for s in spans if s}
+        raw_fault = endpoint and any(
+            s and s["evidence_id"] == "nginx_access" and
+            re.search(r"\s" + re.escape(endpoint) + r"\s+HTTP/[\d.]+[\x22]?\s+5\d\d\b", s["quote"])
+            for s in spans)
+        if all(spans) and "route-runtime" in ids and ("rule-window" in ids or raw_fault):
+            data["repair_proposal"] = {**proposal, "evidence": spans}
     data["observations"] = [value for obs in report.observations if (value := verified_span(obs))]
     data["hypotheses"] = [
         hypothesis

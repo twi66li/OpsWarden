@@ -64,7 +64,9 @@ services:
         if [ -f /config/default.conf ]; then
           mv /config/default.conf /config/default.conf.disabled
         fi
-        test -e /config/site.conf || cp /assets/site.conf /config/site.conf
+        if [ ! -f /config/site.conf ] || echo '7dbcc6d2eae4797726095eaa90828a6cef9ad383568a0122551d0f4f02e2c0cf  /config/site.conf' | sha256sum -c -s; then
+          cp /assets/site.conf /config/site.conf
+        fi
     volumes:
       - ./site.conf:/assets/site.conf:ro
       - nginx_config:/config
@@ -77,14 +79,14 @@ services:
       nginx-config: {condition: service_completed_successfully}
       target-app: {condition: service_started}
   target-app:
-    image: opspilot-v2-api:local
-    container_name: opspilot-v2-target-app
-    command: [uvicorn, dev_sandbox.target:app, --host, 0.0.0.0, --port, '8000']
-    volumes: [target_state:/app/data]
+    extends: {file: target-compose.yml, service: target-app}
+    build:
+      context: .
+      additional_contexts: {platform: "service:api"}
+      dockerfile_inline: |
+        FROM platform
+        COPY target.py /app/dev_sandbox/target.py
     depends_on: [fixture-model]
-    healthcheck:
-      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
-      interval: 5s
   fixture-model:
     image: opspilot-v2-api:local
     command: [uvicorn, dev_sandbox.fixture_model:app, --host, 0.0.0.0, --port, '8000']
@@ -107,6 +109,7 @@ services:
     build: {context: ../node_agent}
     volumes:
       - agent_config:/managed:ro
+      - ./target-compose.yml:/managed-target/compose.yml:ro
       - nginx_config:/nginx
       - target_logs:/evidence:ro
       - agent_state:/var/lib/opspilot-agent

@@ -39,6 +39,11 @@ def main():
             }
             with os.fdopen(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w") as file:
                 json.dump(config, file)
+        config = json.loads(path.read_text())
+        config["whitelist"].update(compose_file="/managed-target/compose.yml",
+                                   stable_images={"opspilot-v2-target-app": "opspilot-v2-target:stable"})
+        with path.open("w") as file:
+            json.dump(config, file)
         response = client.put("/api/managed/credentials/smtp", json={
             "host": "mailpit", "port": 1025, "mode": "plain",
             "sender": "opspilot@example.test", "recipient": "operator@example.test",

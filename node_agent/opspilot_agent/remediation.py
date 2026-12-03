@@ -40,6 +40,10 @@ def state(config, action, params):
         if action == "rollback_container" and (not config.compose_file or params.get("target") not in config.stable_images):
             raise ValueError("容器回退需要本地固定镜像及 Compose 文件")
         observed = actions.inspect_container(config, params.get("target"))
+        if action == "rollback_container":
+            stable = actions.command("docker", "image", "inspect", "--format", "{{.Id}}",
+                                     config.stable_images[params["target"]]).strip()
+            return {"container": observed, "stable_image": stable, "state_hash": digest([observed, stable])}
         return {"state_hash": digest(observed), "container": observed}
     if action == "reload_nginx_safe":
         current = read_nginx(config)
@@ -150,7 +154,7 @@ def execute(config, action, params, approval):
             reload_nginx(config, values)
         elif action == "rollback_container":
             target = config.container(params.get("target"))
-            image = config.stable_images.get(target, "")
+            image = current["stable_image"]
             snapshot["before"] = current["container"]["image"]
             write_json(saved_path(config, ticket), snapshot)
             _compose_image(config, target, image, ticket)

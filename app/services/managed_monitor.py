@@ -193,8 +193,11 @@ def _case_state(incident_id, container):
         run = db.query(AgentRun).filter_by(
             session_id=case.session_id, tenant_id=case.tenant_id, request_id=request_id,
         ).first()
-        if run is not None and (case.data.get("report") or run.status not in background_runs.ACTIVE):
-            return {"report": case.data.get("report") or {}, "data": incident.data, "status": incident.status}
+        if run is not None and run.status not in background_runs.ACTIVE:
+            report = case.data.get("report") or {}
+            if case.data.get("last_run_id") != run.id or case.data.get("last_error") or run.status not in ("answered", "completed"):
+                report = {}
+            return {"report": report, "data": incident.data, "status": incident.status}
         if run is not None:
             return None
         user = AuthUser(case.user_id, "", case.tenant_id, USER_ROLE)
@@ -305,6 +308,13 @@ async def _advance(container, item):
 
                 if policy != "L2" or state["data"]["skill"] not in WRITE_SKILLS:
                     ticket = await run_rule_skill(container, incident_id, tenant_id, site_id, state["data"])
+            elif kind == "rule" and state["status"] == "open":
+                from app.services.managed_approval import propose_from_report
+
+                try:
+                    ticket = await propose_from_report(container, incident_id, tenant_id, site_id, state.get("report", {}))
+                except NodeUnavailable:
+                    pass
     except HTTPException as exc:
         if exc.status_code != 423:
             raise
