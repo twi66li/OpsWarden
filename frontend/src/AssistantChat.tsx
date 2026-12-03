@@ -128,7 +128,7 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
   const [historyQuery,setHistoryQuery]=useState('');
   const history = threads.filter(t=>!t.read_only && [t.title,t.site_name,t.incident_name].join(' ').toLowerCase().includes(historyQuery.trim().toLowerCase()));
   useEffect(()=>{
-    if(guest||!historyOpen)return;
+    if(!historyOpen)return;
     const controller=new AbortController();
     api<Thread[]>(conversations,{signal:controller.signal}).then(setThreads).catch(e=>{if(!controller.signal.aborted)setError(e.message);});
     return ()=>controller.abort();
@@ -519,6 +519,9 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
         {messages.length>0&&<button className="session-item selected" onClick={()=>setHistoryOpen(false)}>当前 · {messages.find(m=>m.role==='user')?.content.slice(0,42)}</button>}
         {historyOpen&&readVisitorChat().archive.map((chat,i)=><button key={i} className="session-item" disabled={working}
           onClick={()=>switchGuestChat(i)}>{chat.messages.find(m=>m.role==='user')?.content.slice(0,42)||'访客对话'}</button>)}</>}
+      {guest&&threads.some(t=>t.read_only)&&<><small className="muted">站点案例 · 模拟业务记录</small>
+        {threads.filter(t=>t.read_only).map(t=><Link className="session-item" to={'/demo/cases/'+t.id}
+          key={t.id} onClick={()=>setHistoryOpen(false)}>{t.title}</Link>)}</>}
       {!guest&&<Input.Search aria-label="搜索对话历史" placeholder="对话、站点或告警" value={historyQuery} onChange={e=>setHistoryQuery(e.target.value)}/>}
       {!guest && !history.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无对话" />}
       {history.map(thread => <div className="conversation-row" key={thread.id}>
@@ -566,7 +569,7 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
         <Space className="support-heading-actions"><Button className="assistant-mobile-history" type="text"
           icon={<HistoryOutlined />} aria-label="对话历史" title="对话历史" onClick={() => setHistoryOpen(true)}>历史</Button>
           <h3 title={title}>{title || '新对话'}</h3></Space>
-        <Space size={6}>{(guest||fullScreen)&&newChatButton}
+        <Space size={6}>{(guest||fullScreen||compact)&&newChatButton}
           <Button size="small" type="text" onClick={configure}>{model ? '自带模型' : '模型设置'}</Button></Space>
       </div>
       {readOnly ? <div className="assistant-site-tools assistant-replay-mode">
@@ -585,7 +588,8 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
       </div>}
       <div className="support-chat-scroll" ref={timeline} role="log" aria-label="聊天记录" aria-live="polite"
         onScroll={event=>{const node=event.currentTarget;followLatest.current=node.scrollHeight-node.clientHeight-node.scrollTop<80;}}>
-        {!readOnly && !messages.length && !pending && !working && (
+        {!readOnly&&active&&request?.incidentId&&<AssistantIncident id={request.incidentId} readOnly={guest||analyzeOnly}/>}
+        {!readOnly && !messages.length && !pending && !working && !request?.incidentId && (
           <div className="plain-assistant-greeting">
             <div className="ops-chat-emblem"><AssistantAvatar size={46} /></div>
             <h2>{guest ? '站点排查回放' : '有什么运维问题，交给我来排查'}</h2>
@@ -660,7 +664,6 @@ export default function AssistantChat({id, open, model, configure, onSource, onI
         {busy&&traceCard}
         {busy && bubble('assistant', draft || '正在回复…', 'reply',undefined,draftHits,draftApprovals)}
         {!busy&&(traceStatus==='已中止'||traceStatus==='未完成'&&lastAnswer<0)&&traceCard}
-        {!readOnly&&active&&request?.incidentId&&<AssistantIncident id={request.incidentId} readOnly={guest||analyzeOnly}/>}
       </div>
       <div className="support-composer">
         {!readOnly&&attachment&&<Tag closable={!working} onClose={()=>setAttachment(undefined)}>已附加现场证据 · {attachment.split('\n').length} 行</Tag>}

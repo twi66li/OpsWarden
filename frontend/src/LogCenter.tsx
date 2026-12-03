@@ -27,7 +27,7 @@ export default function LogCenter({readOnly}:{readOnly:boolean}) {
   const [params,setParams]=useSearchParams();
   const incident=params.get('incident');
   const [sites,setSites]=useState<FleetSite[]>([]), [source,setSource]=useState(()=>incident
-    ? params.get('source') || 'nginx_error' : params.get('source')==='nginx_access'?'nginx_access':'nginx_error');
+    ? params.get('source') || 'nginx_error' : params.get('source')==='nginx_access'?'nginx_access':readOnly?'application':'nginx_error');
   const [size,setSize]=useState(50),[polling,setPolling]=useState(false),[refresh,setRefresh]=useState(0);
   const [keyword,setKeyword]=useState(''),[level,setLevel]=useState<Level>('ALL');
   const [lines,setLines]=useState<string[]>([]),[loading,setLoading]=useState(false),[error,setError]=useState('');
@@ -101,7 +101,7 @@ export default function LogCenter({readOnly}:{readOnly:boolean}) {
         options={sites.map(row=>({value:row.id,label:`${row.name} · ${row.node?.online?'在线':'离线'}`}))}/>
       <Select aria-label="日志源" value={source} onChange={setSource} options={incident&&snapshot?.logs.length
         ? snapshot.logs.map(row=>({value:row.source,label:row.source==='nginx_access'?'Nginx 访问日志':row.source==='nginx_error'?'Nginx 错误日志':row.source}))
-        : [{value:'nginx_error',label:'Nginx 错误日志'},{value:'nginx_access',label:'Nginx 访问日志'}]}/>
+        : readOnly?[{value:'application',label:'业务日志'},{value:'nginx_access',label:'Nginx 访问日志'}]:[{value:'nginx_error',label:'Nginx 错误日志'},{value:'nginx_access',label:'Nginx 访问日志'}]}/>
       {!incident&&<><Select aria-label="日志行数" value={size} onChange={setSize} options={[50,100,200].map(value=>({value,label:`${value} 行`}))}/>
       <Button icon={<ReloadOutlined/>} loading={loading} disabled={!canRead} onClick={()=>setRefresh(value=>value+1)}>刷新</Button>
       {!readOnly&&canRead&&<label className="ops-inline-switch"><Switch size="small" aria-label="自动刷新日志" checked={polling} onChange={setPolling}/> 每 10 秒刷新</label>}</>}

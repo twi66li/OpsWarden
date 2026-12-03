@@ -27,15 +27,15 @@ export default function VisitorSiteOperations({siteId,section}:{siteId:string;se
     return ()=>controller.abort();
   },[siteId]);
   const rule=data?.rule;
-  const metric=rule?.metric==='p95_ms'?'请求 P95':'连续失败次数';
-  const unit=rule?.metric==='p95_ms'?' ms':' 次';
+  const metric=rule?.metric || '';
+  const unit='';
   return <Card title={titles[section]} loading={!data&&!error} extra={<Tag color="cyan">演示数据 · 只读</Tag>}>
     {error&&<Alert type="info" title={error}/>}
     {data&&section==='rules'&&rule&&<Descriptions size="small" column={1} items={[
       {key:'name',label:'关联规则',children:rule.title},
       {key:'path',label:'监控路由',children:<code>{rule.path}</code>},
       {key:'threshold',label:'触发条件',children:`${metric} ≥ ${rule.threshold}${unit}`},
-      {key:'sample',label:'历史命中',children:`${rule.value}${unit} · ${rule.samples} 条探针样本`},
+      {key:'sample',label:'历史命中',children:`${rule.value}${unit} · ${rule.samples} 条业务样本`},
       {key:'trial',label:'阈值试算',children:<Space wrap><InputNumber aria-label="试算触发阈值" min={1}
         value={trialThreshold??rule.threshold} onChange={setTrialThreshold}/><span>{unit.trim()}</span>
         <Tag color={rule.value>=(trialThreshold??rule.threshold)?'orange':'green'}>

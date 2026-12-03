@@ -17,7 +17,7 @@ from app.services.assistant_quota import model_allowance
 from app.services.budget import BudgetExceededError
 from app.services.custom_model import active_llm, custom_llm_context, load_tenant_model
 from app.services.knowledge_access import kb_summary
-from app.services.managed_context import REPLAY_SITE, docker_replay, hot_state, query_metric_trend, replay_trend
+from app.services.managed_context import REPLAY_SITE, demo_trend, docker_replay, hot_state, query_metric_trend, replay_trend
 from app.services.managed_guardrails import settings_view
 from app.services.managed_tools import read_tool, untrusted_evidence
 from app.services.run_service import RunCancelled, capture_run, check_cancelled, live_events
@@ -81,7 +81,9 @@ async def collect_evidence(user, site_id, profile, snapshot):
             "query_metric_trend", "search_runbook"), [], "已打开 Docker 历史实测回放"
     if user.is_guest:
         samples = profile.get("probe_history", [])[-12:]
-        return {"demo_samples": samples}, ("search_runbook",), [], "已加载演示站点样本" if samples else "该演示站点暂无探针样本"
+        return {"site_name":profile.get("name"),"business":profile.get("notes"),"demo_samples": samples,
+                "case_rule":profile.get("demo_operations", {}).get("rule"),
+                "case_logs":profile.get("demo_operations", {}).get("logs", {})}, ("query_metric_trend", "search_runbook"), [], "已加载演示站点样本" if samples else "该演示站点暂无探针样本"
 
     hot = await asyncio.to_thread(hot_state, user.tenant_id, site_id)
     evidence = {"hot_state": hot, "metrics": hot.get("host_metrics", {})}
@@ -137,13 +139,15 @@ async def stream(container, user, site_id, question, *, evidence=None, profile=N
 
     def trend_data(window, chart=False):
         if user.is_guest:
-            return replay_trend(window, chart=chart) if site_id == REPLAY_SITE else {"status": "unavailable"}
+            if site_id == REPLAY_SITE:
+                return replay_trend(window, chart=chart)
+            return demo_trend(profile or {}, window, chart=chart)
         return query_metric_trend(user.tenant_id, site_id, window, chart=chart)
 
     def trend_result(data):
         series = data.get("series", {})
         if series:
-            source = "Docker 历史实测" if user.is_guest else "站点历史采样"
+            source = data.get("source", "站点历史采样")
             note = (f"{source} · 内存 {series.get('mem_pct', {}).get('samples', 0)} 条，"
                     f"HTTP 探针 {series.get('elapsed_ms', {}).get('samples', 0)} 条")
         else:

@@ -113,15 +113,15 @@ def test_visitor_operations_samples_use_consistent_read_only_records(client):
     root = '/api/managed'
     alerts = client.get(root + '/incidents', headers=headers).json()
     assert len(alerts) == 3 and all(row['demo'] for row in alerts)
-    assert {row['status'] for row in alerts} == {'open', 'awaiting_approval', 'resolved'}
+    assert {row['status'] for row in alerts} == {'open', 'resolved'}
     control = client.get(root + '/control', headers=headers).json()
-    assert (control['active_alerts'], control['pending_approvals']) == (1, 1)
+    assert (control['active_alerts'], control['pending_approvals']) == (1, 0)
     for row in alerts:
         site = f"{root}/sites/{row['site_id']}"
         incident = f"{root}/incidents/{row['id']}"
         operations = client.get(site + '/demo-operations', headers=headers).json()
         assert operations['rule']['incident_id'] == row['id']
-        assert len(operations['metrics']) == 5 and len(operations['backups']) == 2
+        assert len(operations['metrics']) == 5 and len(operations['backups']) == 1
         snapshot = client.get(incident + '/snapshot', headers=headers).json()
         assert snapshot['items'] and snapshot['demo']
         log = client.get(site + '/demo-logs?source_id=nginx_access', headers=headers).json()
@@ -131,7 +131,7 @@ def test_visitor_operations_samples_use_consistent_read_only_records(client):
         assert reports[0]['new_incidents'][0]['id'] == row['id']
         if row['status'] == 'resolved':
             detail = client.get(incident, headers=headers).json()
-            assert detail['ticket']['result']['trace'][-1]['samples'] == [{'state': 'normal', 'status': 200}] * 2
+            assert detail['case_id'] and detail['report']['verification']['verdict'] == 'sample_recovered'
     owner = register(client, 'visitor_operations_other_owner', 'pass123456')
     assert client.get(root + '/incidents', headers=owner).json() == []
     assert client.get(root + '/sites/visitor-example-site/demo-operations', headers=owner).status_code == 404
@@ -143,25 +143,24 @@ def test_visitor_has_examples_and_seeding_is_idempotent(client):
     headers = visitor_login(client)
     assert client.get('/auth/me', headers=headers).json()['is_guest'] is True
     sites = client.get('/api/support/sites', headers=headers).json()
-    assert len(sites) == 5
-    assert any(site['id'] == 'visitor-demo-site-test' and site['environment'] == 'test' for site in sites)
-    assert any(site['id'] == 'visitor-demo-docker-replay' for site in sites)
+    assert {site['name'] for site in sites} == {'山岚户外商城','禾账商户服务台','栖木售后帮助中心'}
+    assert all('.example/' in site['url'] and site['environment']=='production' for site in sites)
     replay = client.get('/api/managed/demo-replay', headers=headers).json()
     assert replay['incident']['after'] == [200, 200] and replay['incident']['before'] == 503
     assert replay['trend']['series']['mem_pct']['samples'] == len(replay['observations']['host'])
     assert replay['trend']['series']['elapsed_ms']['samples'] == len(replay['observations']['probes'])
     primary = next(site for site in sites if site['id'] == 'visitor-example-site')
-    assert '教学' in primary['name'] and len(primary.get('probe_history', [])) >= 10
+    assert '模拟' in primary['notes'] and len(primary.get('probe_history', [])) == 5
     assert len(primary.get('doc_ids', [])) >= 2
     docs = client.get('/api/workspace/documents', headers=headers).json()['items']
     assert len(docs) == 3 and all(doc['active_version_id'] for doc in docs)
     timeline = client.get('/api/maintenance/sites/visitor-example-site/timeline', headers=headers).json()['events']
-    assert sum(ev['kind'] == 'site_change' for ev in timeline) >= 3
+    assert sum(ev['kind'] == 'site_change' for ev in timeline) == 1
     cases = client.get('/api/workspace/cases', headers=headers).json()['items']
-    assert len(cases) >= 14 and all('示例' in case['title'] for case in cases)
-    assert {case['created_at'][5:7] for case in cases} == {'08', '09', '10', '11'}
-    detail = client.get('/api/support/cases/visitor-example-502', headers=headers).json()
-    assert detail['evidence'][0]['summary']['http_statuses'][0]['status'] == 502
+    assert len(cases) == 3
+    assert {case['created_at'][5:7] for case in cases} == {'11','12'}
+    detail = client.get('/api/support/cases/visitor-demo-ridge-checkout-case', headers=headers).json()
+    assert 'pool.wait_p95_ms=1860' in detail['evidence'][0]['text']
     assert detail['report']['observations'][0]['evidence_id'] == 'E1'
     assert client.get('/api/support/library', headers=headers).json()
     with SessionLocal() as db:
@@ -210,8 +209,10 @@ def test_demo_source_password_and_guest_share_workspace_without_write_access(cli
     assert client.get('/api/managed/incidents/' + incident_id, headers=guest).json()['ticket']['status'] == 'rejected'
     assert client.post(outcome, headers=full, json={'approved': False}).status_code == 200
     assert client.post(outcome, headers=full, json={'approved': True}).status_code == 409
-    demo = '/api/managed/approvals/visitor-demo-ops-checkout-approval/decision'
-    assert client.post(demo, headers=full, json={'approved': True}).status_code == 403
+    with SessionLocal() as db:
+        db.get(Incident, incident_id).data = {'demo': True}
+        db.commit()
+    assert client.post(outcome, headers=full, json={'approved': True}).status_code == 403
 
 
 @pytest.mark.parametrize('method,path,body', [
@@ -248,17 +249,17 @@ def test_visitor_reads_only_published_demo_approvals_and_evaluations(client):
                                session_id="private-sample", ticket_draft={"title": "内部讨论"}))
         db.commit()
     approvals = client.get('/api/workspace/approvals', headers=headers).json()['items']
-    assert len(approvals) == 12
-    assert {row['status'] for row in approvals} == {'approved', 'pending', 'rejected'}
-    assert {row['created_at'][5:7] for row in approvals} == {'08', '09', '10', '11'}
+    assert len(approvals) == 3
+    assert {row['status'] for row in approvals} == {'approved', 'pending'}
+    assert {row['created_at'][5:7] for row in approvals} == {'11','12'}
     tickets = client.get('/api/workspace/tickets', headers=headers).json()['items']
     assert {row['approval_id'] for row in tickets} == {row['id'] for row in approvals if row['status'] == 'approved'}
     detail = client.get('/api/maintenance/operations/' + approvals[0]['id'], headers=headers).json()
     assert detail['record']['session_id'] and detail['run'] is None
     assert client.get('/api/maintenance/operations/visitor-test-unpublished', headers=headers).status_code == 404
     runs = client.get('/api/eval/runs?include_development=true', headers=headers).json()['runs']
-    assert {row['id'][-2:] for row in runs} == {'08', '09', '10', '11'}
-    assert [row['question_count'] for row in runs] == [12, 9, 6, 3]
+    assert {row['id'][-2:] for row in runs} == {'12'}
+    assert [row['question_count'] for row in runs] == [3]
     report = client.get('/api/eval/results', params={'run': runs[0]['id']}, headers=headers).json()
     assert report['summary']['口径'] == '合成演示样本' and report['questions']
     assert client.get('/api/eval/results?run=night20261031/real_run', headers=headers).status_code == 404
@@ -270,7 +271,7 @@ def test_visitor_demo_conversations_are_read_only_and_outside_chat_quota(client)
     headers = visitor_login(client)
     threads = client.get('/api/assistant/conversations', headers=headers).json()
     demo = [thread for thread in threads if thread.get('read_only')]
-    assert len(demo) == 12 and {thread['created_at'][5:7] for thread in demo} == {'08', '09', '10', '11'}
+    assert len(demo) == 3 and {thread['created_at'][5:7] for thread in demo} == {'11','12'}
     url = '/api/assistant/conversations/' + demo[-1]['id']
     detail = client.get(url, headers=headers).json()
     assert detail['read_only'] and len(detail['messages']) >= 6
@@ -288,37 +289,18 @@ def test_product_demo_reads_only_published_case_conversations(client):
     owner = register(client, 'demo-reader', 'synthetic-password')
     private = client.post('/api/assistant/conversations', headers=owner, json={'title': '私有对话'}).json()['id']
     cases = client.get(root, headers=owner).json()
-    assert len(cases) == 12 and all(case['id'].startswith('visitor-demo-') for case in cases)
+    assert len(cases) == 3 and all(case['id'].startswith('visitor-demo-') for case in cases)
     selected = client.get(root + '/' + cases[0]['id'], headers=owner).json()
     assert selected['read_only'] and len(selected['messages']) >= 6
     assert selected['context']['site'] and selected['context']['evidence']
     assert client.get(root + '/' + private, headers=owner).status_code == 404
 
 
-def test_visitor_drill_replay_links_run_and_approved_samples(client, admin_headers, enable_drill, monkeypatch):
-    with SessionLocal() as db:
-        ensure_visitor(db)
-        ensure_visitor(db)
+def test_guest_has_one_recorded_sandbox_and_no_seeded_drills(client, enable_drill):
     headers = visitor_login(client)
-    drills = client.get('/api/workspace/sessions', headers=headers).json()['items']
-    assert len(drills) == 4 and {row['created_at'][5:7] for row in drills} == {'08', '09', '10', '11'}
-    latest = drills[0]['id']
-    history = client.get('/api/sessions/' + latest, headers=headers).json()
-    assert len(history['messages']) == 6
-    run_url = '/api/agent/runs/' + history['messages'][-1]['meta']['run_id']
-    run = client.get(run_url, headers=headers).json()
-    assert run['data']['demo'] and run['status'] == 'completed'
-    events = run['data']['events']
-    assert len(events) == 6 and events[3]['detail']['result']['decision'] == 'approved'
-    operation = run['data']['demo_operation_id']
-    detail = client.get('/api/maintenance/operations/' + operation, headers=headers).json()
-    assert detail['record']['session_id'] == latest and detail['kind'] == 'remediation'
-    assert [probe['status'] for probe in detail['record']['result']['after']] == [200, 200, 200]
-    assert client.post(run_url + '/cancel', headers=headers).status_code == 403
-    assert client.get(run_url, headers=admin_headers).status_code == 404
-    monkeypatch.setattr(get_settings(), 'drill_enabled', False)
     assert client.get('/api/workspace/sessions', headers=headers).json()['items'] == []
-    assert client.get(run_url, headers=headers).status_code == 404
+    replay = client.get('/api/managed/demo-replay', headers=headers).json()
+    assert replay['incident']['after'] == [200, 200]
 
 
 def test_visitor_logout_only_revokes_current_session(client):
@@ -335,3 +317,30 @@ def test_disabled_visitor_hides_entry_and_rejects_existing_token(client, monkeyp
     assert client.post('/auth/guest').status_code == 403
     assert client.get('/auth/me', headers=visitor).status_code == 403
     assert client.post('/auth/logout', headers=visitor).status_code == 200
+
+
+def test_visitor_full_visibility_overview_topology_and_metrics_series(client):
+    owner = register(client, 'metrics_isolation_owner', 'pass123456')
+    own_site = client.post('/api/support/sites', headers=owner, json={'name': '私有站点'}).json()['id']
+    headers = visitor_login(client)
+
+    control = client.get('/api/managed/control', headers=headers).json()
+    assert control['online'] == 3 and control['total'] == 3 and control['demo_agents'] is True
+
+    overview = client.get('/api/managed/overview', headers=headers).json()
+    demo_rows = [row for row in overview if row['id'].startswith('visitor-')]
+    assert {row['name'] for row in demo_rows} == {'山岚户外商城', '禾账商户服务台', '栖木售后帮助中心'}
+    for row in demo_rows:
+        assert len(row['history']) == 5
+        assert row['node']['online'] is True and row['node']['demo'] is True
+        assert row['node']['metrics']['cpu_pct'] > 0
+        assert len(row['node']['containers']) >= 5
+        topo = client.get(f"/api/managed/sites/{row['id']}/topology", headers=headers).json()['data']
+        assert len(topo['routes']) >= 2 and len(topo['compose_services']) >= 4
+    for site_id, expected_source in (('visitor-demo-docker-replay', 'replay'), ('visitor-example-site', 'demo')):
+        series = client.get(f'/api/managed/sites/{site_id}/metrics-series?range=1h', headers=headers).json()
+        assert series['source'] == expected_source
+        for key in ('cpu', 'memory', 'latency', 'disk'):
+            assert series['panels'][key]['series'][0]['points']
+
+    assert client.get(f'/api/managed/sites/{own_site}/metrics-series', headers=headers).status_code == 404

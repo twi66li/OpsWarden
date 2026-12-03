@@ -1,6 +1,6 @@
 import {useEffect,useState} from 'react';
 import {Alert,Card,Empty,Spin,Tabs} from 'antd';
-import {Link,useLocation,useNavigate} from 'react-router-dom';
+import {Link,Navigate,useLocation,useNavigate} from 'react-router-dom';
 import AssistantMarkdown from './AssistantMarkdown';
 import AssistantTrace from './AssistantTrace';
 import DrillWalkthrough from './DrillWalkthrough';
@@ -73,8 +73,9 @@ export default function ProductDemo({readOnly,drillEnabled,onSource}:{
   const location=useLocation(),navigate=useNavigate();
   const [,section,id]=location.pathname.split('/').filter(Boolean);
   const sandboxTab=section==='sandbox'||section==='repairs';
+  if(readOnly && sandboxTab)return <Navigate to="/demo/replay" replace/>;
   const tab=section==='cases'||section==='replay'||sandboxTab?section:'video';
-  const showSandbox=drillEnabled===true;
+  const showSandbox=drillEnabled===true && !readOnly;
   const tabs=[
     {key:'video',label:'演示视频'},
     {key:'replay',label:'Docker 实测回放'},
@@ -89,7 +90,7 @@ export default function ProductDemo({readOnly,drillEnabled,onSource}:{
     {tab==='replay'&&<DockerReplay guest={readOnly}/>}
     {tab==='cases'&&<DemoCases id={id} onSource={onSource}/>}
     {sandboxTab&&drillEnabled===null&&<Spin/>}
-    {sandboxTab&&drillEnabled===false&&<Alert type="info" title="当前部署未启用测试沙箱"
+    {sandboxTab&&(!drillEnabled||readOnly)&&<Alert type="info" title="当前部署未启用测试沙箱"
       action={<Link to="/demo">查看视频</Link>}/>}
     {tab==='sandbox'&&showSandbox&&<Investigation canApprove={!readOnly} initialId={id} onSource={onSource}
       initialRunId={new URLSearchParams(location.search).get('run')||undefined}

@@ -70,7 +70,7 @@ test('访客可查看新示例且不能记录变更，页面切换会清掉侧�
  await page.goto('/websites/visitor-example-site');await expect(page.getByLabel('网站依赖关系图')).toContainText('PostgreSQL');
  await page.getByRole('tab',{name:'维护历史',exact:true}).click();
  await expect(page.getByRole('button',{name:'记录网站变更',exact:true})).toBeDisabled();
- await expect(page.locator('.maintenance-timeline')).toContainText('教学示例：发布结算服务 v2');
+  await expect(page.locator('.maintenance-timeline')).toContainText('缩短结算事务，库存报价移至事务外');
  await page.getByRole('button',{name:'在旁边提问',exact:true}).click();
  const drawer=page.locator('.assistant-surface.is-drawer');
  await expect(drawer.getByRole('switch',{name:'只分析'})).toBeDisabled();
