@@ -17,7 +17,14 @@ from app.services.assistant_quota import model_allowance
 from app.services.budget import BudgetExceededError
 from app.services.custom_model import active_llm, custom_llm_context, load_tenant_model
 from app.services.knowledge_access import kb_summary
-from app.services.managed_context import REPLAY_SITE, demo_trend, docker_replay, hot_state, query_metric_trend, replay_trend
+from app.services.managed_context import (
+    REPLAY_SITE,
+    demo_trend,
+    docker_replay,
+    hot_state,
+    query_metric_trend,
+    replay_trend,
+)
 from app.services.managed_guardrails import settings_view
 from app.services.managed_tools import read_tool, untrusted_evidence
 from app.services.run_service import RunCancelled, capture_run, check_cancelled, live_events
