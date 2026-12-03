@@ -106,6 +106,11 @@ def control(user: AuthUser = Depends(authenticated_user), db: Session = Depends(
 
     viewer = workspace_viewer(user)
     sites = owned_sites(db, viewer).filter(WebsiteProfile.agent_token_hash.is_not(None)).all()
+    demo_agents = False
+    if not sites and user.is_guest:
+        all_guest_sites = owned_sites(db, viewer).all()
+        sites = [site for site in all_guest_sites if isinstance((site.data or {}).get("demo_node"), dict)]
+        demo_agents = bool(sites)
     config = settings_view(db, user.tenant_id)
     personal = usage(db, user)["tokens"]
     limit = 0 if user.is_guest else config["daily_token_limit"]
@@ -113,6 +118,7 @@ def control(user: AuthUser = Depends(authenticated_user), db: Session = Depends(
     agents = [_site_agent(site) for site in sites]
     kb = kb_summary(db, viewer)
     return {**config, "online": sum(node["online"] for node in agents), "total": len(sites),
+            "demo_agents": demo_agents,
             "last_heartbeat_at": max((node["last_heartbeat_at"] for node in agents if node["last_heartbeat_at"]),
                                      default=None),
             "pending_approvals": tickets(db, viewer).filter(ApprovalTicket.status == "pending").count(),
@@ -449,7 +455,7 @@ async def remote_logs(site_id: str, source_id: str = Query(pattern=r"^[a-zA-Z0-9
 
 
 @router.get("/sites/{site_id}/demo-logs")
-def demo_logs(site_id: str, source_id: Literal["nginx_error", "nginx_access"] = "nginx_error",
+def demo_logs(site_id: str, source_id: Literal["application", "nginx_error", "nginx_access"] = "nginx_error",
               lines: int = Query(default=50, ge=1, le=200),
               user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
     from app.services.visitor_service import DEMO_RECORD_PREFIX, VISITOR_ID, VISITOR_TENANT
@@ -486,6 +492,16 @@ def topology(site_id: str, user: AuthUser = Depends(get_current_user), db: Sessi
     owned_site(db, user, site_id)
     row = db.get(SiteTopology, site_id)
     return {"data": row.data, "updated_at": row.updated_at} if row and row.tenant_id == user.tenant_id else {}
+
+
+@router.get("/sites/{site_id}/metrics-series")
+def metrics_series(site_id: str, range: Literal["30m", "1h", "2h", "24h"] = "1h",
+                   user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    from app.services.managed_context import REPLAY_SITE, _replay_metrics_series, site_metrics_series
+
+    if site_id == REPLAY_SITE:
+        return _replay_metrics_series(site_id, range)
+    return site_metrics_series(db, owned_site(db, user, site_id), range)
 
 
 def _owned_incidents(db, user):
@@ -551,6 +567,15 @@ def incident_detail(incident_id: str, user: AuthUser = Depends(get_current_user)
             .first()) if incident.case_id else None
     notices = list_notices(db, incident_id)
     snapshot = db.get(IncidentEvidence, incident_id)
+    investigation = None
+    if case:
+        run = db.query(AgentRun).filter_by(tenant_id=user.tenant_id, session_id=case.session_id,
+                                           request_id="managed-incident-diagnosis").first()
+        if run:
+            reads = db.query(AgentRunEvent).filter_by(run_id=run.id, kind="diagnosis_progress").order_by(
+                AgentRunEvent.seq).all()
+            investigation = {"status": run.status, "reason": (run.data.get("result") or {}).get("end_reason"),
+                             "reads": [{"at": event.created_at.isoformat() + "Z", **event.detail} for event in reads]}
     evidence = case.data.get("evidence", []) if case else []
     if snapshot and incident.data.get("demo") is True:
         evidence = case_evidence(snapshot.data)
@@ -559,6 +584,8 @@ def incident_detail(incident_id: str, user: AuthUser = Depends(get_current_user)
                        ChatSession.deleted_at.is_(None), AgentRun.data["incident_id"].as_string() == incident.id)
                .order_by(AgentRun.created_at.desc()).limit(20).all())
     return {**_incident_dict(incident, site), "related_threads": list(dict.fromkeys(row[0] for row in threads)),
+            "investigation": investigation,
+            "memory_below_since": incident.data.get("memory_below_since"),
             "check_path": incident.data.get("endpoint"), "metric": (incident.data.get("rule_result") or {}).get("metric"),
             "ticket": ticket_dict(ticket) if ticket else None, "notices": notices,
             "email_sent": bool(incident.data.get("email_sent")) or any(
@@ -574,7 +601,8 @@ def recorded_docker_exercise(_user: AuthUser = Depends(get_current_user)):
 
     record = docker_replay()
     return {"source": record["source"], "incident": record["incident"], "trend": replay_trend("2h"),
-            "observations": record["observations"], "exceptions": record.get("exceptions", [])}
+            "observations": record["observations"], "exceptions": record.get("exceptions", []),
+            "investigations": record.get("investigations", [])}
 
 
 @router.get("/incidents/{incident_id}/snapshot")
@@ -779,8 +807,11 @@ async def assist(body: AssistIn, request: Request, user: AuthUser = Depends(auth
 
     container = get_container()
     viewer = workspace_viewer(user)
-    site = owned_site(db, viewer, site_id) if site_id is not None else None
-    profile = site.data if site else {}
+    from app.services.managed_context import REPLAY_SITE
+
+    replay = user.is_guest and site_id == REPLAY_SITE
+    site = owned_site(db, viewer, site_id) if site_id is not None and not replay else None
+    profile = {"name":"Docker 实测回放"} if replay else site.data if site else {}
     greeting = social_reply(body.question)
     snapshot = None
     history = []

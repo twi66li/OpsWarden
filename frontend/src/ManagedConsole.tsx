@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Alert, App, Button, Card, Col, Empty, Form, Grid, Input, Modal, Row, Select, Space, Statistic, Table, Tabs, Tag, Typography } from 'antd';
+import { Alert, App, Button, Card, Empty, Form, Grid, Input, Modal, Select, Space, Table, Tabs, Tag, Typography } from 'antd';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
-import { RadarChartOutlined, RobotOutlined } from '@ant-design/icons';
+import { RobotOutlined } from '@ant-design/icons';
 import { api, post } from './api';
 import { useAssistant } from './assistantContext';
 import PageHero from './PageHero';
@@ -10,6 +10,7 @@ import ManagedIncidentDetail from './ManagedIncidentDetail';
 import IncidentWorkflow from './IncidentWorkflow';
 import { SiteCheckup, SiteReports } from './SiteOperations';
 import SiteOperationsCenter from './SiteOperationsCenter';
+import MetricMonitorPanel from './MetricMonitorPanel';
 import { SiteTopologyGraph } from './SiteTopologyView';
 import {
   MANAGED_API,
@@ -243,34 +244,22 @@ export default function ManagedConsole({readOnly}: {readOnly: boolean}) {
                     <Empty description="登记首个站点后即可配置 Agent" />
                   )}
                 </Card>
-                {node?.metrics && (
-                  <Row gutter={[12, 12]}>
-                    {[
-                      ['cpu_pct', 'CPU'],
-                      ['mem_pct', '内存'],
-                      ['disk_pct', '磁盘'],
-                    ].map(([key, label]) => (
-                      <Col key={key} xs={24} sm={8}>
-                        <Card>
-                          <Statistic
-                            title={label}
-                            value={(node.metrics as Record<string, number | undefined>)?.[key] ?? '—'}
-                            suffix="%"
-                            precision={1}
-                          />
-                        </Card>
-                      </Col>
-                    ))}
-                  </Row>
+                {site && (
+                  <MetricMonitorPanel
+                    siteId={site.id}
+                    siteName={site.name}
+                    onAskCopilot={q => openAssistant({ siteId: site.id, telemetry: true, question: q })}
+                  />
                 )}
                 {(topology || containers.length > 0) && (
-                  <Card title="站点拓扑与白名单容器">
+                  <Card title="服务架构与白名单容器拓扑">
                     <SiteTopologyGraph
                       siteName={site?.name}
                       siteUrl={site?.url}
                       node={node}
                       topology={topology}
                       containers={containers}
+                      onAskCopilot={q => openAssistant({ siteId: site?.id, telemetry: true, question: q })}
                     />
                   </Card>
                 )}

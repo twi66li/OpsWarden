@@ -6,6 +6,7 @@ export type ControlState = {
   global_readonly?: boolean;
   online?: number;
   total?: number;
+  demo_agents?: boolean;
   last_heartbeat_at?: string | null;
   pending_approvals?: number;
   active_alerts?: number;

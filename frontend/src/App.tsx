@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, App as AntApp, Button, Drawer, Dropdown, Layout, Menu, Segmented, Space, Spin, type MenuProps } from 'antd';
-import { ApiOutlined, AuditOutlined, BarChartOutlined, BellOutlined, BookOutlined, BranchesOutlined, CloseOutlined, CloudServerOutlined, CommentOutlined, ControlOutlined, DashboardOutlined, DatabaseOutlined, ExperimentOutlined, FileSearchOutlined, GlobalOutlined, LockOutlined, LogoutOutlined, MenuFoldOutlined, MenuOutlined, MenuUnfoldOutlined, PushpinOutlined, RobotOutlined, SafetyCertificateOutlined, SearchOutlined, SettingOutlined, SlidersOutlined, UnorderedListOutlined } from '@ant-design/icons';
+import { ApiOutlined, AuditOutlined, BarChartOutlined, BellOutlined, BookOutlined, BranchesOutlined, CloudServerOutlined, CommentOutlined, ControlOutlined, DashboardOutlined, DatabaseOutlined, ExperimentOutlined, FileSearchOutlined, GlobalOutlined, LockOutlined, LogoutOutlined, MenuFoldOutlined, MenuOutlined, MenuUnfoldOutlined, RobotOutlined, SafetyCertificateOutlined, SearchOutlined, SettingOutlined, SlidersOutlined, UnorderedListOutlined } from '@ant-design/icons';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { api, post, savedAuth, saveAuth, setActivePersonalModel } from './api';
 import type { Auth, Hit, SupportEntry } from './types';
@@ -10,6 +10,7 @@ import AuthPanel from './AuthPanel';
 import PasswordDialog from './PasswordDialog';
 import AssistantSettings, { type PersonalModel } from './AssistantSettings';
 import AssistantUsage from './AssistantUsage';
+import FloatingAssistant from './FloatingAssistant';
 import TodoCenter from './TodoCenter';
 import Capabilities from './Capabilities';
 import CommandPalette from './CommandPalette';
@@ -46,7 +47,6 @@ export default function App() {
   const [assistantThread,setAssistantThread]=useState<string>();
   const [assistantSite,setAssistantSite]=useState<string>();
   const [assistantRequest,setAssistantRequest]=useState<AssistantRequest>();
-  const [assistantPinned,setAssistantPinned]=useState(()=>localStorage.getItem('opspilot.assistant-pinned')==='true');
   const [model, setModel] = useState<PersonalModel | null>(null);
   const [modelOpen, setModelOpen] = useState(false), [usageOpen, setUsageOpen] = useState(false);
   const [drillEnabled,setDrillEnabled]=useState<boolean|null>(null);
@@ -92,8 +92,6 @@ export default function App() {
     : parts[0] in pages ? parts[0] as Page : 'home';
   const plainChat = page === 'aiopsChat' || (page === 'support' && (resourceId === 'chat' || (!resourceId && !location.search)));
   const legacyCase=plainChat&&parts[2]?.startsWith('visitor-demo-')?parts[2]:undefined;
-  const pinned = page==='home' && assistantPinned && windowWidth>=1160;
-  const displayAssistant = plainChat ? 'full' : pinned ? 'pinned' : assistantOpen ? 'drawer' : 'hidden';
   const querySite = new URLSearchParams(location.search).get('site') || undefined;
   const currentSite=(page==='websites'?resourceId:undefined) || querySite ||
     (['home','managed','logs'].includes(page)?assistantSite:undefined);
@@ -122,18 +120,19 @@ export default function App() {
     section(key,label,icon,keys.filter(allowed).map(key=>item(key)));
   const menuItems: MenuProps['items'] = [
     item('home'),
-    group('assets-domain','站点',<GlobalOutlined/>,['websites','issues']),
+    group('assets-domain','站点',<GlobalOutlined/>,['websites','nodes','issues']),
     section('alerts-domain','告警与工单',<span className="ops-nav-alert-icon"><BellOutlined aria-hidden="true"/>{alertDot}</span>,
       [{key:'incidents',label:<span className="ops-nav-alert-label">告警历史{alertDot}</span>,icon:<SafetyCertificateOutlined/>},
-        ...(allowed('operations')?[item('operations')]:[])]),
-    group('aiops-domain','AI 与知识',<RobotOutlined/>,['aiopsChat','knowledge']),
+        ...(allowed('operations')?[item('operations')]:[]),
+        item('rules')]),
+    group('aiops-domain','AI 与知识',<RobotOutlined/>,['aiopsChat','knowledge','evaluation']),
     item('logs'),
 
-    group('system-domain','系统',<SettingOutlined/>,['aiopsAudit','aiopsConfig']),
+    group('system-domain','系统',<SettingOutlined/>,['aiopsAudit','backups','aiopsConfig']),
     ...(auth?.is_guest?[item('demo')]:[]),
   ];
   const navParams=new URLSearchParams(location.search);
-  const selectedMenu=plainChat?'aiopsChat':page==='managed'&&(navParams.get('view')==='incidents'||navParams.has('incident'))?'incidents':page==='events'?'aiopsAudit':(['managed','collect','rules','nodes','backups'].includes(page)?'websites':page);
+  const selectedMenu=plainChat?'aiopsChat':page==='managed'&&(navParams.get('view')==='incidents'||navParams.has('incident'))?'incidents':page==='events'?'aiopsAudit':(['managed','collect'].includes(page)?'websites':page);
   const selectedGroupEntry=menuItems.find(entry=>entry&&'children' in entry&&entry.children?.some(child=>child?.key===selectedMenu));
   const selectedGroup=selectedGroupEntry?.key;
   const breadcrumbParent=selectedGroupEntry&&'label' in selectedGroupEntry && typeof selectedGroupEntry.label==='string'
@@ -149,21 +148,16 @@ export default function App() {
     setAssistantRequest({...request,siteId});setAssistantMounted(true);setAssistantOpen(true);
     if(auth?.is_guest&&request?.question)setAssistantThread(undefined);
   },[currentSite,auth?.is_guest]);
-  function toggleAssistantPin() {
-    const next=!assistantPinned;
-    localStorage.setItem('opspilot.assistant-pinned',String(next));
-    setAssistantPinned(next);setAssistantMounted(true);setAssistantOpen(!next);
-  }
   useEffect(()=>{
     if(!assistantOpen)return;
     const dismiss=(event:KeyboardEvent)=>{if(event.key==='Escape')setAssistantOpen(false);};
     window.addEventListener('keydown',dismiss);
     return ()=>window.removeEventListener('keydown',dismiss);
   },[assistantOpen]);
-  useEffect(()=>{if(plainChat)setAssistantMounted(true);},[plainChat]);
   useEffect(()=>{
-    if(!plainChat){setAssistantOpen(false);setAssistantRequest(undefined);}
-  },[location.pathname,location.search,plainChat]);
+    if(!plainChat)return;
+    setAssistantMounted(true);
+  },[plainChat]);
   function assist(entry:SupportEntry) {
     const params = new URLSearchParams();if(entry.siteId)params.set('site',entry.siteId);if(entry.workflow)params.set('workflow',entry.workflow);if(entry.question)params.set('question',entry.question);if(!entry.caseId&&!params.size)params.set('mode','diagnose');
     navigate('/support'+(entry.caseId?'/'+entry.caseId:'')+(params.size?'?'+params:''));
@@ -206,9 +200,9 @@ export default function App() {
           danger={control.global_readonly} disabled={control.global_readonly===undefined} onClick={toggleGuard}
           icon={<LockOutlined/>}><span className="ops-guard-label">{control.global_readonly?'全局只读: 开':'自治守护: 正常'}</span></Button>}
         <div className="ops-header-status">
-          <Link to="/nodes" className={`ops-status-seg is-wss ${control.online?'is-on':''}`} title={control.last_heartbeat_at?'最近心跳 '+new Date(control.last_heartbeat_at).toLocaleString('zh-CN'):'暂无节点心跳'}>
+          <Link to="/nodes" className={`ops-status-seg is-wss ${control.online?'is-on':''}`} title={control.demo_agents?'演示节点采样同步中（只读体验）':control.last_heartbeat_at?'最近心跳 '+new Date(control.last_heartbeat_at).toLocaleString('zh-CN'):'暂无节点心跳'}>
             <i className={`ops-live-dot ${control.online?'is-on':''}`}/>
-            <span>Agent {control.online??'—'}/{control.total??'—'}</span>
+            <span>Agent {control.online??'—'}/{control.total??'—'}{control.demo_agents?' · 演示':''}</span>
           </Link>
           <Link to="/knowledge" className="ops-status-seg is-kb ops-kb-version" key={control.kb_version} title={`知识库指纹 ${control.kb_version||'—'}`}>
             <span>KB {control.kb_doc_count!==undefined?`${control.kb_doc_count} 篇`:(control.kb_version||'—')}</span>
@@ -216,11 +210,6 @@ export default function App() {
         </div>
         <ThemeToggleButton compact />
         <TodoCenter canWrite={canWrite}/>
-        {/* 唯一的助手入口：普通页面打开上下文抽屉，对话页标记为当前页。 */}
-        <Button className={`assistant-icon ${plainChat?'selected':''}`} aria-label="智能维护助手" title="智能维护助手"
-          aria-current={plainChat?'page':undefined} icon={<RobotOutlined aria-hidden="true"/>} onClick={()=>plainChat?undefined:openAssistant()}>
-          <span className="assistant-label">AI 助手</span>
-        </Button>
         <Dropdown trigger={['click']} menu={{items:[
           {key:'identity',label:<span className="account-identity">{auth.username} · {roleLabel}</span>,disabled:true},
           {type:'divider' as const},
@@ -236,9 +225,9 @@ export default function App() {
           if(key==='logout')void logout();
         }}}><Button aria-label={`账号：${auth.username}`} title={`${auth.username} · ${roleLabel}`} type="text" className="account-button"><span className="account-avatar" aria-hidden="true">{auth.username.slice(0,1).toUpperCase()}</span><span className="account-name">{auth.username}</span></Button></Dropdown>
       </Space>
-    </Layout.Header>{control.global_readonly&&<Alert className="ops-readonly-banner" type="warning" showIcon title="租户处于全局只读急停，远程变更与审批已锁定"/>}<div className={`operations-surface ${pinned&&!plainChat?'has-pinned-assistant':''}`}><Layout.Content hidden={plainChat} className={`app-content ${page==='support'||(page==='issues'&&resourceId)?'support-content':''}`}>
+    </Layout.Header>{control.global_readonly&&<Alert className="ops-readonly-banner" type="warning" showIcon title="租户处于全局只读急停，远程变更与审批已锁定"/>}<div className="operations-surface"><Layout.Content hidden={plainChat} className={`app-content ${page==='support'||(page==='issues'&&resourceId)?'support-content':''}`}>
       <ErrorBoundary resetKey={location.pathname}><Suspense fallback={<div className="page-loading"><Spin tip="正在加载工作区" /></div>}>
-        {page==='home'&&<Home navigate={path=>navigate(path)} canWrite={canWrite} openPin={toggleAssistantPin} pinned={pinned}/>}
+        {page==='home'&&<Home navigate={path=>navigate(path)} canWrite={canWrite}/>}
         {(page==='events'||page==='aiopsAudit')&&<AuditWorkspace events={page==='events'}/>}
         {page==='logs'&&<LogCenter readOnly={!canWrite}/>}
         {page==='aiopsConfig'&&<AIOpsConfig readOnly={!canWrite}/>}
@@ -255,18 +244,51 @@ export default function App() {
         {page==='evaluation'&&canReadEvaluation&&<Evaluation demo={!!auth.is_guest}/>}
       </Suspense></ErrorBoundary>
     </Layout.Content>
-    {(assistantMounted || displayAssistant!=='hidden')&&<aside className={`assistant-surface is-${displayAssistant}`} aria-label="OpsWarden 运维助手" hidden={displayAssistant==='hidden'}>
-      {!plainChat&&<div className="assistant-surface-title"><span><BrandMark size={24}/> <strong>OpsWarden 运维助手</strong></span><Space wrap size={4}>
-        {page==='home'&&windowWidth>=1160&&<Button type="text" icon={<PushpinOutlined aria-hidden="true"/>} onClick={toggleAssistantPin}>{pinned?'恢复抽屉':'钉选右侧'}</Button>}
-        <Button type="text" onClick={()=>navigate('/aiops/chat'+(assistantThread?'/'+assistantThread:''))}>全屏打开</Button>
-        {displayAssistant==='drawer'&&<Button type="text" icon={<CloseOutlined/>} aria-label="关闭运维助手" onClick={()=>setAssistantOpen(false)}/>}
-      </Space></div>}
-      <Suspense fallback={<Spin/>}><AssistantChat id={plainChat?parts[2]:assistantThread} open={id=>{
-        setAssistantThread(id);
-        if(plainChat)navigate(page==='support'?(id?'/support/chat/'+id:'/support'):(id?'/aiops/chat/'+id:'/aiops/chat'));
-      }} model={model} configure={()=>setModelOpen(true)} onSource={setSource} onIssues={id=>navigate('/issues/'+id)}
-        request={assistantRequest} contextSite={currentSite} compact={displayAssistant==='pinned'} fullScreen={plainChat} active={displayAssistant!=='hidden'}/></Suspense>
-    </aside>}
+    {plainChat ? (
+      <aside className="assistant-surface is-full" aria-label="OpsWarden 运维助手">
+        <Suspense fallback={<div className="page-loading"><Spin tip="正在加载对话" /></div>}>
+          <AssistantChat
+            id={parts[2]}
+            open={id=>{
+              setAssistantThread(id);
+              navigate(page==='support'?(id?'/support/chat/'+id:'/support'):(id?'/aiops/chat/'+id:'/aiops/chat'));
+            }}
+            model={model}
+            configure={()=>setModelOpen(true)}
+            onSource={setSource}
+            onIssues={id=>navigate('/issues/'+id)}
+            request={assistantRequest}
+            contextSite={currentSite}
+            fullScreen
+            active
+          />
+        </Suspense>
+      </aside>
+    ) : (
+      <FloatingAssistant
+        open={assistantOpen}
+        mounted={assistantMounted}
+        online={Boolean(control.online)}
+        mobile={mobile}
+        onToggle={()=>{setAssistantMounted(true);setAssistantOpen(value=>!value);}}
+        onClose={()=>setAssistantOpen(false)}
+      >
+        <Suspense fallback={<div className="page-loading"><Spin tip="正在加载助手" /></div>}>
+          <AssistantChat
+            id={assistantThread}
+            open={id=>{setAssistantThread(id);}}
+            model={model}
+            configure={()=>setModelOpen(true)}
+            onSource={setSource}
+            onIssues={id=>navigate('/issues/'+id)}
+            request={assistantRequest}
+            contextSite={currentSite}
+            compact
+            active={assistantOpen}
+          />
+        </Suspense>
+      </FloatingAssistant>
+    )}
   </div></Layout><SourceDrawer hit={source} close={()=>setSource(null)} ask={hit=>{setSource(null);askHere({workflow:'consult',question:`请解释资料「${hit.doc_title}」${hit.applicable_version?`（适用版本 ${hit.applicable_version}）`:''}中的检查方法、适用条件和证据要求。`});}}/><PasswordDialog open={passwordOpen} close={()=>setPasswordOpen(false)} changed={clearAuth}/>
     <Capabilities open={capabilitiesOpen} close={()=>setCapabilitiesOpen(false)} navigate={url=>navigate(url)}/>
     {modelOpen&&<AssistantSettings value={model} save={value=>{setActivePersonalModel(value);setModel(value);setModelOpen(false);}} close={()=>setModelOpen(false)}/>}

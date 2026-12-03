@@ -127,7 +127,7 @@ export default function SiteFleet({
     {
       label: '在线服务器 / 总数',
       value: control.total !== undefined ? `${control.online ?? online} / ${control.total}` : loading ? undefined : `${online} / ${agentCount}`,
-      sub: '出站 WSS 心跳实时同步',
+      sub: control.demo_agents ? '演示节点采样同步 · 点击管理' : '出站 WSS 心跳实时同步',
       to: '/nodes',
       tone: agentCount && online < agentCount ? 'warn' : 'ok',
       alertCard: false,

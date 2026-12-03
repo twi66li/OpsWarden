@@ -10,7 +10,6 @@ import {
   Form,
   Input,
   Modal,
-  Progress,
   Select,
   Skeleton,
   Space,
@@ -31,11 +30,10 @@ import {
   PlusOutlined,
   ReloadOutlined,
   RobotOutlined,
-  ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api, formatTime, post, savedAuth } from './api';
 import type { PageData, PersonalCase, Site } from './types';
-import ProbeTrendChart from './ProbeTrendChart';
+import MetricMonitorPanel from './MetricMonitorPanel';
 import StatusTag, { SeverityTag } from './StatusTag';
 import SiteFleet, {type FleetSite} from './SiteFleet';
 import AgentOnboardingWizard,{GuardrailPanel} from './AgentOnboardingWizard';
@@ -73,23 +71,12 @@ const activityLabels: Record<string, string> = {
   webhook_alert: 'Webhook 告警',
 };
 
-function gaugeColor(value?: number) {
-  if (typeof value !== 'number') return 'var(--accent)';
-  if (value >= 85) return 'var(--err)';
-  if (value >= 70) return 'var(--warn)';
-  return 'var(--ok)';
-}
-
 export default function Home({
   navigate,
   canWrite,
-  openPin,
-  pinned,
 }: {
   navigate: (path: string) => void;
   canWrite: boolean;
-  openPin: () => void;
-  pinned: boolean;
 }) {
   const { message, modal } = App.useApp();
   const guest = !!savedAuth()?.is_guest;
@@ -359,11 +346,10 @@ export default function Home({
     [cases, siteId],
   );
 
-  const httpStats = telemetry?.http;
-  const slowRoutes = httpStats?.slow_routes || [];
-  const metrics = node?.metrics || telemetry?.metrics;
-  const featuredAction = featuredIncident && incidentAction(featuredIncident,canWrite);
   const activeTopology = topology || telemetry?.topology;
+  const httpStats = telemetry?.http || activeTopology?.http || fleet.find(item => item.id === currentSite?.id)?.http;
+  const slowRoutes = httpStats?.slow_routes || [];
+  const featuredAction = featuredIncident && incidentAction(featuredIncident,canWrite);
 
   return (
     <div className="v2-workbench operations-dashboard">
@@ -388,9 +374,6 @@ export default function Home({
             }}
           >
             刷新
-          </Button>
-          <Button type="text" size="small" className="desktop-pin" icon={<RobotOutlined />} onClick={openPin}>
-            {pinned ? '恢复抽屉' : '钉选助手'}
           </Button>
           {canWrite && (
             <>
@@ -570,11 +553,21 @@ export default function Home({
                   {node?.provisioned ? '轮换 Agent' : '接入 Agent'}
                 </Button>
               )}
+              <Button size="small" type="primary" ghost onClick={() => navigate(`/websites/${currentSite.id}`)}>
+                站点大盘
+              </Button>
               <Button size="small" onClick={() => setDetailsOpen(true)}>
-                完整态势
+                抽屉快览
               </Button>
             </Space>
           </div>
+
+          <MetricMonitorPanel
+            siteId={currentSite.id}
+            siteName={currentSite.name}
+            compact
+            onAskCopilot={q => triggerCopilot(q, true)}
+          />
 
           <div className="ops-home-focus-grid">
             <Card
@@ -583,7 +576,7 @@ export default function Home({
               title={
                 <Space size={8} wrap>
                   <DeploymentUnitOutlined />
-                  <span>实时链路拓扑</span>
+                  <span>服务架构与实时链路拓扑</span>
                   {topologyUpdatedAt && <span className="muted">更新 {formatTime(topologyUpdatedAt)}</span>}
                 </Space>
               }
@@ -615,6 +608,7 @@ export default function Home({
                   currentSite.versions,
                 ].filter((val): val is string => Boolean(val))}
                 showContainerList={false}
+                onAskCopilot={q => triggerCopilot(q, true)}
               />
             </Card>
 
@@ -708,7 +702,20 @@ export default function Home({
           </div>}
         </Card>
       )}
-      <Drawer title={currentSite?`${currentSite.name} · 站点态势`:'站点态势'} open={detailsOpen} onClose={()=>setDetailsOpen(false)} size="large" destroyOnHidden>
+      <Drawer
+        title={currentSite ? `${currentSite.name} · 站点监控态势` : '站点态势'}
+        extra={
+          currentSite ? (
+            <Button size="small" type="primary" ghost onClick={() => { setDetailsOpen(false); navigate(`/websites/${currentSite.id}`); }}>
+              打开独立大盘页
+            </Button>
+          ) : null
+        }
+        open={detailsOpen}
+        onClose={() => setDetailsOpen(false)}
+        size="large"
+        destroyOnHidden
+      >
           <div className="v2-telemetry-col">
             {loadingSites ? (
               <Card>
@@ -787,88 +794,13 @@ export default function Home({
                   </button>
                 </section>
 
-                {/* 3.2 主机实时资源水位 + HTTP 探测趋势 */}
-                <div className="v2-dual-row">
-                  <Card
-                    size="small"
-                    title={
-                      <Space size={6}>
-                        <ThunderboltOutlined />
-                        <span>主机实时水位</span>
-                      </Space>
-                    }
-                    extra={
-                      metrics ? (
-                        <Tag color="green">每 10s 心跳</Tag>
-                      ) : canWrite ? (
-                        <Button size="small" type="link" onClick={() => void provisionAgent()}>
-                          去接入
-                        </Button>
-                      ) : null
-                    }
-                  >
-                    {metrics ? (
-                      <div className="v2-gauge-list">
-                        {[
-                          ['CPU 负载', metrics.cpu_pct],
-                          ['内存占用', metrics.mem_pct],
-                          ['磁盘使用率', metrics.disk_pct],
-                        ].map(([label, val]) => {
-                          const pct = typeof val === 'number' ? Number(val.toFixed(1)) : 0;
-                          return (
-                            <div key={String(label)} className="v2-gauge-row">
-                              <div className="v2-gauge-head">
-                                <span>{label}</span>
-                                <strong className="mono">{typeof val === 'number' ? `${pct}%` : '—'}</strong>
-                              </div>
-                              <Progress
-                                percent={pct}
-                                showInfo={false}
-                                size="small"
-                                strokeColor={gaugeColor(typeof val === 'number' ? pct : undefined)}
-                              />
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <div className="v2-placeholder-box">
-                        <p className="muted">
-                          {guest
-                            ? '当前示例站未绑定实时 Agent；登录普通账号并接入 Node Agent 后，可在此实时观测 CPU、内存与磁盘水位。'
-                            : '接入轻量纯 Python Node Agent 后，将在此实时显示宿主机 CPU、内存与磁盘水位，并在高水位时自动上报。'}
-                        </p>
-                      </div>
-                    )}
-                  </Card>
-
-                  <Card
-                    size="small"
-                    title="外部 HTTP 可用性与延迟趋势"
-                    extra={
-                      <Button size="small" type="link" onClick={() => navigate(`/websites/${currentSite.id}`)}>
-                        探针配置
-                      </Button>
-                    }
-                  >
-                    {probePoints.length > 0 ? (
-                      <ProbeTrendChart points={probePoints} />
-                    ) : (
-                      <div className="v2-placeholder-box">
-                        <p className="muted">
-                          {node?.online
-                            ? '控制面每 5 秒执行双通道外部探针；如需持久化历史延迟折线，可在站点详情页开启定时 HTTP 巡检。'
-                            : '暂无历史 HTTP 探测曲线。登记公开健康检查地址并开启定时巡检后即可展示。'}
-                        </p>
-                        {currentSite.url && (
-                          <Button size="small" onClick={() => navigate(`/websites/${currentSite.id}`)}>
-                            前往开启定时巡检
-                          </Button>
-                        )}
-                      </div>
-                    )}
-                  </Card>
-                </div>
+                {/* 3.2 对标云监控 2x2 折线面积图 */}
+                <MetricMonitorPanel
+                  siteId={currentSite.id}
+                  siteName={currentSite.name}
+                  compact
+                  onAskCopilot={q => triggerCopilot(q, true)}
+                />
 
                 {/* 3.3 容器运行态 & Nginx / Compose 站点拓扑 */}
                 <Card
@@ -910,6 +842,7 @@ export default function Home({
                     techTags={[currentSite.framework, currentSite.deployment, currentSite.database, currentSite.versions].filter(
                       (val): val is string => Boolean(val),
                     )}
+                    onAskCopilot={q => triggerCopilot(q, true)}
                   />
                 </Card>
 

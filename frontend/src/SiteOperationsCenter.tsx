@@ -109,7 +109,7 @@ function RuleEditor({root, skills, saved}: {root: string; skills: Skill[]; saved
           <Col span={12}><Form.Item name="min_samples" label="最少样本" rules={[{required: true}]}><InputNumber min={1} max={10000} style={{width: '100%'}}/></Form.Item></Col>
         </Row>
         <Form.Item name="skill" label="关联技能">
-          <Select allowClear options={skills.filter(row => row.rule && (isRoute || !row.approval))
+          <Select allowClear placeholder="不预设动作，由助手调查" options={skills.filter(row => row.rule && (isRoute || !row.approval))
             .map(row => ({value: row.id, label: row.title + (row.approval ? '（需审批）' : '')}))}/>
         </Form.Item>
         {skills.find(row => row.id === skill)?.needs_target && <Form.Item name="target" label="白名单容器名" rules={[{required: true}]}><Input/></Form.Item>}

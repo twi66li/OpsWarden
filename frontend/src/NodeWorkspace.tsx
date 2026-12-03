@@ -8,6 +8,7 @@ import {SiteCheckup} from './SiteOperations';
 import SiteOperationsCenter from './SiteOperationsCenter';
 import VisitorSiteOperations from './VisitorSiteOperations';
 import SiteHistoryPanel from './SiteHistoryPanel';
+import MetricMonitorPanel from './MetricMonitorPanel';
 import {SiteTopologyGraph,SlowRoutesBarList} from './SiteTopologyView';
 import AgentOnboardingWizard,{GuardrailPanel} from './AgentOnboardingWizard';
 import {useAssistant} from './assistantContext';
@@ -91,11 +92,16 @@ export default function NodeWorkspace({page,readOnly}:{page:keyof typeof titles;
       </div>
       <Card className="ops-node-tabs-card">
         <Tabs key={site.id} items={[
-          {key:'metrics',label:'主机监控',children:readOnly?<VisitorSiteOperations siteId={site.id} section="metrics"/>:<SiteHistoryPanel root={root} initial="metric"/>},
+          {key:'metrics',label:'主机监控',children:<div className="page-stack">
+            <MetricMonitorPanel siteId={site.id} siteName={site.name}
+              onAskCopilot={q=>open({siteId:site.id,telemetry:true,question:q})}/>
+            {readOnly?<VisitorSiteOperations siteId={site.id} section="metrics"/>:<SiteHistoryPanel root={root} initial="metric"/>}
+          </div>},
           {key:'topology',label:'拓扑与慢请求',children:<div className="page-stack">
-            <Card size="small" title="站点拓扑"><SiteTopologyGraph siteName={site.name} siteUrl={site.url} node={node}
-              topology={topology} containers={node?.containers||topology?.containers||[]}/></Card>
-            <Card size="small" title="慢请求"><SlowRoutesBarList httpStats={topology?.http} slowRoutes={topology?.http?.slow_routes||[]}
+            <Card size="small" title="服务架构与实时链路拓扑"><SiteTopologyGraph siteName={site.name} siteUrl={site.url} node={node}
+              topology={topology} containers={node?.containers||topology?.containers||[]}
+              onAskCopilot={q=>open({siteId:site.id,telemetry:true,question:q})}/></Card>
+            <Card size="small" title="慢请求 P95 拆解"><SlowRoutesBarList httpStats={topology?.http} slowRoutes={topology?.http?.slow_routes||[]}
               onAskCopilot={row=>open({siteId:id,telemetry:true,question:'分析慢接口 '+row.path})}/></Card>
           </div>},
         ]}/>

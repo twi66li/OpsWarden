@@ -83,7 +83,8 @@ function summarizeTrace(entry: TraceEntry): string {
       .join(' / ');
     const health = entry.health_probe as {status?:number}|undefined;
     const comparison = health ? ` · 对照 ${entry.health_path} HTTP ${health.status || '未知'}` : '';
-    return `${entry.path || ''} 双次复测：${statuses || '已完成'} · 容器${entry.containers_healthy ? '运行正常' : '未完全恢复'}${comparison}`;
+    const version = typeof entry.image_verified === 'boolean' ? (entry.image_verified ? ' · 稳定镜像已核对' : ' · 镜像未匹配') : '';
+    return `${entry.path || ''} 双次复测：${statuses || '已完成'} · 容器${entry.containers_healthy ? '运行正常' : '未完全恢复'}${version}${comparison}`;
   }
   if (phase === 'rollback') {
     return entry.restored ? '复测未通过，已自动回滚至变更前快照' : '自动回滚未确认成功，请人工复核';
@@ -420,7 +421,9 @@ export default function ManagedIncidentDetail({
       <div className="ops-incident-split">
         <div className="ops-incident-main">
           {/* 诊断摘要 */}
-          <Card size="small" title={incident.status==='resolved'?'服务已恢复':'AI 诊断摘要与定性结论'}>
+          <Card size="small" title={incident.status==='resolved'?(incident.metric==='mem_pct'?'内存水位已回落':'服务已恢复'):'AI 诊断摘要与定性结论'}>
+            {incident.memory_below_since && <p>{formatTime(incident.memory_below_since)} 起，内存样本低于恢复阈值。
+              {incident.status==='resolved'?'已跨过规则观察窗口，内存泄漏的根因仍需结合应用数据核对。':'正在等待后续采样确认。'}</p>}
             {incident.status==='resolved' ? <>
               <p>{ticket?.status==='succeeded'?'处置复测通过':'监控已恢复'}{incident.resolved_at && ' · '+formatTime(incident.resolved_at)}</p>
               {incident.report?.summary && <details><summary>查看此前的 AI 诊断</summary><p>{incident.report.summary}</p></details>}
@@ -429,6 +432,16 @@ export default function ManagedIncidentDetail({
             <p className="ops-diagnosis-text">
               {incident.report?.summary || '系统已完成异常观测收敛，暂未生成文字诊断报告，可结合下方脱敏证据或交由运维助手分析。'}
             </p>}
+            {incident.investigation && <>
+              <p>{incident.investigation.reason === 'diagnosis_stalled' ? '研判连续三分钟无进展，已停止。已取得的证据可在此查看。'
+                : incident.investigation.status === 'running' ? '后台正在调查，关闭页面后仍会继续。'
+                : incident.investigation.status === 'failed' ? '本次后台调查未能完成，请查看调查记录。'
+                : !ticket && ['answered','completed'].includes(incident.investigation.status) ? '本次调查未生成可执行的审批方案。' : null}</p>
+              {!ticket && !!incident.report?.missing_info?.length && <p>还需核对　{incident.report.missing_info.join('；')}</p>}
+              {!!incident.investigation.reads.length && <details><summary>查看工具读取记录</summary>
+                {incident.investigation.reads.map((r,i)=><div key={i}><p>{formatTime(r.at)} · {r.tool} · {r.message}</p>
+                  {r.excerpt && <pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{r.excerpt}</pre>}</div>)}</details>}
+            </>}
           </Card>
 
           {/* 受控自愈审批卡片 / 手动发起表单 */}
@@ -444,6 +457,13 @@ export default function ManagedIncidentDetail({
               }
               extra={<Tag color={managedStateColor(ticket.status)}>{managedStateLabel(ticket.status)}</Tag>}
             >
+              {ticket.result?.proposal && <div>
+                <p><strong>AI 提案依据</strong>　{ticket.result.proposal.reason}</p>
+                <p>影响　{ticket.action === 'rollback_container' ? '将重建目标容器并切回稳定镜像' : '将重新启动目标容器'}，期间请求可能中断。</p>
+                <p>复测　从站点外部访问 {ticket.result.proposal.path}，并检查目标容器运行状态。</p>
+                <details><summary>查看提案引用的现场证据</summary>{ticket.result.proposal.evidence.map((e,i)=>
+                  <p key={i}>{e.evidence_id} · {e.quote}</p>)}</details>
+              </div>}
               <div className="ops-approval-grid">
                 <div className="ops-meta-cell">
                   <span>白名单动作</span>

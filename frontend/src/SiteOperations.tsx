@@ -40,7 +40,37 @@ export function SiteCheckup({siteId,readOnly}:{siteId:string;readOnly:boolean}) 
     }catch(error){message.error((error as Error).message);}
     finally{setBusy('');}
   }
-  if(readOnly)return <Alert type="info" title="接入检查由普通账号发起"/>;
+  if (readOnly) {
+    const demoChecks: Record<string, Check> = {
+      heartbeat: { status: 'ok', detail: '演示节点采样正常，已同步容器与主机水位' },
+      host_samples: { status: 'ok', detail: '近两小时主机指标序列完整，支持 2×2 折线图观测' },
+      probe_samples: { status: 'ok', detail: '近 32 次 HTTP 探针序列已采集，SLA 脉冲就绪' },
+      probe: { status: 'ok', detail: '入口健康检查已配置，支持异常聚合与复测' },
+      nginx_access: { status: 'ok', detail: '白名单 nginx_access 脱敏演示日志可查，已提取 P95 慢请求' },
+      nginx_error: { status: 'ok', detail: '白名单 nginx_error 脱敏演示日志可查' },
+      smtp: { status: 'configured', detail: '支持告警邮件与审批通知（访客模式下禁发测试邮件）' },
+    };
+    return (
+      <div className="page-stack">
+        <Card
+          title="站点接入自检报告"
+          extra={<Tag color="cyan">演示数据 · 只读</Tag>}
+        >
+          <div className="page-stack">
+            {Object.entries(overall).map(([key, label]) => (
+              <Space wrap key={key}>
+                <strong>{label}</strong>
+                <Tag color={demoChecks[key]?.status === 'ok' ? 'green' : 'blue'}>
+                  {statusLabels[demoChecks[key]?.status] || '已就绪'}
+                </Tag>
+                <span>{demoChecks[key]?.detail}</span>
+              </Space>
+            ))}
+          </div>
+        </Card>
+      </div>
+    );
+  }
   return <div className="page-stack">
     <Card title="站点接入检查" extra={<Button loading={busy==='checks'} disabled={!!busy} onClick={()=>void checkSite()}>开始检查</Button>}>
       <div className="page-stack">

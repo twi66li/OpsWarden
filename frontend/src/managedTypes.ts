@@ -9,9 +9,44 @@ export type ManagedContainer = {
 export type ManagedNode = {
   online: boolean;
   provisioned: boolean;
+  demo?: boolean;
   metrics?: { cpu_pct?: number; mem_pct?: number; disk_pct?: number };
   containers?: ManagedContainer[];
   last_heartbeat_at?: string | null;
+};
+
+export type MetricAnomaly = {
+  at: string;
+  value: number;
+  label: string;
+};
+
+export type MetricSeriesItem = {
+  name: string;
+  color: string;
+  points: [string, number][];
+  anomalies?: MetricAnomaly[];
+};
+
+export type MetricPanelData = {
+  title: string;
+  unit: string;
+  series: MetricSeriesItem[];
+};
+
+export type SiteMetricsSeriesResponse = {
+  site_id: string;
+  range: '30m' | '1h' | '2h' | '24h';
+  source: 'live' | 'replay' | 'demo';
+  demo?: boolean;
+  from: string;
+  until: string;
+  panels: {
+    cpu: MetricPanelData;
+    memory: MetricPanelData;
+    latency: MetricPanelData;
+    disk: MetricPanelData;
+  };
 };
 
 export type ManagedRoute = {
@@ -64,10 +99,12 @@ export type ManagedTicket = {
   status: string;
   decided_by?: string | null;
   expires_at?: string;
-  result: { trace?: Record<string, unknown>[] };
+  result: { trace?: Record<string, unknown>[]; proposal?: {reason:string; path:string; evidence:{evidence_id:string;quote:string}[]} };
 };
 
 export type ManagedIncident = {
+  memory_below_since?:string;
+  investigation?:{status:string;reason?:string;reads:{at:string;tool:string;message:string;excerpt?:string}[]};
   related_threads?:string[];check_path?:string;metric?:string;
   id: string;
   site_id: string;
@@ -83,7 +120,7 @@ export type ManagedIncident = {
   demo?: boolean;
   notices?: {phase:string; status:string; attempts:number; error:string; updated_at:string}[];
   snapshot_available?: boolean;
-  report?: { summary?: string };
+  report?: { summary?: string; missing_info?:string[] };
   ticket?: ManagedTicket | null;
   ticket_status?: string | null;
   probe?: Record<string, unknown>;
