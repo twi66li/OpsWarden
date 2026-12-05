@@ -16,9 +16,14 @@ for(const width of [1440,1024,390]){
   await page.getByLabel('依赖1使用方',{exact:true}).fill('Nginx');await page.getByLabel('依赖1被依赖方',{exact:true}).fill('app');
   await page.getByRole('button',{name:'添加依赖关系',exact:true}).click();
   await page.getByLabel('依赖2使用方',{exact:true}).fill('app');await page.getByLabel('依赖2被依赖方',{exact:true}).fill('PostgreSQL');
-  await page.getByRole('button',{name:'保存网站',exact:true}).click();await expect(page).toHaveURL(/\/websites\/[a-f0-9]+$/);
+  const editor=page.getByRole('dialog',{name:'添加网站'});
+  await editor.getByRole('button',{name:'保存网站',exact:true}).click();
+  await expect(editor).toBeHidden();
+  await expect(page).toHaveURL(/\/websites\/[a-f0-9]+$/);
   const siteId=new URL(page.url()).pathname.split('/')[2];
-  await page.getByRole('tab',{name:'巡检与配置',exact:true}).click();
+  const settingsTab=page.getByRole('tab',{name:/巡检与配置/});
+  await settingsTab.press('Enter');
+  await expect(settingsTab).toHaveAttribute('aria-selected','true');
   const diagram=page.getByLabel('网站依赖关系图');await diagram.getByRole('button',{name:'app',exact:true}).first().click();
   await expect(diagram.locator('.dependency-selection')).toContainText(/PostgreSQL.*Nginx/s);
   await page.screenshot({path:info.outputPath('website-dependencies.png'),fullPage:true,animations:'disabled'});
