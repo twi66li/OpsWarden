@@ -64,7 +64,7 @@ test('告警红点、折叠导航与访客运维示例',async({page},info)=>{
   await page.getByRole('button',{name:'访客直接进入',exact:true}).click();
   const sidebar=page.locator('.main-sidebar');
   const alerts=sidebar.getByRole('menuitem',{name:/告警与工单/});
-  const history=sidebar.getByRole('menuitem',{name:/告警历史与审批/});
+  const history=sidebar.getByRole('menuitem',{name:/告警历史/});
   await expect(alerts.locator('.ops-nav-alert-dot')).toBeVisible();
   await expect(history).toBeHidden();
   await alerts.click();
@@ -85,8 +85,11 @@ test('告警红点、折叠导航与访客运维示例',async({page},info)=>{
   await expect(page.getByText('5 条探针样本',{exact:true})).toBeVisible();
   await expect(page.getByText(/application · 2 行 · 模拟业务日志/)).toBeVisible();
   await page.goto('/nodes?site=visitor-example-site');
-  await page.getByRole('tab',{name:'定时巡检'}).click();
-  await expect(page.getByText('期末未恢复 0',{exact:true})).toBeVisible();
+  await expect(page.getByText('主机监控样本',{exact:true})).toBeVisible();
+  await page.goto('/managed?view=operations&site=visitor-example-site');
+  await page.getByRole('combobox',{name:'站点任务类别'}).click();
+  await page.locator('.ant-select-dropdown:visible').getByText('定时任务',{exact:true}).click();
+  await expect(page.getByText('每日 00:00 生成最近一日的巡检报告',{exact:true})).toBeVisible();
   await page.goto('/aiops/audit');
   await expect(page.getByRole('row').filter({hasText:'演示'}).first()).toBeVisible();
 
@@ -97,8 +100,9 @@ test('告警红点、折叠导航与访客运维示例',async({page},info)=>{
   const mobile=page.getByRole('dialog',{name:'功能导航'});
   await expect(mobile.getByRole('menuitem',{name:/告警规则/})).toBeVisible();
   await page.screenshot({path:info.outputPath('mobile-navigation.png'),animations:'disabled'});
+  await mobile.getByText('系统',{exact:true}).click();
   await mobile.getByRole('menuitem',{name:/备份管理/}).click();
-  await expect(page.getByText('定时站点备份',{exact:true})).toBeVisible();
+  await expect(page.getByText('站点备份记录',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'立即备份',exact:true})).toHaveCount(0);
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth)).toBe(390);
 

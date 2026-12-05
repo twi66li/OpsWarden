@@ -270,6 +270,7 @@ export default function App() {
         mounted={assistantMounted}
         online={Boolean(control.online)}
         mobile={mobile}
+        hideLauncher={mobile && (page === 'support' || (page === 'issues' && !!resourceId))}
         onToggle={()=>{setAssistantMounted(true);setAssistantOpen(value=>!value);}}
         onClose={()=>setAssistantOpen(false)}
       >

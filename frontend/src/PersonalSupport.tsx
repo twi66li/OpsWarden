@@ -48,8 +48,37 @@ export default function PersonalSupport({entry, onSource, onKnowledge, onIssues,
   useEffect(() => () => controller.current?.abort(), []);
   useEffect(() => {if(entry?.question)request.current={id:'',signature:''};if (entry?.caseId) {if(entry.caseId!==current?.id)void load(entry.caseId);else if(entry.question){setQuestion(entry.question);setWorkflow(entry.workflow||'auto');}} else {fresh(); setSiteId(entry?.siteId); setWorkflow(entry?.workflow || 'auto'); setQuestion(entry?.question || ''); if(entry?.pasteLogs && !guest)openEvidence('initial');}}, [entry]);
   useEffect(()=>{const line=evidenceLine.current,pre=line?.parentElement;if(evidencePanelOpen&&line&&pre){pre.scrollTop=line.offsetTop-24;line.focus({preventScroll:true});}},[evidenceFocus,evidencePanelOpen]);
-  useEffect(()=>{if(!cancelling&&!waitingRun)return;const timer=setInterval(()=>{if(run.current)api<{status:string}>(`/api/agent/runs/${run.current}`).then(r=>{if(!['running','cancel_requested'].includes(r.status)){setCancelling(false);setWaitingRun(false);setPhase(['completed','answered'].includes(r.status)?'分析已完成':'运行已结束，已有证据保留');if(current)void load(current.id);}}).catch(()=>{});},1500);return()=>clearInterval(timer);},[cancelling,waitingRun,current?.id]);
-  async function stop() {if(!run.current)return;setCancelling(true);setPhase('正在停止，请等待当前请求收尾');try{await post(`/api/agent/runs/${run.current}/cancel`);controller.current?.abort();}catch(e){setCancelling(false);message.error((e as Error).message);}}
+  useEffect(() => {
+    if (!cancelling && !waitingRun) return;
+    const timer = setInterval(() => {
+      const runId = run.current;
+      if (!runId) return;
+      void api<{status:string}>(`/api/agent/runs/${runId}`).then(({status}) => {
+        if (run.current !== runId || ['running','cancel_requested'].includes(status)) return;
+        setCancelling(false);
+        setWaitingRun(false);
+        setPhase(['completed','answered'].includes(status) ? '分析已完成' : '运行已结束，已有证据保留');
+        if (current) void load(current.id);
+      }).catch(() => {});
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [cancelling, waitingRun, current?.id]);
+  async function stop() {
+    const runId = run.current, subscription = controller.current;
+    if (!runId) return;
+    setCancelling(true);
+    setPhase('正在停止，请等待当前请求收尾');
+    try {
+      await post(`/api/agent/runs/${runId}/cancel`);
+      if (controller.current !== subscription) return;
+      subscription?.abort();
+      setDraft('');
+    } catch (error) {
+      if (controller.current !== subscription) return;
+      setCancelling(false);
+      message.error((error as Error).message);
+    }
+  }
   async function load(id: string) {
     controller.current?.abort();
     const subscription = new AbortController();
@@ -302,7 +331,7 @@ export default function PersonalSupport({entry, onSource, onKnowledge, onIssues,
         </div>
       </div>
       <div className="support-composer">
-        <div className="support-composer-box"><Input.TextArea aria-label="网站排障问题" disabled={readOnly||!!loadError} placeholder="描述异常现象，或点「补充证据」提交日志自动脱敏后分析" value={question} maxLength={6000} autoSize={{minRows:2,maxRows:5}} onChange={e=>setQuestion(e.target.value)} onKeyDown={e=>{if(e.ctrlKey&&e.key==='Enter')void send();}}/>
+        <div className="support-composer-box"><Input.TextArea aria-label="网站排障问题" disabled={readOnly||!!loadError||cancelling||waitingRun||loadingCase} placeholder="描述异常现象，或点「补充证据」提交日志自动脱敏后分析" value={question} maxLength={6000} autoSize={{minRows:2,maxRows:5}} onChange={e=>setQuestion(e.target.value)} onKeyDown={e=>{if(e.ctrlKey&&e.key==='Enter')void send();}}/>
           <div className="support-composer-tools"><div className="support-input-actions"><Button size="small" disabled={running||actionBusy||(!guest&&readOnly)||!!loadError} onClick={()=>guest?message.info('登录个人账号后可上传日志并排查'):openEvidence()}>补充证据</Button></div>
             {running&&!loadingCase?<Button danger disabled={!run.current||cancelling} onClick={stop}>停止生成</Button>:<Button type="primary" disabled={!question.trim()||actionBusy||readOnly||!!loadError||loadingCase} onClick={()=>void send()}>发送</Button>}
           </div>

@@ -1,11 +1,13 @@
 import {expect,test} from '@playwright/test';
 
+test.use({hasTouch:true});
+
 test('访客流式 Markdown、刷新追问、无效站点链接与评测口径',async({page})=>{
   await page.setViewportSize({width:390,height:844});
   await page.addInitScript(()=>sessionStorage.setItem('opspilot.auth',JSON.stringify({
     access_token:'browser-fixture',username:'visitor',tenant_id:'demo',role:'guest',is_guest:true,
   })));
-  const posts:{question:string;history?:{role:string;content:string}[]}[]=[];
+  const posts:{sitePath:string;question:string;history?:{role:string;content:string}[]}[]=[];
   const siteRequests:string[]=[];
   const reply='**结果** [1]\n\n- 首条结论\n\n| 项目 | 值 |\n| --- | --- |\n| HTTP | 200 |\n\n'
     +'<script>blocked</script> [危险链接](javascript:blocked)\n\n```text\n'+ 'long-code-'.repeat(100);
@@ -23,7 +25,7 @@ test('访客流式 Markdown、刷新追问、无效站点链接与评测口径',
     if(path==='/api/eval/runs') return route.fulfill({json:{runs:[],development_count:0}});
     if(path.startsWith('/api/managed/sites/')) siteRequests.push(path);
     if(path.endsWith('/assist')){
-      posts.push(route.request().postDataJSON());
+      posts.push({...route.request().postDataJSON(),sitePath:path});
       const events=[
         {type:'retrieval',hits:[{chunk_id:'c1',doc_id:'d1',doc_title:'测试来源',citation_id:1,text:'来源正文',source:''}]},
         {type:'token',text:reply.slice(0,60)},{type:'token',text:reply.slice(60)},{type:'done'},
@@ -49,26 +51,27 @@ test('访客流式 Markdown、刷新追问、无效站点链接与评测口径',
   await expect(rendered.locator('script,a')).toHaveCount(0);
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth)).toBe(390);
   await page.reload();
-  await expect(rendered.getByRole('button',{name:'参考片段 1 测试来源'})).toBeVisible();
-  await rendered.getByRole('button',{name:'参考片段 1 测试来源'}).click();
-  await expect(page.getByText('来源正文',{exact:true}).last()).toBeVisible();
+  const reference=rendered.getByRole('button',{name:'参考片段 1 测试来源'});
+  await reference.click();
+  const sourceDrawer=page.getByRole('dialog',{name:'引用来源'});
+  await expect(sourceDrawer.getByText('来源正文',{exact:true}).last()).toBeVisible();
   await page.keyboard.press('Escape');
+  await expect(sourceDrawer).toBeHidden();
+  await expect(reference).toBeFocused();
   await send('刚才为什么这么说');
   expect(posts[1].history?.[0]).toEqual({role:'user',content:'查询站点状态'});
 
-  await page.getByRole('combobox',{name:'助手绑定站点'}).click();
-  const siteOption=page.locator('.ant-select-item-option-content').filter({hasText:/^第二站点$/});
-  await expect.poll(()=>siteOption.evaluateAll(items=>items.some(item=>{
-    const {x,y,width,height}=item.getBoundingClientRect();
-    return width>0&&item.contains(document.elementFromPoint(x+width/2,y+height/2));
-  }))).toBe(true);
-  await siteOption.click();
+  const siteTools=page.locator('.assistant-site-tools');
+  await siteTools.getByText('测试站点',{exact:true}).tap();
+  await expect(siteTools.getByRole('combobox',{name:'助手绑定站点'})).toHaveAttribute('aria-expanded','true');
+  await page.locator('.ant-select-dropdown:visible').getByText('第二站点',{exact:true}).tap();
   await send('查询第二站状态');
-  expect(posts[2].history).toEqual([]);
+  expect(posts[2]).toMatchObject({sitePath:'/api/managed/sites/another/assist',history:[]});
   await page.reload();
-  await expect(page.getByText('第二站点',{exact:true})).toBeVisible();
+  await expect(siteTools.getByText('第二站点',{exact:true})).toBeVisible();
   await send('核对第二站');
-  expect(posts[3].history?.[0].content).toBe('查询第二站状态');
+  expect(posts[3].sitePath).toBe('/api/managed/sites/another/assist');
+  expect(posts[3].history?.filter(message=>message.role==='user')).toEqual([{role:'user',content:'查询第二站状态'}]);
 
   await page.setViewportSize({width:1440,height:900});
   expect((await rendered.boundingBox())?.width).toBeGreaterThan(900);

@@ -18,12 +18,13 @@ for(const width of [1440,1024,390]){
   await page.getByLabel('依赖2使用方',{exact:true}).fill('app');await page.getByLabel('依赖2被依赖方',{exact:true}).fill('PostgreSQL');
   await page.getByRole('button',{name:'保存网站',exact:true}).click();await expect(page).toHaveURL(/\/websites\/[a-f0-9]+$/);
   const siteId=new URL(page.url()).pathname.split('/')[2];
+  await page.getByRole('tab',{name:'巡检与配置',exact:true}).click();
   const diagram=page.getByLabel('网站依赖关系图');await diagram.getByRole('button',{name:'app',exact:true}).first().click();
   await expect(diagram.locator('.dependency-selection')).toContainText(/PostgreSQL.*Nginx/s);
   await page.screenshot({path:info.outputPath('website-dependencies.png'),fullPage:true,animations:'disabled'});
   await diagram.getByRole('button',{name:'在旁边询问此组件',exact:true}).click();
-  const side=page.locator('.assistant-surface.is-drawer');await expect(side.getByLabel('给维护助手发消息')).toHaveValue(/app/);
-  await expect(page).toHaveURL('/websites/'+siteId);
+  const side=page.getByRole('complementary',{name:'OpsWarden 运维助手'});await expect(side.getByLabel('给维护助手发消息')).toHaveValue(/app/);
+  await expect(page).toHaveURL('/websites/'+siteId+'?tab=config');
   await expect(side.locator('.assistant-site-tools .ant-select')).toContainText('订单网站 '+width);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
   const query='请解释 app 和数据库的关系';await side.getByLabel('给维护助手发消息').fill(query);
@@ -34,8 +35,8 @@ for(const width of [1440,1024,390]){
   expect(body.question).toBe(query);
   const audit=await (await request.get('/api/managed/audit',{headers,params:{site_id:siteId}})).json();
   expect(audit.items).toContainEqual(expect.objectContaining({mode:'site_assist',status:'completed'}));
-  await expect(page).toHaveURL('/websites/'+siteId);
-  await side.getByText(/执行过程/).click();
+  await expect(page).toHaveURL('/websites/'+siteId+'?tab=config');
+  await side.getByRole('button',{name:/思考过程/}).click();
   await page.screenshot({path:info.outputPath('side-assistant.png'),fullPage:true,animations:'disabled'});
   await side.getByRole('button',{name:'关闭运维助手'}).click();
   await page.getByRole('tab',{name:'维护历史',exact:true}).click();
@@ -67,12 +68,13 @@ for(const width of [1440,1024,390]){
 test('访客可查看新示例且不能记录变更，页面切换会清掉侧边上下文',async({page,request})=>{
  const auth=await (await request.post('/auth/guest')).json();
  await page.addInitScript(value=>sessionStorage.setItem('opspilot.auth',JSON.stringify(value)),auth);
- await page.goto('/websites/visitor-example-site');await expect(page.getByLabel('网站依赖关系图')).toContainText('PostgreSQL');
+ await page.goto('/websites/visitor-example-site?tab=config');
+ await expect(page.getByLabel('网站依赖关系图')).toContainText('checkout-api→postgres');
  await page.getByRole('tab',{name:'维护历史',exact:true}).click();
  await expect(page.getByRole('button',{name:'记录网站变更',exact:true})).toBeDisabled();
   await expect(page.locator('.maintenance-timeline')).toContainText('缩短结算事务，库存报价移至事务外');
- await page.getByRole('button',{name:'在旁边提问',exact:true}).click();
- const drawer=page.locator('.assistant-surface.is-drawer');
+ await page.getByRole('button',{name:/AI 巡检该站点$/}).click();
+ const drawer=page.getByRole('complementary',{name:'OpsWarden 运维助手'});
  await expect(drawer.getByRole('switch',{name:'只分析'})).toBeDisabled();
  await expect(drawer.getByRole('switch',{name:'只分析'})).toBeChecked();
  await page.goto('/websites');await expect(drawer).not.toBeVisible();

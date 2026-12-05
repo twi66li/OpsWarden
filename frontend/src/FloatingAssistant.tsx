@@ -83,6 +83,7 @@ export default function FloatingAssistant({
   mounted,
   online,
   mobile,
+  hideLauncher,
   onToggle,
   onClose,
   children,
@@ -91,6 +92,7 @@ export default function FloatingAssistant({
   mounted: boolean;
   online: boolean;
   mobile: boolean;
+  hideLauncher: boolean;
   onToggle: () => void;
   onClose: () => void;
   children: ReactNode;
@@ -277,7 +279,7 @@ export default function FloatingAssistant({
 
   return (
     <>
-      <button
+      {!hideLauncher && <button
         type="button"
         className={`ops-assistant-fab ${open ? 'is-open' : ''} ${draggingFab ? 'is-dragging' : ''}`}
         style={{ left: `${fabPos.x}px`, top: `${fabPos.y}px` }}
@@ -291,7 +293,7 @@ export default function FloatingAssistant({
       >
         <RobotOutlined aria-hidden="true" />
         <i className={online ? 'online' : ''} aria-hidden="true" />
-      </button>
+      </button>}
 
       {(mounted || open) && (
         <aside
