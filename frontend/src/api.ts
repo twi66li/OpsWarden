@@ -1,8 +1,9 @@
-import type { AgentEvent, Auth, Workflow } from './types';
+import type { AgentEvent, Auth, ChatMessage, Workflow } from './types';
 
 export type PersonalModel = {endpoint: string; model: string; key?: string};
 
 const storageKey = 'opspilot.auth';
+export const visitorChatKey = 'opspilot.visitor-chat';
 let activePersonalModel: PersonalModel | null = null;
 export function setActivePersonalModel(model: PersonalModel | null) {
   activePersonalModel = model;
@@ -12,6 +13,7 @@ export function savedAuth(): Auth | null {
   try { return JSON.parse(sessionStorage.getItem(storageKey) || 'null'); } catch { return null; }
 }
 export function saveAuth(auth: Auth | null) {
+  if (savedAuth()?.access_token !== auth?.access_token) sessionStorage.removeItem(visitorChatKey);
   if (auth) sessionStorage.setItem(storageKey, JSON.stringify(auth)); else sessionStorage.removeItem(storageKey);
 }
 function headers(init?: HeadersInit, includeCustomModel = false) {
@@ -126,4 +128,15 @@ export function streamChat(sessionId: string, message: string, onEvent: (event: 
 
 export function followChat(runId: string, onEvent: (event: AgentEvent) => void, signal: AbortSignal) {
   return connectChat(null, onEvent, signal, runId);
+}
+
+export async function streamSiteAssist(siteId: string | undefined, question: string, sessionId: string | undefined,
+    requestId: string, onEvent: (event: AgentEvent) => void, signal: AbortSignal,
+    context: {evidence?:string; incident_id?:string; mode:'auto'|'diagnose'|'interpret'; allow_actions?:boolean; history?:Pick<ChatMessage,'role'|'content'>[]}) {
+  const path=siteId?`/api/managed/sites/${encodeURIComponent(siteId)}/assist`:'/api/managed/assist';
+  const response = await checked(await fetch(path, {
+    method:'POST', signal, headers:headers({'Content-Type':'application/json'}, true),
+    body:JSON.stringify({question, session_id:sessionId, request_id:requestId, ...context}),
+  }));
+  await readChatEvents(response, onEvent);
 }

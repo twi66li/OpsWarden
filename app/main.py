@@ -1,5 +1,6 @@
 """FastAPI 应用入口：uvicorn app.main:app --reload"""
 
+import asyncio
 import logging
 import time
 import uuid
@@ -14,23 +15,24 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
 from app.api import (
-    router_admin,
     router_agent,
     router_eval,
     router_health,
     router_kb,
     router_maintenance,
+    router_managed,
+    router_node,
     router_remediation,
     router_session,
+    router_site_operations,
     router_support,
     router_ticket,
     router_workspace,
 )
 from app.auth.router import router as auth_router
-from app.auth.security import hash_password, verify_password
 from app.config import get_settings
 from app.db.base import SessionLocal, init_db, postgres_lock
-from app.db.models import RemediationRequest, Tenant, User
+from app.db.models import RemediationRequest, Tenant
 from app.services import kb_service
 from app.services.logging_setup import configure_logging
 
@@ -42,6 +44,7 @@ async def lifespan(_: FastAPI):
     from app.container import get_container, reset_container
     from app.services import background_runs, website_monitor
 
+    managed_tasks = []
     try:
         init_db()
         lock = postgres_lock("opspilot:bootstrap") if get_settings().multi_replica_enabled else nullcontext()
@@ -50,10 +53,22 @@ async def lifespan(_: FastAPI):
         from app.services.ingestion_service import start_worker
 
         start_worker()
-        background_runs.start_worker(get_container())
-        website_monitor.start_worker()
+        container = get_container()
+        background_runs.start_worker(container)
+        website_monitor.start_worker(container)
+        from app.services.incident_notifications import run_notifications
+        from app.services.managed_monitor import run_monitor
+        from app.services.site_automation import run_operations
+        from app.services.site_history import collect_forever
+
+        managed_tasks = [asyncio.create_task(run_monitor(container)),
+                         asyncio.create_task(run_notifications(container.settings)),
+                         asyncio.create_task(collect_forever()), asyncio.create_task(run_operations())]
         yield
     finally:
+        for task in managed_tasks:
+            task.cancel()
+        await asyncio.gather(*managed_tasks, return_exceptions=True)
         from app.services.ingestion_service import stop_worker
 
         website_monitor.stop_worker()
@@ -63,30 +78,11 @@ async def lifespan(_: FastAPI):
 
 
 def bootstrap() -> None:
-    """初始化默认租户和管理员，并根据当前数据库中的文档重建 BM25 索引。"""
+    """初始化演练租户并根据当前数据库中的文档重建 BM25 索引。"""
     settings = get_settings()
     with SessionLocal() as db:
-        existing_admin = db.query(User).filter_by(username=settings.admin_username).first()
-        if (
-            settings.app_env == "production"
-            and existing_admin
-            and (existing_admin.role != "admin" or verify_password("admin123", existing_admin.password_hash))
-        ):
-            raise RuntimeError("生产管理员角色或密码不安全，请显式运行 scripts.init_admin --reset-password 核对处理")
         if not db.get(Tenant, "default"):
             db.add(Tenant(id="default", name="默认租户"))
-            db.commit()
-        if not db.query(User).filter(User.username == settings.admin_username).first():
-            if settings.app_env == "production":
-                raise RuntimeError("请先运行 python -m scripts.init_admin 初始化生产管理员")
-            db.add(
-                User(
-                    tenant_id="default",
-                    username=settings.admin_username,
-                    password_hash=hash_password(settings.admin_password),
-                    role="admin",
-                )
-            )
             db.commit()
         from app.db.models import AgentRun
 
@@ -161,7 +157,6 @@ app.include_router(router_maintenance.router)
 app.include_router(router_workspace.router)
 app.include_router(auth_router)
 app.include_router(router_health.router)
-app.include_router(router_admin.router)
 app.include_router(router_kb.router)
 app.include_router(router_session.router)
 app.include_router(router_session.assistant_router)
@@ -170,6 +165,9 @@ app.include_router(router_eval.router)
 app.include_router(router_ticket.router)
 app.include_router(router_remediation.router)
 app.include_router(router_support.router)
+app.include_router(router_managed.router)
+app.include_router(router_site_operations.router)
+app.include_router(router_node.router)
 
 
 @app.get("/health")
@@ -189,12 +187,20 @@ class WorkspaceFiles(StaticFiles):
         if scope["path"].strip("/").split("/")[0] not in {
             "home",
             "websites",
+            "managed",
             "issues",
             "support",
             "knowledge",
             "investigation",
+            "demo",
             "operations",
             "evaluation",
+            "aiops",
+            "observability",
+            "events",
+            "nodes",
+            "alerts",
+            "backups",
         }:
             raise HTTPException(status_code=404)
         response = await super().get_response("index.html", scope)

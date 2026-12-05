@@ -97,7 +97,7 @@ def test_batch_over_budget_has_matching_denial_and_no_fourth_execution():
     calls = [tool("query_service_metrics", {"service": f"demo-{i}"}, f"c{i}") for i in range(4)]
     api = ScriptedAPI({"tool_calls": calls}, {"content": "仅依据已有证据。"})
     seen = []
-    result = run_tool_loop("查询", api, lambda name, args: seen.append(args) or {"status": "ok"})
+    result = run_tool_loop("查询", api, lambda name, args: seen.append(args) or {"status": "ok"}, max_tool_calls=3)
     assert len(seen) == result["tool_calls_used"] == 3
     assert api.requests[-1]["allow_tools"] is False
     replies = [m for m in result["messages"] if m["role"] == "tool"]

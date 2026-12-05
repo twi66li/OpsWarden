@@ -1,5 +1,6 @@
 """会话与消息持久化。"""
 from fastapi import HTTPException
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.db.models import AgentRun, ApprovalRequest, ChatSession, Message, RemediationRequest, _now
@@ -52,12 +53,16 @@ def add_message(db: Session, tenant_id: str, session_id: str, role: str, content
     return msg
 
 
-def get_history(db: Session, session_id: str, limit: int = 10) -> list[dict]:
-    rows = (
-        db.query(Message)
-        .filter(Message.session_id == session_id, Message.role.in_(["user", "assistant"]))
-        .order_by(Message.id.desc())
-        .limit(limit)
-        .all()
-    )
+def get_history(db: Session, session_id: str, limit: int = 10, *, managed_site_id: str | None = None,
+                generic_chat: bool = False) -> list[dict]:
+    query = db.query(Message).filter(Message.session_id == session_id, Message.role.in_(["user", "assistant"]))
+    if managed_site_id is not None:
+        query = query.filter(Message.meta["managed_site_id"].as_string() == managed_site_id)
+    elif generic_chat:
+        # 原有站点回复只记录 run_id，通过执行记录识别它们。
+        query = query.outerjoin(AgentRun, AgentRun.id == Message.meta["run_id"].as_string()).filter(
+            Message.meta["managed_site_id"].as_string().is_(None),
+            or_(AgentRun.mode.is_(None), AgentRun.mode != "site_assist"),
+        )
+    rows = query.order_by(Message.id.desc()).limit(limit).all()
     return [{"role": r.role, "content": r.content} for r in reversed(rows)]

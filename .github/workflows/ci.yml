@@ -52,7 +52,6 @@ jobs:
       MODEL_STRICT: 'false'
       AGENT_MODE: rule
       AUTH_RATE_LIMIT_PER_MINUTE: '1000'
-      REGISTRATION_ENABLED: 'true'
       VISITOR_ENABLED: 'true'
       JWT_SECRET: integration-only-random-value-for-jwt-at-least32
       OPSPILOT_E2E_ISOLATED: '1'
@@ -78,6 +77,7 @@ jobs:
           uv run --group migration python -m integration.check_milvus --uri "$MILVUS_URI" --collection opspilot_test_ci_migration
       - name: Start isolated browser-test application
         run: |
+          export OPSPILOT_MASTER_KEY="$(python -c 'import base64, secrets; print(base64.b64encode(secrets.token_bytes(32)).decode())')"
           uv run python -m scripts.seed
           uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 > /tmp/opspilot-api.log 2>&1 &
           uv run python -m integration.wait_ready

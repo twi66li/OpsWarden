@@ -26,7 +26,7 @@ async function fixture(page:Page,{signedIn=true,role='viewer',tenantId='design',
     const req=route.request(),path=new URL(req.url()).pathname;
     if(path.startsWith('/assets/'))return route.fulfill({path:resolve(dist,'assets',basename(path))});
     let value:unknown;
-    if(path==='/auth/options')value={registration_enabled:true,drill_enabled:true};
+    if(path==='/auth/options')value={registration_enabled:false,drill_enabled:true};
     else if(path.startsWith('/auth/'))value=auth;
     else if(path==='/ready')value={status:'ready'};
     else if(path==='/api/assistant/conversations')value=[];
@@ -35,6 +35,7 @@ async function fixture(page:Page,{signedIn=true,role='viewer',tenantId='design',
     else if(path==='/api/workspace/approvals')value={items:[],total:0,page:1,page_size:1};
     else if(path==='/api/maintenance/todos')value={items:[]};
     else if(path==='/api/maintenance/activity')value={events:[]};
+    else if(path==='/api/managed/incidents'||path==='/api/managed/overview')value=[];
     else if(path==='/api/support/sites')value=[site];
     else if(path==='/api/support/scenarios')value=JSON.parse(await readFile(resolve('../app/knowledge/scenarios.json'),'utf8'));
     else if(path==='/api/support/library')value=[{doc_id:'design-guide',title:'连接等待超时指南',product:'SQLAlchemy',applicable_version:'2.x',checked_at:'2026-11-14',url:'https://docs.example.test/pool',content:'核对超时日志与实际连接使用情况。'}];
@@ -57,24 +58,62 @@ async function noOverflow(page:Page) {
   expect(layout.scroll,JSON.stringify(layout.overflow)).toBeLessThanOrEqual(layout.width);
 }
 
-test('首页局部失败只重试对应区域',async({page})=>{
+test('首页分区加载及告警按当前状态提供入口',async({page})=>{
   await fixture(page);
-  let caseLoads=0, activityLoads=0;
-  await page.route('**/api/workspace/cases?**',route=>++caseLoads===1
-    ?route.fulfill({status:503,json:{detail:'问题暂时不可用'}})
-    :route.fulfill({json:{items:[record],total:1,page:1,page_size:6}}));
-  await page.route('**/api/maintenance/activity',route=>{
-    activityLoads++;
-    return route.fulfill({json:{events:[{id:7,kind:'http_incident',at:now,case_id:record.id,
-      detail:{title:'旧网站刚发生异常'},siteId:'older-site',siteName:'旧网站'}]}});
+  let releaseSites=()=>{},releaseActivities=()=>{};
+  const sitesReady=new Promise<void>(resolve=>{releaseSites=resolve;});
+  const activitiesReady=new Promise<void>(resolve=>{releaseActivities=resolve;});
+  await page.route('**/api/workspace/sites?*',async route=>{
+    await sitesReady;
+    await route.fulfill({json:{items:[site],total:1,page:1,page_size:24}});
   });
+  await page.route('**/api/maintenance/activity',async route=>{
+    await activitiesReady;
+    await route.fulfill({json:{events:[]}});
+  });
+  await page.route('**/api/managed/control',route=>route.fulfill({json:{
+    online:2,total:3,pending_approvals:1,kb_doc_count:8,tokens:1100,
+  }}));
+  const incidents=[
+    {id:'open-offline',site_id:'offline',kind:'agent_offline',status:'open',ticket_status:null},
+    {id:'open-fault',site_id:'fault',kind:'application',status:'open',ticket_status:null},
+    {id:'pending-ticket',site_id:'pending',kind:'application',status:'awaiting_approval',ticket_status:'pending'},
+    {id:'queued-ticket',site_id:'queued',kind:'application',status:'awaiting_approval',ticket_status:'queued'},
+  ].map(row=>({...row,site_name:row.site_id,classification:'模拟异常',severity:'P1',email_sent:false}));
+  await page.route('**/api/managed/incidents',route=>route.fulfill({json:incidents}));
+  await page.route('**/api/managed/incidents/*',route=>route.fulfill({json:incidents.find(row=>route.request().url().endsWith(row.id))}));
+  await page.route('**/api/managed/overview',async route=>{
+    await sitesReady;
+    await route.fulfill({json:incidents.map(row=>({id:row.site_id,name:row.site_name,history:[]}))});
+  });
+  try{
+    await page.goto('/home');
+    await expect(page.getByLabel('正在加载站点健康态势')).toBeVisible();
+    await expect(page.getByLabel('站点关键指标')).toContainText('2 / 3');
+    releaseSites();
+    const card=(name:string)=>page.locator('.ops-site-card').filter({has:page.getByText(name,{exact:true})});
+    await expect(card('fault').getByRole('button',{name:/查看故障$/})).toBeVisible();
+    await expect(card('queued').getByRole('button',{name:/查看故障$/})).toBeVisible();
+    await expect(card('pending').getByRole('button',{name:/查看审批$/})).toBeVisible();
+    await expect(page.getByText('最近运维动态',{exact:true})).toBeVisible();
+    await card('offline').getByRole('button',{name:/检查 Agent 连接$/}).click();
+    await expect(page).toHaveURL('/observability/collect?site=offline');
+  }finally{releaseSites();releaseActivities();}
+});
+
+test('待办接口失败时驾驶舱仍可用，重试恢复待办',async({page})=>{
+  await fixture(page);
+  let failed=true;
+  await page.route('**/api/maintenance/todos',route=>route.fulfill(failed
+    ?{status:503,json:{detail:'待办暂时不可用'}}:{json:{items:[nextTodos[0]]}}));
   await page.goto('/home');
-  await expect(page.getByText('旧网站刚发生异常')).toBeVisible();
-  const ledger=page.getByRole('region',{name:'未归档问题'});
-  await expect(ledger.getByText('问题加载失败')).toBeVisible();
-  await ledger.getByRole('button',{name:'重试'}).click();
-  await expect(ledger.getByRole('button',{name:record.title})).toBeVisible();
-  expect(activityLoads).toBe(1);
+  await expect(page.getByLabel('站点 SLA 脉冲条')).toBeVisible();
+  await page.locator('.todo-trigger').click();
+  const todos=page.locator('.todo-popover');
+  await expect(todos).toContainText('待办暂时无法更新');
+  failed=false;
+  await todos.getByRole('button',{name:/重\s*试/}).click();
+  await expect(todos).toContainText('普通问题');
 });
 
 test('网站开启定时 HTTP 巡检并从问题详情启动分析',async({page})=>{
@@ -92,8 +131,12 @@ test('网站开启定时 HTTP 巡检并从问题详情启动分析',async({page}
     return route.fulfill({contentType:'text/event-stream',body:'data: {"type":"final","end_reason":"answered"}\n\ndata: {"type":"done"}\n\n'});
   });
   await page.goto('/websites/design-site');
-  await page.getByRole('switch',{name:'启用定时 HTTP 巡检'}).click();
-  await page.getByRole('button',{name:'查看巡检发现的问题'}).click();
+  await page.getByRole('tab',{name:'巡检与配置',exact:true}).click();
+  const monitor=page.getByRole('switch',{name:'启用定时 HTTP 巡检'});
+  await monitor.click();
+  await expect(monitor).toBeChecked();
+  await page.locator('.main-sidebar').getByText('问题中心',{exact:true}).click();
+  await page.getByRole('row').filter({hasText:item.title}).click();
   await expect(page).toHaveURL('/issues/design-case');
   await page.getByRole('button',{name:'分析巡检异常'}).click();
   await expect(page.locator('.support-process [role=status]')).toContainText('本次分析已完成');
@@ -135,28 +178,29 @@ test('重新打开问题时订阅后台运行并读取已保存结果',async({pa
 });
 
 for(const width of [1440,1024,390]) {
-  test(`${width}px 登录注册等高与隐私说明`,async({page},info)=>{
+  test(`${width}px 普通登录与账号提示`,async({page},info)=>{
     await page.setViewportSize({width,height:900});await fixture(page,{signedIn:false});await page.goto('/home');
-    await expect(page.getByRole('tab',{name:'注册',exact:true})).toBeVisible();
-    const card=page.locator('.login-card'),login=await card.boundingBox();
+    await expect(page.getByRole('heading',{name:'登录工作台'})).toBeVisible();
+    await expect(page.getByText('工作台账号由部署者开通。',{exact:true})).toBeVisible();
+    await expect(page.getByRole('tab',{name:'注册',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'访客直接进入',exact:true})).toHaveCount(0);
     await page.screenshot({path:info.outputPath('login.png')});
-    await page.getByRole('tab',{name:'注册',exact:true}).click();
-    await expect(page.getByLabel('确认密码',{exact:true})).toBeVisible();
-    await page.getByRole('button',{name:'注册说明',exact:true}).click();
-    await expect(page.getByText(/每次注册创建独立私人空间，不会加入其他组织/)).toBeVisible();
-    const registration=await card.boundingBox();expect(Math.abs(registration!.height-login!.height)).toBeLessThan(1);
-    await page.screenshot({path:info.outputPath('register.png')});
-    await page.getByRole('tab',{name:'登录',exact:true}).click();
     await expect(page.getByLabel('确认密码',{exact:true})).toHaveCount(0);
     if(width>700)await expect(page.locator('.login-brand')).toBeVisible();else await expect(page.locator('.login-story')).toBeHidden();await noOverflow(page);
   });
 
-  test(`${width}px 首页台账和问题深链接`,async({page},info)=>{
+  test(`${width}px 驾驶舱下钻和问题深链接`,async({page},info)=>{
     await page.setViewportSize({width,height:900});await fixture(page);await page.goto('/home');
-    await expect(page.getByRole('columnheader',{name:'严重度'})).toBeVisible();
-    await expect(page.locator('.ledger-problem')).toContainText('/orders');await noOverflow(page);
+    await expect(page.getByLabel('站点 SLA 脉冲条')).toBeVisible();
+    await noOverflow(page);
     await page.screenshot({path:info.outputPath('home.png')});
-    await page.getByRole('button',{name:record.title,exact:true}).click();await expect(page).toHaveURL('/issues/design-case');
+    await page.getByRole('button',{name:'站点大盘',exact:true}).click();
+    await expect(page).toHaveURL('/websites/design-site');
+    await expect(page.getByRole('heading',{name:site.name,exact:true})).toBeVisible();
+    await page.getByRole('tab',{name:'问题记录（4）',exact:true}).click();
+    await expect(page.getByRole('columnheader',{name:'严重度'})).toBeVisible();
+    await page.getByRole('row').filter({hasText:record.title}).getByRole('button',{name:'查看问题与处理过程'}).click();
+    await expect(page).toHaveURL('/support/design-case?site=design-site');
     await expect(page.getByLabel('网站排障问题')).toBeVisible();
     await expect(page.locator('.support-chat-top h3')).toHaveText(record.title!);
     await page.reload();await expect(page.locator('.support-chat-top h3')).toHaveText(record.title!);
@@ -164,15 +208,10 @@ for(const width of [1440,1024,390]) {
 
   test(`${width}px 助手输入区、导航和空状态`,async({page},info)=>{
     await page.setViewportSize({width,height:844});await fixture(page);await page.goto('/support');
-    const assistant = page.getByRole('button',{name:'智能维护助手',exact:true});
-    await expect(assistant).toHaveClass(/ant-btn-primary/);
-    await expect(assistant).toHaveAttribute('aria-current','page');
-    const assistantLabel = assistant.getByText('智能助手',{exact:true});
-    if(width===390) await expect(assistantLabel).toBeHidden();
-    else await expect(assistantLabel).toBeVisible();
-    await expect(page.getByRole('heading',{name:'今天想聊点什么？'})).toBeVisible();
+    await expect(page.getByRole('navigation',{name:'面包屑'})).toContainText('智能维护助手');
+    await expect(page.getByRole('heading',{name:'有什么运维问题，交给我来排查'})).toBeVisible();
     await expect(page.getByLabel('给维护助手发消息')).toBeEnabled();
-    await expect(page.getByLabel('选择网站')).toHaveCount(0);
+    await expect(page.getByRole('combobox',{name:'助手绑定站点'})).toBeVisible();
     await expect(page.getByRole('button',{name:'诊断',exact:true})).toBeVisible();
     await noOverflow(page);await page.screenshot({path:info.outputPath('plain-assistant.png')});
     await page.goto('/support?mode=diagnose');
@@ -185,8 +224,9 @@ for(const width of [1440,1024,390]) {
       await expect(page.locator('.support-conversations')).toBeHidden();
       await expect(page.getByRole('button',{name:'排查历史',exact:true})).toBeVisible();
       await page.getByRole('button',{name:'打开功能导航'}).click();
-      await expect(page.getByRole('menuitem',{name:'我的网站'})).toBeInViewport();
-      await expect(page.getByRole('menuitem',{name:'审批与工单'})).toHaveCount(0);
+      const navigation=page.getByRole('dialog',{name:'功能导航'});
+      await navigation.getByText('站点',{exact:true}).click();
+      await expect(navigation.getByText('纳管站点',{exact:true})).toBeInViewport();
       await page.keyboard.press('Escape');
       await expect(page.locator('.navigation-drawer')).toBeHidden();
     }
@@ -194,23 +234,21 @@ for(const width of [1440,1024,390]) {
   });
 }
 
-for(const {role,tenantId} of [
-  {role:'viewer',tenantId:'design'}, {role:'engineer',tenantId:'design'},
-  {role:'admin',tenantId:'design'}, {role:'admin',tenantId:'default'},
-]) {
-  test(`${role} (${tenantId}) 导航权限`,async({page})=>{
-    await page.setViewportSize({width:1440,height:900});await fixture(page,{role,tenantId});await page.goto('/home');
-    await expect(page.getByRole('menuitem',{name:'我的网站'})).toBeVisible();
+for(const guest of [false,true]) {
+  test(`${guest?'访客':'普通用户'}导航与配置权限`,async({page})=>{
+    await page.setViewportSize({width:1440,height:900});await fixture(page,{guest});await page.goto('/home');
+    const sidebar=page.locator('.main-sidebar');
+    await sidebar.getByText('站点',{exact:true}).click();
+    await expect(sidebar.getByText('纳管站点',{exact:true})).toBeVisible();
     await expect(page.getByRole('button',{name:'智能维护助手',exact:true})).toHaveCount(1);
-    await expect(page.getByRole('menuitem',{name:'智能维护助手'})).toHaveCount(0);
-    await expect(page.getByRole('menuitem',{name:'审批与工单'})).toHaveCount(role==='viewer'?0:1);
-    await expect(page.getByRole('menuitem',{name:'评测记录'})).toHaveCount(role==='admin'&&tenantId==='default'?1:0);
-    await expect(page.getByText('管理与质量',{exact:true})).toHaveCount(role==='viewer'?0:1);
+    await sidebar.getByText('AI 与知识',{exact:true}).click();
+    await expect(sidebar.getByText('AI 对话',{exact:true})).toBeVisible();
     await expect(page.getByText('服务已就绪',{exact:true})).toBeVisible();
-    if(role==='admin'&&tenantId!=='default'){
-      await page.goto('/evaluation');
-      await expect(page.getByText(/需要平台管理员权限/)).toBeVisible();
-    }
+    await sidebar.getByText('系统',{exact:true}).click();
+    await sidebar.getByText('模型与系统设置',{exact:true}).click();
+    await expect(page).toHaveURL('/aiops/config');
+    const credentials=page.getByRole('button',{name:/租户凭据/});
+    if(guest)await expect(credentials).toHaveCount(0);else await expect(credentials).toBeEnabled();
   });
 }
 
@@ -254,47 +292,65 @@ for(const state of ['archived','user_resolved']) {
 
 test('流式草稿与停止生成',async({page})=>{
   await fixture(page);
+  let cancellationFinished=false;
+  await page.route('**/api/agent/runs/design-run',route=>route.fulfill({json:{status:cancellationFinished?'cancelled':'cancel_requested'}}));
+  await page.route('**/api/agent/chat/stream',route=>route.fulfill({contentType:'text/event-stream',body:'data: {"type":"done"}\n\n'}));
   await page.addInitScript(()=>{
     const original=window.fetch;
+    let started=false;
     window.fetch=async(input,init)=>{
-      if(String(input)!=='/api/agent/chat/stream')return original(input,init);
+      if(String(input)!=='/api/agent/chat/stream'||started)return original(input,init);
+      started=true;
       return new Response(new ReadableStream({start(controller){
         const encoder=new TextEncoder(),emit=(value:unknown)=>controller.enqueue(encoder.encode('data: '+JSON.stringify(value)+'\n\n'));
         emit({type:'phase',workflow:'consult',run_id:'design-run',message:'正在核对当前资料'});
         emit({type:'token',delta:'{"summary":"这是逐步生成的回答草稿',run_id:'design-run'});
-        init?.signal?.addEventListener('abort',()=>controller.error(new DOMException('Stopped','AbortError')),{once:true});
+        init?.signal?.addEventListener('abort',()=>{
+          document.documentElement.dataset.streamAborted='true';
+          controller.error(new DOMException('Stopped','AbortError'));
+        },{once:true});
       }}),{headers:{'Content-Type':'text/event-stream'}});
     };
   });
   await page.setViewportSize({width:390,height:844});await page.goto('/support/design-case');
-  await page.getByLabel('网站排障问题').fill('请解释连接池的作用');await page.getByRole('button',{name:'发送',exact:true}).click();
+  const composer=page.getByLabel('网站排障问题');
+  const send=page.getByRole('button',{name:'发送',exact:true});
+  await composer.fill('请解释连接池的作用');await send.click();
   await expect(page.getByText('正在核对当前资料',{exact:true})).toBeVisible();await expect(page.locator('.support-draft')).toContainText('逐步生成');
-  await expect(page.getByRole('button',{name:'发送',exact:true})).toHaveCount(0);
+  await expect(send).toHaveCount(0);
   await page.getByRole('button',{name:'停止生成'}).click();
-  await expect(page.getByRole('button',{name:'发送',exact:true})).toBeVisible({timeout:6000});
+  await expect(page.locator('html')).toHaveAttribute('data-stream-aborted','true');
+  await expect(composer).toBeDisabled();
+  await expect(page.locator('.support-draft')).toHaveCount(0);
+  cancellationFinished=true;
+  await expect(composer).toBeEnabled({timeout:6000});
   await expect(page.locator('.support-chat-scroll')).toContainText('先核对同一时间的上游日志。');await noOverflow(page);
+  await composer.fill('请继续核对连接等待');
+  const followUp=page.waitForRequest('**/api/agent/chat/stream');
+  await send.click();
+  expect((await followUp).postDataJSON()).toMatchObject({session_id:record.id,message:'请继续核对连接等待'});
 });
 
 for(const width of [1440,1024,390]) {
-  test(`${width}px 网站详情四分区与真实计数`,async({page},info)=>{
+  test(`${width}px 网站详情分区与真实计数`,async({page},info)=>{
     await page.setViewportSize({width,height:900});await page.emulateMedia({reducedMotion:'reduce'});await fixture(page);await page.goto('/websites/design-site');
     await expect(page.getByRole('heading',{name:site.name,exact:true})).toBeVisible();
-    await expect(page.getByRole('tab')).toHaveCount(4);
-    await expect(page.locator('.site-stat strong')).toHaveText(['4','3','1','1']);
-    await expect(page.locator('.site-action-list > div')).toContainText(['结算接口返回 502','等待检查数据库连接']);
-    await expect(page.locator('.site-action-list')).not.toContainText('连接池配置已修复');
-    await expect(page.locator('.site-action-list')).not.toContainText('已归档但尚未确认解决');
-    await expect(page.getByRole('button',{name:'分析这个网站',exact:true})).toBeInViewport();
+    const siteTabs=page.locator('.site-tabs').getByRole('tablist').first();
+    await expect(siteTabs.getByRole('tab')).toHaveText(['监控大盘','问题记录（4）','巡检与配置','维护资料（1）','维护历史']);
+    const inspectSite=page.getByRole('button',{name:/AI 巡检该站点$/});
+    await expect(inspectSite).toBeInViewport();
+    await siteTabs.getByRole('tab',{name:'巡检与配置',exact:true}).click();
     await page.getByRole('button',{name:'单次HTTP检查说明',exact:true}).click();
     await expect(page.getByText(/不代表持续监控或故障已解决/)).toBeVisible();
     await expect(page.getByRole('tooltip')).toBeInViewport();
     await page.mouse.move(0,0);
-    await page.getByRole('button',{name:'分析这个网站',exact:true}).focus();
+    await inspectSite.focus();
     await expect(page.getByRole('tooltip')).not.toBeVisible();
     await expect(page.locator('.ant-tooltip')).toHaveCount(0);
     await page.locator('.app-content').evaluate(node=>node.scrollTop=0);
     await noOverflow(page);await page.screenshot({path:info.outputPath('website-overview.png'),fullPage:true});
     await page.getByRole('tab',{name:'问题记录（4）',exact:true}).click();
+    await expect(page.locator('.site-issues-table tbody').getByRole('row')).toHaveCount(4);
     await expect(page.locator('.site-issues-table')).toContainText('已解决');
     await expect(page.locator('.site-issues-table')).toContainText('已归档');
     await noOverflow(page);await page.screenshot({path:info.outputPath('website-issues.png'),fullPage:true});
@@ -302,10 +358,12 @@ for(const width of [1440,1024,390]) {
     await expect(page.getByText('结算服务维护手册',{exact:true})).toBeVisible();
     await expect(page.getByText('12 个有效片段',{exact:true})).toBeVisible();
     await expect(page.getByRole('button',{name:'上传 / 管理我的手册'})).toBeVisible();await noOverflow(page);
-    await page.getByRole('tab',{name:'维护历史',exact:true}).click();
+    await siteTabs.getByRole('tab',{name:'维护历史',exact:true}).press('Enter');
     await expect(page.getByText('登记问题',{exact:true})).toBeVisible();await noOverflow(page);
-    await page.getByRole('button',{name:'分析这个网站',exact:true}).click();
-    await expect(page).toHaveURL(/\/support\?site=design-site&workflow=diagnose$/);
+    await inspectSite.click();
+    const side=page.getByRole('complementary',{name:'OpsWarden 运维助手'});
+    await expect(side.getByLabel('给维护助手发消息')).toHaveValue(/个人网站.*监控曲线/);
+    await expect(page).toHaveURL('/websites/design-site?tab=history');
   });
 }
 
@@ -319,7 +377,7 @@ test('网站详情标签支持刷新、前进后退与未知值回退',async({pa
   await page.goBack();await expect(manuals).toHaveAttribute('aria-selected','true');
   await page.goForward();await expect(page.getByRole('tab',{name:'维护历史',exact:true})).toHaveAttribute('aria-selected','true');
   await page.goto('/websites/design-site?tab=invalid');
-  await expect(page.getByRole('tab',{name:'概况',exact:true})).toHaveAttribute('aria-selected','true');
+  await expect(page.getByRole('tab',{name:'监控大盘',exact:true})).toHaveAttribute('aria-selected','true');
 });
 
 test('网站详情加载失败可重试并保留标签',async({page})=>{
@@ -340,10 +398,10 @@ test('网站详情迟到响应不能覆盖新网站或改变路由',async({page}
   const gate=new Promise<void>(resolve=>{release=resolve;});
   await page.route('**/api/support/sites/slow-site',async route=>{await gate;await route.fulfill({json:{...siteDetail,id:'slow-site',name:'响应较慢的网站'}});});
   await page.goto('/websites');
-  await page.locator('.home-cards .ant-card').filter({hasText:'响应较慢的网站'}).getByRole('button',{name:'打开网站',exact:true}).click();
-  await expect(page.getByRole('status')).toContainText('正在加载网站详情');
-  await page.getByRole('navigation',{name:'面包屑'}).getByRole('link',{name:'我的网站',exact:true}).click();
-  await page.locator('.home-cards .ant-card').filter({hasText:'个人网站'}).getByRole('button',{name:'打开网站',exact:true}).click();
+  await page.locator('.home-cards .ant-card').filter({hasText:'响应较慢的网站'}).getByRole('button',{name:'查看监控大盘',exact:true}).click();
+  await expect(page.getByRole('status').filter({hasText:'正在加载网站监控大盘'})).toBeVisible();
+  await page.getByRole('navigation',{name:'面包屑'}).getByRole('link',{name:'纳管站点',exact:true}).click();
+  await page.locator('.home-cards .ant-card').filter({hasText:'个人网站'}).getByRole('button',{name:'查看监控大盘',exact:true}).click();
   await expect(page.getByRole('heading',{name:'个人网站',exact:true})).toBeVisible();
   const response=page.waitForResponse('**/api/support/sites/slow-site');release();await response;
   // 后续标签操作同时确认旧请求结束后页面仍然可交互。
@@ -369,10 +427,12 @@ test('网站详情深链接编辑和HTTP刷新保留当前位置',async({page})=
   await expect(page.getByRole('heading',{name:'更新后的网站',exact:true})).toBeVisible();
   expect(savedName).toBe('更新后的网站');
   await expect(page.getByRole('tab',{name:'维护资料（1）',exact:true})).toHaveAttribute('aria-selected','true');
-  await page.getByRole('tab',{name:'概况',exact:true}).click();
-  await page.getByRole('button',{name:'主动检查HTTP响应',exact:true}).click();
-  await expect(page.getByText('本次HTTP响应已记录',{exact:true})).toBeVisible();
-  await expect(page).toHaveURL(/\/websites\/design-site\?tab=overview$/);
+  const monitorTab=page.getByRole('tab',{name:'巡检与配置',exact:true});
+  await monitorTab.click();
+  await page.getByRole('button',{name:'主动检查 HTTP 响应',exact:true}).click();
+  await expect(page.getByText('本次 HTTP 响应已记录',{exact:true})).toBeVisible();
+  await expect(page).toHaveURL('/websites/design-site?tab=config');
+  await expect(monitorTab).toHaveAttribute('aria-selected','true');
   await expect(page.getByRole('heading',{name:'更新后的网站',exact:true})).toBeVisible();
 });
 
@@ -380,9 +440,8 @@ test('网站详情空记录、无公开网址和资料管理入口',async({page}
   await fixture(page);
   await page.route('**/api/support/sites/design-site',route=>route.fulfill({json:{...siteDetail,url:'',documents:[],cases:[]}}));
   await page.goto('/websites/design-site');
-  await expect(page.locator('.site-stat strong')).toHaveText(['0','0','0','0']);
-  await expect(page.getByText('暂无需要处理的问题',{exact:true})).toBeVisible();
-  await expect(page.getByRole('button',{name:'主动检查HTTP响应',exact:true})).toBeDisabled();
+  await page.getByRole('tab',{name:'巡检与配置',exact:true}).click();
+  await expect(page.getByRole('button',{name:'主动检查 HTTP 响应',exact:true})).toBeDisabled();
   await page.getByRole('tab',{name:'问题记录（0）',exact:true}).click();
   await expect(page.getByText('这个网站还没有问题记录',{exact:true})).toBeVisible();
   await page.getByRole('tab',{name:'维护资料（0）',exact:true}).click();
@@ -544,19 +603,18 @@ const nextTodos:MaintenanceTodo[]=[
 ];
 const logSummary:EvidenceSummaryData={total_lines:3,request_count:3,failed_requests:2,time_range:null,http_statuses:[{status:502,count:2,lines:[1,3]},{status:200,count:1,lines:[2]}],endpoints:[{method:'GET',endpoint:'/orders',count:3,failures:2,lines:[1,2,3]}],exceptions:[],repeated:[],scenarios:[],notice:'仅统计这份文本，不代表实时流量或根因判断。'};
 for(const width of [1440,1024,390]){
-  test(`${width}px 下一件事按优先级并排除完成记录`,async({page},info)=>{
+  test(`${width}px 待关注事项按优先级并排除完成记录`,async({page},info)=>{
     await page.setViewportSize({width,height:900});await fixture(page);
     await page.route('**/api/maintenance/todos',r=>r.fulfill({json:{items:nextTodos}}));
     await page.goto('/home');
-    await expect(page.locator('.home-next')).toContainText('紧急问题：结算接口异常');
-    await expect(page.locator('.home-todo-panel .home-section-heading .ant-tag')).toHaveText('2');
-    await expect(page.locator('.home-todo')).toHaveCount(2);
-    const shortcuts=await page.locator('.home-shortcuts button').evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().top));
-    expect(shortcuts[0]).toBe(shortcuts[1]);if(width>700)expect(shortcuts[0]).toBe(shortcuts[3]);else expect(shortcuts[2]).toBeGreaterThan(shortcuts[0]);
-    await expect(page.locator('.home-recent')).toContainText('上次处理记录');
-    await expect(page.locator('.home-next .ant-btn')).toBeInViewport();await noOverflow(page);
+    await page.getByRole('button',{name:'待办 2',exact:true}).click();
+    const todos=page.locator('.todo-popover');
+    await expect(todos.locator('.todo-entry')).toHaveCount(2);
+    await expect(todos.locator('.todo-entry').first()).toContainText('紧急问题：结算接口异常');
+    await expect(todos).not.toContainText('上次处理记录');
+    await noOverflow(page);
     await page.screenshot({path:info.outputPath('home-next.png'),fullPage:true});
-    await page.locator('.home-next').getByRole('button',{name:'提交检查结果',exact:true}).click();
+    await todos.getByRole('button',{name:'提交检查结果',exact:true}).click();
     await expect(page).toHaveURL('/issues/design-case');
   });
   test(`${width}px 日志摘要只定位实际匹配行`,async({page},info)=>{
@@ -593,25 +651,27 @@ for(const width of [1440,1024,390]){
   });
 }
 
-test('首页待办重试入库成功后及时消失，普通用户无审批按钮',async({page})=>{
-  await fixture(page);let items:MaintenanceTodo[]=[{id:'doc-fail',kind:'document',resource_id:'private-doc',title:'失败的维护手册',state:'资料入库失败，可重试',url:'/knowledge/private-doc',action:'retry_document',priority:15},{id:'forbidden',kind:'approval',title:'不该给普通用户的审批',state:'待审批',url:'/operations/forbidden',action:'review_approval',priority:0}];
+test('待办重试入库成功后及时消失',async({page})=>{
+  await fixture(page);let items:MaintenanceTodo[]=[{id:'doc-fail',kind:'document',resource_id:'private-doc',title:'失败的维护手册',state:'资料入库失败，可重试',url:'/knowledge/private-doc',action:'retry_document',priority:15}];
   await page.route('**/api/maintenance/todos',r=>r.fulfill({json:{items}}));
   await page.route('**/api/maintenance/documents/retry-failed',async r=>{expect(r.request().postDataJSON()).toEqual({ids:['private-doc']});items=items.filter(item=>item.id!=='doc-fail');await r.fulfill({json:{items:[{id:'private-doc',status:'queued'}]}});});
-  await page.goto('/home');await expect(page.locator('.home-next')).toContainText('失败的维护手册');
-  await expect(page.getByRole('button',{name:'前往审批',exact:true})).toHaveCount(0);
-  await page.locator('.home-next').getByRole('button',{name:'重试入库',exact:true}).click();
-  await expect(page.locator('.home-next')).toContainText('当前没有待处理事项');
-  await page.locator('.todo-trigger').click();await expect(page.locator('.todo-popover')).toContainText('暂无待办');
+  await page.goto('/home');
+  await page.getByRole('button',{name:'待办 1',exact:true}).click();
+  const todos=page.locator('.todo-popover');
+  await expect(todos).toContainText('失败的维护手册');
+  await todos.getByRole('button',{name:'重试入库',exact:true}).click();
+  await expect(todos).toContainText('暂无待办');
 });
 
-test('首页数据加载失败可重试，空态不伪造任务',async({page})=>{
+test('待办接口失败与空态有明确区分',async({page})=>{
   await fixture(page);let failed=true;
   await page.route('**/api/maintenance/todos',r=>r.fulfill(failed?{status:503,json:{detail:'临时不可用'}}:{json:{items:[]}}));
-  await page.goto('/home');await expect(page.getByText('待办加载失败',{exact:true})).toBeVisible();
-  await expect(page.locator('.home-next')).toContainText('待办暂时无法更新');
-  failed=false;await page.locator('.home-todo-panel').getByRole('button',{name:'重试',exact:true}).click();
-  await expect(page.locator('.home-next')).toContainText('当前没有待处理事项');
-  await expect(page.getByText('待办加载失败',{exact:true})).toHaveCount(0);
+  await page.goto('/home');await page.locator('.todo-trigger').click();
+  const todos=page.locator('.todo-popover');
+  await expect(todos).toContainText('待办暂时无法更新');
+  await expect(todos).not.toContainText('暂无待办');
+  failed=false;await todos.getByRole('button',{name:/重\s*试/}).click();
+  await expect(todos).toContainText('暂无待办');
 });
 
 test('场景与官方指南带上下文进入助手且不自动发送',async({page})=>{
@@ -654,13 +714,13 @@ test('脱敏类别与IP核对展示，且无需强制预览即可提交',async({
   expect((await saved).postDataJSON()).toMatchObject({text:'修改过的文本'});
 });
 
-test('演练工单默认字段摘要且保留审批权限',async({page})=>{
+test('测试沙箱工单默认显示字段摘要并保留审批入口',async({page})=>{
   await fixture(page);await page.route('**/api/workspace/sessions?*',r=>r.fulfill({json:{items:[],total:0}}));
   await page.route('**/api/remediations/actions',r=>r.fulfill({json:{enabled:false,service:'order-service'}}));
   await page.route('**/api/sessions/demo-approval',r=>r.fulfill({json:{id:'demo-approval',messages:[]}}));
   await page.route('**/api/agent/sessions/demo-approval/pending-approval',r=>r.fulfill({json:{pending:true,approval_id:'approval-one',ticket_draft:{title:'连接池故障工单',service:'order-service',severity:'P1',description:'核对连接释放'}}}));
   await page.goto('/investigation/demo-approval');await expect(page.locator('.approval-card')).toContainText('连接池故障工单');
-  await expect(page.locator('.approval-card pre')).not.toBeVisible();await expect(page.getByRole('button',{name:'批准创建工单'})).toBeDisabled();
+  await expect(page.locator('.approval-card pre')).not.toBeVisible();await expect(page.getByRole('button',{name:'批准创建工单'})).toBeEnabled();
   await page.getByRole('button',{name:'查看工单原始数据'}).click();await expect(page.locator('.approval-card pre')).toContainText('severity');
 });
 
@@ -683,21 +743,17 @@ test('阅读指南时在旁边提问保留原页面且不自动发送',async({pa
   await page.goto('/knowledge?tab=official');await page.getByRole('button',{name:'阅读指南与来源',exact:true}).click();
   await page.getByRole('button',{name:'在旁边询问这份资料',exact:true}).click();
   await expect(page).toHaveURL('/knowledge?tab=official');
-  await expect(page.locator('.side-assistant').getByLabel('网站排障问题')).toHaveValue(/连接等待超时指南.*2.x/);
+  await expect(page.getByRole('complementary',{name:'OpsWarden 运维助手'}).getByLabel('给维护助手发消息')).toHaveValue(/连接等待超时指南.*2.x/);
   expect(calls).toBe(0);
 });
 
-for(const width of [1280,390])test(`v3 ${width}px 紧凑等高登录和可聚焦说明`,async({page},info)=>{
+for(const width of [1280,390])test(`v3 ${width}px 紧凑登录和免密访客入口`,async({page},info)=>{
   await page.setViewportSize({width,height:844});await fixture(page,{signedIn:false});
-  await page.route('**/auth/options',route=>route.fulfill({json:{registration_enabled:true,visitor:{username:'visitor',password:'public-example'}}}));
+  await page.route('**/auth/options',route=>route.fulfill({json:{registration_enabled:false,guest_enabled:true}}));
   await page.goto('/home');await expect(page.getByRole('button',{name:'访客直接进入',exact:true})).toBeVisible();
   await expect(page.locator('.auth-confirmation-space')).toHaveCount(0);await expect(page.locator('.visitor-login code')).toHaveCount(0);
   const card=page.locator('.login-card');const login=await card.boundingBox();expect(login!.height).toBeLessThan(450);
   await page.screenshot({path:info.outputPath('login-v3.png'),animations:'disabled'});
-  await page.getByRole('tab',{name:'注册',exact:true}).click();const registration=await card.boundingBox();expect(Math.abs(registration!.height-login!.height)).toBeLessThanOrEqual(1);
-  await page.getByRole('button',{name:'注册说明',exact:true}).focus();await expect(page.getByRole('tooltip')).toContainText('独立私人空间');
-  await page.getByRole('button',{name:'注册说明',exact:true}).click();await page.getByLabel('用户名',{exact:true}).focus();
-  await page.screenshot({path:info.outputPath('register-v3.png'),animations:'disabled'});
   await page.locator('.notice-banner').getByRole('button').click();await expect(page.locator('.notice-banner')).not.toBeVisible();await noOverflow(page);
 });
 
@@ -721,23 +777,23 @@ test('v3 导航折叠持久、面包屑与小屏抽屉',async({page},info)=>{
   await page.reload();await expect(page.locator('.main-sidebar')).toHaveClass(/ant-layout-sider-collapsed/);
   await page.getByRole('button',{name:'展开导航',exact:true}).click();await expect(page.locator('.main-sidebar')).not.toHaveClass(/ant-layout-sider-collapsed/);
   await expect(page.getByRole('navigation',{name:'面包屑'})).toContainText('个人网站');
-  await page.getByRole('navigation',{name:'面包屑'}).getByRole('link',{name:'我的网站',exact:true}).click();await expect(page).toHaveURL('/websites');
+  await page.getByRole('navigation',{name:'面包屑'}).getByRole('link',{name:'纳管站点',exact:true}).click();await expect(page).toHaveURL('/websites');
   await page.setViewportSize({width:800,height:900});await expect(page.locator('.main-sidebar')).toHaveClass(/ant-layout-sider-collapsed/);
   await page.setViewportSize({width:390,height:844});await expect(page.locator('.main-sidebar')).toHaveCount(0);
-  await page.getByRole('button',{name:'打开功能导航'}).click();await expect(page.getByRole('menuitem',{name:'我的网站'})).toBeVisible();
-  await page.getByRole('menuitem',{name:'我的网站'}).click();await noOverflow(page);await page.screenshot({path:info.outputPath('navigation-v3.png'),animations:'disabled'});
+  await page.getByRole('button',{name:'打开功能导航'}).click();
+  const siteNavigation=page.getByRole('dialog',{name:'功能导航'}).getByText('纳管站点',{exact:true});
+  await siteNavigation.click();await expect(page).toHaveURL('/websites');await noOverflow(page);await page.screenshot({path:info.outputPath('navigation-v3.png'),animations:'disabled'});
 });
 
-test('v3 新手引导与快捷入口打开真实表单',async({page})=>{
+test('驾驶舱空态可登记站点，问题中心可新建问题',async({page})=>{
   await fixture(page);await page.route('**/api/workspace/sites?*',route=>route.fulfill({json:{items:[],total:0,page:1,page_size:6}}));
-  await page.goto('/home');await expect(page.getByLabel('开始使用')).toBeVisible();
-  await page.locator('.home-shortcuts').getByRole('button',{name:'登记网站',exact:true}).click();await expect(page.getByRole('dialog',{name:'添加网站'})).toBeVisible();
-  await page.getByRole('dialog',{name:'添加网站'}).getByRole('button',{name:'取消'}).click();
-  await page.goto('/home');await page.getByRole('button',{name:'记录新问题',exact:true}).click();await expect(page.getByRole('dialog',{name:'创建网站问题记录'})).toBeVisible();
-  await page.getByRole('dialog',{name:'创建网站问题记录'}).getByRole('button',{name:'取消'}).click();
-  await page.route('**/api/workspace/documents?*',route=>route.fulfill({json:{items:[],total:0,page:1,page_size:10}}));
-  await page.goto('/home');await page.locator('.home-shortcuts').getByRole('button',{name:'上传手册',exact:true}).click();
-  await expect(page.getByRole('dialog',{name:'上传运维文档'})).toBeVisible();await expect(page.getByRole('dialog',{name:'上传运维文档'})).toContainText('上传前请移除密码、令牌');
+  await page.goto('/home');await expect(page.getByText('从哪里开始？',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'添加网站',exact:true}).click();
+  await expect(page.getByRole('dialog',{name:'添加网站'})).toBeVisible();
+  await expect(page).toHaveURL('/websites');
+  await page.goto('/issues');
+  await page.getByRole('button',{name:/新建问题/}).click();
+  await expect(page.getByRole('dialog',{name:'创建网站问题记录'})).toBeVisible();
 });
 
 test('v3 访客搜索提供审批和评测只读入口，空结果可退出',async({page})=>{
@@ -747,7 +803,7 @@ test('v3 访客搜索提供审批和评测只读入口，空结果可退出',asy
   await page.getByRole('button',{name:'全局搜索',exact:true}).click();const dialog=page.getByRole('dialog',{name:/搜索网站、问题与资料/});
   await expect(dialog.getByRole('option',{name:/个人网站/})).toBeVisible();
   await expect(dialog.getByRole('option',{name:/上传手册|记录新问题/})).toHaveCount(0);
-  await expect(dialog.getByRole('option',{name:/审批与工单/})).toBeVisible();
+  await expect(dialog.getByRole('option',{name:/待我处理/})).toBeVisible();
   await expect(dialog.getByRole('option',{name:/评测记录/})).toBeVisible();
   await page.route('**/api/workspace/sites?*',route=>route.fulfill({json:{items:[],total:0,page:1,page_size:6}}));
   await page.route('**/api/workspace/cases?*',route=>route.fulfill({json:{items:[],total:0,page:1,page_size:6}}));
@@ -755,12 +811,12 @@ test('v3 访客搜索提供审批和评测只读入口，空结果可退出',asy
   await page.keyboard.press('Escape');await expect(dialog).not.toBeVisible();
 });
 
-for(const width of [1440,1024,390])test(`${width}px 优化首页稀疏记录和统一右栏`,async({page},info)=>{
+for(const width of [1440,1024,390])test(`${width}px 首页默认全宽并显示空待办`,async({page},info)=>{
   await page.setViewportSize({width,height:900});await fixture(page);await page.goto('/home');
-  await expect(page.locator('.home-next')).toContainText('当前没有待处理事项');
-  await expect(page.locator('.home-next')).toBeInViewport();await expect(page.locator('.home-recent')).toHaveCount(0);
-  await expect(page.getByRole('complementary',{name:'待办与动态'})).toContainText('暂无待办');
-  if(width>1100){const box=await page.locator('.home-overview').boundingBox();expect(box!.width).toBeGreaterThanOrEqual(280);expect(box!.width).toBeLessThanOrEqual(340);}
+  await expect(page.getByLabel('站点 SLA 脉冲条')).toBeVisible();
+  await expect(page.getByRole('complementary',{name:'OpsWarden 运维助手'})).toBeHidden();
+  await page.getByRole('button',{name:'待办 0',exact:true}).click();
+  await expect(page.locator('.todo-popover')).toContainText('暂无待办');
   await noOverflow(page);await page.screenshot({path:info.outputPath('sparse-home.png'),animations:'disabled'});
 });
 
@@ -787,23 +843,24 @@ test('优化助手保留唯一主结论，详情按需展开和手机网站整�
   await page.getByText('分析详情',{exact:true}).click();await expect(page.locator('.maintenance-timeline')).not.toBeVisible();await noOverflow(page);
 });
 
-test('关闭演练后隐藏入口并将旧链接带回工作台',async({page})=>{
+test('关闭测试沙箱后旧链接仍留在产品演示',async({page})=>{
   await fixture(page,{role:'admin',tenantId:'default'});
   await page.route('**/auth/options',route=>route.fulfill({json:{drill_enabled:false}}));
   await page.route('**/api/workspace/tickets?*',route=>route.fulfill({json:{items:[],total:0}}));
+  await page.route('**/api/workspace/pending-work?*',route=>route.fulfill({json:{items:[],total:0}}));
   const repairRequests:string[]=[];
   page.on('request',request=>{if(request.url().includes('/api/workspace/remediations'))repairRequests.push(request.url());});
   await page.goto('/investigation/old-session');
-  await expect(page).toHaveURL(/\/home$/);
-  await expect(page.getByText('故障演练',{exact:true})).toHaveCount(0);
+  await expect(page).toHaveURL(/\/demo\/sandbox\/old-session$/);
+  await expect(page.getByText('当前部署未启用测试沙箱')).toBeVisible();
+  await expect(page.getByRole('tab',{name:'测试沙箱'})).toHaveCount(0);
   await page.keyboard.press('Control+k');
-  await page.getByLabel('全局搜索关键词').fill('故障演练');
-  await expect(page.getByRole('option',{name:/个人网站/})).toBeVisible();
-  await expect(page.getByRole('option',{name:/故障演练/})).toHaveCount(0);
+  await page.getByLabel('全局搜索关键词').fill('产品演示');
+  await expect(page.getByRole('option',{name:/产品演示/})).toBeVisible();
   await page.keyboard.press('Escape');
   await page.goto('/operations');
-  await expect(page.getByText(/待审批工单 ·/)).toBeVisible();
-  await expect(page.getByText(/演练修复 ·/)).toHaveCount(0);
+  await expect(page.getByText('待处理 · 0',{exact:true})).toBeVisible();
+  await expect(page.getByText('跟进工单 · 0',{exact:true})).toBeVisible();
   expect(repairRequests).toEqual([]);
 });
 

@@ -1,39 +1,38 @@
 """认证与权限测试。"""
-from tests.conftest import login, register
+from tests.conftest import register
 
 
-def test_register_login_me(client):
+def test_provisioned_user_can_log_in(client):
     headers = register(client, "user_auth_1", "pass123456")
     resp = client.get("/auth/me", headers=headers)
     assert resp.status_code == 200
     body = resp.json()
-    assert body["role"] == "viewer"
+    assert body["role"] == "user"
     assert body["tenant_id"]  # 服务端生成的隔离租户，而非客户端指定
 
 
-def test_register_cannot_join_existing_tenant(client, admin_headers):
-    """回归：匿名注册携带既有租户 ID，不得加入该租户读取其私有文档。"""
+def test_provisioned_user_cannot_read_other_tenant_documents(client, admin_headers):
     resp = client.post(
         "/api/kb/documents",
         json={"title": "default 私有手册", "content": "机密：仅 default 租户可见的处理手册"},
         headers=admin_headers,
     )
     assert resp.status_code == 200, resp.text
-    reg = client.post("/auth/register", json={"username": "outsider_1", "password": "pass123456", "tenant_id": "default"})
-    assert reg.status_code == 200, reg.text
-    body = reg.json()
-    assert body["tenant_id"] != "default"
-    listed = client.get("/api/kb/documents", headers={"Authorization": f"Bearer {body['access_token']}"}).json()
+    headers = register(client, "outsider_1", "pass123456")
+    assert client.get("/auth/me", headers=headers).json()["tenant_id"] != "default"
+    listed = client.get("/api/kb/documents", headers=headers).json()
     assert all(d["title"] != "default 私有手册" for d in listed)
 
 
-def test_admin_cannot_create_user_in_other_tenant(client, admin_headers):
+def test_legacy_admin_has_no_account_admin_endpoint(client, admin_headers):
     resp = client.post(
         "/api/admin/users",
         json={"username": "intruder", "password": "pass123456", "role": "engineer", "tenant_id": "other-org"},
         headers=admin_headers,
     )
-    assert resp.status_code == 403
+    assert resp.status_code in (404, 405)
+    me = client.get("/auth/me", headers=admin_headers).json()
+    assert me["role"] == "user" and not me["is_guest"]
     assert client.post("/auth/login", json={"username": "intruder", "password": "pass123456"}).status_code == 401
 
 
@@ -53,31 +52,27 @@ def test_invalid_token_rejected(client):
     assert resp.status_code == 401
 
 
-def test_viewer_cannot_ingest_document(client, viewer_headers):
+def test_regular_user_can_ingest_tenant_document(client):
+    headers = register(client, "tenant_manual_owner", "pass123456")
     resp = client.post(
         "/api/kb/documents",
-        json={"title": "无权文档", "content": "内容"},
-        headers=viewer_headers,
-    )
-    assert resp.status_code == 403
-
-
-def test_admin_creates_engineer(client, admin_headers):
-    resp = client.post(
-        "/api/admin/users",
-        json={"username": "engineer_auth", "password": "engi123456", "role": "engineer", "tenant_id": "default"},
-        headers=admin_headers,
+        json={"title": "租户文档", "content": "内容"},
+        headers=headers,
     )
     assert resp.status_code == 200
-    assert resp.json()["role"] == "engineer"
-    headers = login(client, "engineer_auth", "engi123456")
-    assert client.get("/auth/me", headers=headers).json()["role"] == "engineer"
+    assert resp.json()["tenant_id"] == client.get("/auth/me", headers=headers).json()["tenant_id"]
 
 
-def test_duplicate_username_rejected(client):
+def test_legacy_engineer_is_regular_user(client, engineer_headers):
+    assert client.get("/auth/me", headers=engineer_headers).json()["role"] == "user"
+
+
+def test_provisioning_keeps_the_existing_password(client):
+    from scripts.init_admin import provision_account
+
     register(client, "dup_user", "pass123456")
-    resp = client.post("/auth/register", json={"username": "dup_user", "password": "pass123456"})
-    assert resp.status_code == 400
+    assert not provision_account("dup_user", "new-pass-123")
+    assert client.post("/auth/login", json={"username": "dup_user", "password": "pass123456"}).status_code == 200
 
 
 def test_same_tenant_users_cannot_access_another_users_session_or_trace(

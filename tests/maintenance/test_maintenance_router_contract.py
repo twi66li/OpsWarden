@@ -187,8 +187,7 @@ def test_split_router_permissions_and_isolation(client, admin_headers, viewer_he
     # Webhook 入口不依赖登录态，但令牌错误必须返回 401
     assert client.post("/api/maintenance/sites/nonexistent/webhook", json={"status": "firing"}).status_code == 401
 
-    # viewer 不能访问组织审批/工单详情
-    assert client.get("/api/maintenance/operations/nonexistent", headers=viewer_headers).status_code == 403
+    assert client.get("/api/maintenance/operations/nonexistent", headers=viewer_headers).status_code == 404
 
     # 跨用户隔离：不同用户无法读取或修改彼此的站点与排障案例
     owner_headers = register(client, "t67_owner", "owner123456")

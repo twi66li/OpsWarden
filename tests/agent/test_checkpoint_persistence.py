@@ -35,7 +35,7 @@ def _start(c, client, headers):
     return sid, result["approval"]["approval_id"]
 
 
-AUTH = AuthUser(user_id="test", username="admin", tenant_id="default", role="admin")
+AUTH = AuthUser(user_id="test", username="admin", tenant_id="default", role="user")
 
 
 def test_new_turn_does_not_reuse_evidence_from_previous_checkpoint(monkeypatch):

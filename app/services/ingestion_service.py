@@ -808,7 +808,7 @@ def process_version(
             doc_title = doc.title
             doc_source = doc.source
             owner = db.get(User, doc.created_by) if doc.created_by else None
-            owner_quota = (owner.id, owner.tenant_id, owner.role) if owner else ("", doc_tenant_id, "admin")
+            owner_quota = (owner.id, owner.tenant_id) if owner else ("", doc_tenant_id)
             original_path = version.original_path
             filename = version.filename
             parsed_path = version.parsed_path
@@ -836,7 +836,7 @@ def process_version(
 
             settings = container.settings
             pdf_mode = getattr(settings, "pdf_parser_mode", "pypdf")
-            if not parsed_path and Path(filename).suffix.lower() == ".pdf" and (
+            if not parsed_path and not base_index_config.get("visitor_pdf") and Path(filename).suffix.lower() == ".pdf" and (
                 pdf_mode == "mineru" or (pdf_mode == "auto" and settings.mineru_api_key.get_secret_value().strip())
             ):
                 def check_lease():

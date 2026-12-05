@@ -175,7 +175,7 @@ def test_skills_registry_and_preflight_governance(client, admin_headers, monkeyp
         {"title": "连接池告警", "severity": "P1", "description": "连接池耗尽详情描述"},
         requested_by="alice",
         approver_username="alice",
-        approver_role="engineer",
+        approver_role="user",
         strict_four_eyes=False,
     )
     assert soft["passed"] is True
@@ -185,7 +185,7 @@ def test_skills_registry_and_preflight_governance(client, admin_headers, monkeyp
         {"title": "连接池告警", "severity": "P1", "description": "连接池耗尽详情描述"},
         requested_by="alice",
         approver_username="alice",
-        approver_role="engineer",
+        approver_role="user",
         strict_four_eyes=True,
     )
     assert strict["passed"] is False
@@ -197,7 +197,7 @@ def test_skills_registry_and_preflight_governance(client, admin_headers, monkeyp
         tenant_id="default",
         requested_by="alice",
         approver_username="bob",
-        approver_role="engineer",
+        approver_role="user",
     )
     assert rem_bad["passed"] is False
 
@@ -254,7 +254,7 @@ def test_site_webhook_ingress_and_probe_history(client):
             "alerts": [
                 {
                     "status": "firing",
-                    "labels": {"alertname": "High502Rate", "severity": "critical", "endpoint": "/checkout"},
+                    "labels": {"alertname": "High502Rate", "severity": "critical", "endpoint": "/health"},
                     "annotations": {"summary": "结账接口 502 password=supersecret123"},
                     "startsAt": "2026-11-19T12:00:00Z",
                 }
@@ -266,7 +266,7 @@ def test_site_webhook_ingress_and_probe_history(client):
     assert body1["accepted"] is True and body1["created_case"] is True and body1["format"] == "alertmanager"
     assert body1["severity"] == "P0"
 
-    # 2. Uptime Kuma 格式告警应聚合到同一未归档 Webhook 问题
+    # 2. Uptime Kuma 报告相同接口的 502，归并到同一问题。
     kuma = client.post(
         f"/api/maintenance/sites/{site_id}/webhook",
         headers={"Authorization": f"Bearer {token}"},

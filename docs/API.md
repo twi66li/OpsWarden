@@ -8,7 +8,6 @@ Base URL：`http://localhost:8000`。除 `/health`、`/auth/*` 外均需 `Author
 
 | 方法 | 路径 | 角色 | 说明 |
 | --- | --- | --- | --- |
-| POST | /auth/register | 公开 | 注册（默认 viewer），`{"username","password","tenant_id"}` |
 | POST | /auth/login | 公开 | 登录，返回 `access_token` |
 | GET | /auth/me | 任意 | 当前用户信息 |
 

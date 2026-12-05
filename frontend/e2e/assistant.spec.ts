@@ -1,9 +1,12 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { expect, test } from '@playwright/test';
+import { signInWorkspace } from './workspace-account';
 
-test('访客用自带模型聊天、改名并查看本日额度', async ({page}, info) => {
+test('普通用户用自带模型聊天、改名并查看本日额度', async ({page, request}, info) => {
   expect(process.env.OPSPILOT_E2E_ISOLATED).toBe('1');
+  const auth = await signInWorkspace(request, 'byok_chat', 'byok-chat-123');
+  await page.addInitScript(value => sessionStorage.setItem('opspilot.auth', JSON.stringify(value)), auth);
   const credential = 'test-only-gateway-key';
   const platformBodies: string[] = [];
   const leakedKeyPaths: string[] = [];
@@ -35,7 +38,7 @@ test('访客用自带模型聊天、改名并查看本日额度', async ({page},
       expect(body.model).toBe('test-assistant');
       receivedSystem = body.messages[0]?.content || '';
       receivedUser = body.messages.at(-1)?.content || '';
-      const answer = 'OpsPilot 是网站维护工作台。';
+      const answer = 'OpsWarden 是网站维护工作台。';
       if (body.stream) {
         res.writeHead(200, {'Content-Type': 'text/event-stream'});
         res.write(`data: ${JSON.stringify({id: 'c1', object: 'chat.completion.chunk', choices: [{index: 0, delta: {role: 'assistant', content: answer}, finish_reason: null}]})}\n\n`);
@@ -54,12 +57,10 @@ test('访客用自带模型聊天、改名并查看本日额度', async ({page},
 
   try {
     await page.setViewportSize({width: 1440, height: 900});
-    await page.goto('/home');
-    await page.getByRole('button', {name: '访客直接进入', exact: true}).click();
-    await page.getByRole('button', {name: '智能维护助手', exact: true}).click();
+    await page.goto('/aiops/chat');
     await expect(page.getByLabel('给维护助手发消息')).toBeEnabled();
     await expect(page.locator('.plain-assistant-greeting .plain-assistant-avatar')).toBeVisible();
-    await expect(page.locator('.plain-assistant-intro')).toContainText('OpsPilot 智能维护助手');
+    await expect(page.getByRole('heading', {name: '有什么运维问题，交给我来排查'})).toBeVisible();
     await page.getByRole('button', {name: '模型设置', exact: true}).click();
     await expect(page.getByLabel('Base URL')).toHaveValue('https://api.deepseek.com');
     await expect(page.getByLabel('模型 ID')).toHaveValue('deepseek-flash');
@@ -74,16 +75,23 @@ test('访客用自带模型聊天、改名并查看本日额度', async ({page},
     await page.getByRole('button', {name: '使用自带模型', exact: true}).click();
     await page.getByLabel('给维护助手发消息').fill('介绍下本系统');
     await page.getByRole('button', {name: '发送', exact: true}).click();
-    await expect(page.getByRole('log', {name: '聊天记录'})).toContainText('OpsPilot 是网站维护工作台。');
+    await expect(page.getByRole('log', {name: '聊天记录'})).toContainText('OpsWarden 是网站维护工作台。', {timeout: 18000});
     expect(modelCalls).toBe(1);
-    expect(receivedSystem).toContain('OpsPilot');
+    expect(receivedSystem).toContain('OpsWarden');
     expect(receivedUser).toBe('介绍下本系统');
     expect(platformBodies.join(' ')).not.toContain(credential);
     expect(leakedKeyPaths).toEqual([]);
-    await page.getByRole('button', {name: /更多操作/}).click();
+    await expect(page).toHaveURL(/\/aiops\/chat\/[a-f0-9]+$/);
+    await page.getByRole('button', {name: '对话历史', exact: true}).click();
+    const history = page.getByRole('dialog', {name: '对话历史'});
+    await history.getByRole('button', {name: /更多操作/}).click();
     await page.getByRole('menuitem', {name: '重命名'}).click();
-    await page.getByLabel('对话名称').fill('HTTP 常见错误');
-    await page.getByRole('button', {name: '保存', exact: true}).click();
+    const rename = page.getByRole('dialog', {name: '重命名对话'});
+    await rename.getByLabel('对话名称').fill('HTTP 常见错误');
+    await rename.getByRole('button', {name: '保存', exact: true}).click();
+    await expect(rename).not.toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(history).not.toBeVisible();
     await expect(page.getByRole('heading', {name: 'HTTP 常见错误'})).toBeVisible();
     await page.reload();
     await expect(page.getByRole('heading', {name: 'HTTP 常见错误'})).toBeVisible();
@@ -91,8 +99,8 @@ test('访客用自带模型聊天、改名并查看本日额度', async ({page},
     await page.screenshot({path: info.outputPath('assistant-conversation.png')});
     await page.getByRole('button', {name: /^账号：/}).click();
     await page.getByRole('menuitem', {name: '今日用量'}).click();
-    await expect(page.getByRole('dialog', {name: '今日用量'})).toContainText('1 / 3');
-    await expect(page.getByRole('dialog', {name: '今日用量'})).toContainText('0 / 50,000');
+    await expect(page.getByRole('dialog', {name: '今日用量'})).toContainText('1 / 20');
+    await expect(page.getByRole('dialog', {name: '今日用量'})).toContainText('0 / 10,000,000');
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
@@ -100,11 +108,7 @@ test('访客用自带模型聊天、改名并查看本日额度', async ({page},
 
 test('在同一聊天内粘贴日志触发诊断卡片、确认方案并完成复测核对', async ({page, request}) => {
   expect(process.env.OPSPILOT_E2E_ISOLATED).toBe('1');
-  const reg = await request.post('/auth/register', {
-    data: {username: 'diag_chat_' + Date.now(), password: 'diag-pass-123'},
-  });
-  expect(reg.ok()).toBeTruthy();
-  const auth = await reg.json();
+  const auth = await signInWorkspace(request, 'diag_chat', 'diag-pass-123');
   await page.addInitScript(value => sessionStorage.setItem('opspilot.auth', JSON.stringify(value)), auth);
 
   let currentCase: Record<string, unknown> | null = null;

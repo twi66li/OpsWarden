@@ -17,7 +17,7 @@ function readInitialMode(): ThemeMode {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (saved === 'dark' || saved === 'light') return saved;
   } catch {
-    // 浏览器禁用存储时回退浅色模式
+    // 浏览器禁用存储时使用默认主题。
   }
   return 'light';
 }
@@ -27,14 +27,18 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', mode);
-    try {
-      localStorage.setItem(STORAGE_KEY, mode);
-    } catch {
-      // 忽略存储写入限制
-    }
   }, [mode]);
 
-  const toggle = () => setMode(prev => (prev === 'dark' ? 'light' : 'dark'));
+  const toggle = () =>
+    setMode(prev => {
+      const next: ThemeMode = prev === 'dark' ? 'light' : 'dark';
+      try {
+        localStorage.setItem(STORAGE_KEY, next);
+      } catch {
+        // 忽略存储写入限制
+      }
+      return next;
+    });
 
   return <ThemeContext.Provider value={{ mode, toggle }}>{children}</ThemeContext.Provider>;
 }

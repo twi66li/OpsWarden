@@ -167,6 +167,14 @@ def test_tool_chat_over_limit_is_refused(ledger_path):
     assert api.calls[-1]["status"] == "budget_refused"
 
 
+@pytest.mark.parametrize("guard", [2500], indirect=True)
+def test_tool_chat_reserves_the_requested_report_output_cap(ledger_path):
+    api = ChatAPI("key", UNREACHABLE, "test-model")
+    with pytest.raises(BudgetExceededError):
+        api.tool_turn([{"role": "user", "content": "报告"}], [], output_cap=3072)
+    assert api.calls[-1]["status"] == "budget_refused"
+
+
 @pytest.mark.parametrize("guard", [50], indirect=True)
 def test_rerank_over_limit_is_refused(ledger_path):
     api = RerankAPI("key", RERANK_URL, "test-model")

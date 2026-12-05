@@ -7,7 +7,9 @@ import InfoTip from './InfoTip';
 
 const statusText: Record<string, string> = {queued: '排队中', uploaded: '等待处理', parsing: '解析中', chunking: '切分中', indexing: '索引中', ready: '可检索', failed: '处理失败'};
 export default function Knowledge({onSource, canWrite, personal = false, initialId, opened}: {initialId?:string; opened?:(id:string)=>void; onSource: (hit: Hit) => void; canWrite: boolean; personal?: boolean}) {
-  const writable=canWrite&&!savedAuth()?.is_guest;
+  const guest=!!savedAuth()?.is_guest;
+  const writable=canWrite&&!guest;
+  const canUpload=canWrite&&(personal||!guest);
   const {message} = App.useApp();
   const [params,setParams]=useSearchParams();
   const [docs, setDocs] = useState<KnowledgeDoc[]>([]), [selected, setSelected] = useState<KnowledgeDoc | null>(null);
@@ -48,7 +50,7 @@ export default function Knowledge({onSource, canWrite, personal = false, initial
     void poll(); return () => {active = false; clearTimeout(timer);};
   }, [versionId, refresh, message]);
   function openUpload(update: boolean) {setUpdating(update); setFile(null); setParsed(null); setTitle(''); setModal(true);}
-  useEffect(()=>{if(writable&&params.get('upload')==='1'){setUpdating(false);setFile(null);setParsed(null);setTitle('');setModal(true);setParams(previous=>{const next=new URLSearchParams(previous);next.delete('upload');return next;},{replace:true});}},[params,writable,setParams]);
+  useEffect(()=>{if(canUpload&&params.get('upload')==='1'){setUpdating(false);setFile(null);setParsed(null);setTitle('');setModal(true);setParams(previous=>{const next=new URLSearchParams(previous);next.delete('upload');return next;},{replace:true});}},[params,canUpload,setParams]);
   async function submit() {
     if (!file) {message.warning('请先选择原文件'); return;}
     const body = new FormData(); body.set('file', file); body.set('title', title);
@@ -75,18 +77,18 @@ export default function Knowledge({onSource, canWrite, personal = false, initial
   return <div className="page-stack">
 
     <div className="page-title"><h2>{personal ? '我的网站手册' : '运维知识库'} <InfoTip label="手册使用说明">{personal ? '手册只属于你的个人空间，入库后在网站背景中关联；当前日志请在排障会话中脱敏提交。' : '管理手册、解析进度与有效版本，保留每次调查引用的来源。'}</InfoTip></h2>
-      <Space><Button onClick={() => refresh().catch(e => message.error(e.message))}>刷新</Button><Button type="primary" disabled={!writable} onClick={() => openUpload(false)}>上传文档</Button></Space>
+      <Space><Button onClick={() => refresh().catch(e => message.error(e.message))}>刷新</Button><Button type="primary" disabled={!canUpload} onClick={() => openUpload(false)}>上传文档</Button></Space>
     </div>
     <div className="knowledge-grid">
       <Card title={`文档 · ${total}`} className="document-list">
         {personal&&<><Input.Search aria-label="搜索私人手册" placeholder="搜索手册标题" onSearch={v=>{setQuery(v);setPage(1);}}/>
         {writable&&!!docs.length&&<Button className="section-gap" size="small" loading={actionBusy} disabled={!checked.length} onClick={retryChecked}>重试选中文档的最新失败版本</Button>}</>}
         {docs.length ? docs.map(doc => <div key={doc.id}>{personal&&writable&&<Checkbox aria-label={`选择手册：${doc.title}`} checked={checked.includes(doc.id)} onChange={e=>setChecked(previous=>e.target.checked?[...previous,doc.id]:previous.filter(id=>id!==doc.id))}/>}<button className={`document-item ${selected?.id === doc.id ? 'selected' : ''}`} key={doc.id} onClick={() => {setSelected(doc);opened?.(doc.id);}}>
-          <strong>{doc.title}</strong><span>{doc.source || '正文录入'}</span><small>{doc.chunk_count} 个有效片段</small>
-        </button></div>) : <Empty description={writable ? '上传第一份运维手册' : '访客只读模式暂不支持上传手册，登录个人账号后可上传维护手册'} />}
+          <strong>{doc.title}</strong><span>{doc.source || '正文录入'}</span><small>{doc.chunk_count} 个有效片段{guest&&(doc.owned?' · 我的上传':' · 演示资料')}</small>
+        </button></div>) : <Empty description={canUpload ? '上传第一份运维手册' : '暂无资料'} />}
         {personal&&total>10&&<Pagination simple current={page} total={total} pageSize={10} onChange={setPage}/>}
       </Card>
-      <Card title={selected?.title || '解析与切分预览'} extra={selected && <Space><Button disabled={!writable} onClick={() => openUpload(true)}>上传新版本</Button><Popconfirm title="将文档移出新检索？" description="历史引用及原文件保留。正在入库的文档需先等待完成。" onConfirm={remove} okText="确认移除" cancelText="取消"><Button danger disabled={!writable} loading={actionBusy}>删除文档</Button></Popconfirm></Space>}>
+      <Card title={selected?.title || '解析与切分预览'} extra={selected && <Space><Button disabled={!writable&&!(canUpload&&selected.owned)} onClick={() => openUpload(true)}>上传新版本</Button><Popconfirm title="将文档移出新检索？" description="历史引用及原文件保留。正在入库的文档需先等待完成。" onConfirm={remove} okText="确认移除" cancelText="取消"><Button danger disabled={!writable&&!(personal&&selected.owned)} loading={actionBusy}>删除文档</Button></Popconfirm></Space>}>
         {!selected ? <Empty description="选择左侧文档查看详情" /> : !versions.length ? <Alert type="info" title="此文档通过正文接口录入。上传新版本后可查看页码、切分与版本历史。" /> : <>
           <Space wrap className="version-bar"><span>版本</span><Select aria-label="知识版本" value={versionId} onChange={setVersionId} style={{minWidth: 230}}
             options={versions.map(v => ({value: v.id, label: `v${v.number} · ${statusText[v.status] || v.status}${v.active ? ' · 当前生效' : ''}`}))} />
@@ -114,8 +116,8 @@ export default function Knowledge({onSource, canWrite, personal = false, initial
     <Modal title={updating ? '上传文档新版本' : '上传运维文档'} open={modal} onCancel={() => setModal(false)} onOk={submit} confirmLoading={uploading} okText="开始入库" destroyOnHidden>
       {personal&&<Alert className="section-bottom" type="info" title="手册只属于你的个人空间。上传前请移除密码、令牌和无关个人信息；日志请在排障会话中脱敏后提交。"/>}
       <div className="form-field"><label htmlFor="knowledge-title">文档标题（可选）</label><Input id="knowledge-title" value={title} onChange={e => setTitle(e.target.value)} maxLength={200} /></div>
-      <div className="form-field"><label htmlFor="knowledge-file">原文件 · PDF / Markdown / TXT，最大10MB</label><input id="knowledge-file" type="file" accept=".pdf,.md,.txt" onChange={e => setFile(e.target.files?.[0] || null)} /></div>
-      <div className="form-field"><label htmlFor="knowledge-parsed">MinerU content_list.json（可选）</label><InfoTip label="PDF 解析说明">启用在线解析时，未附解析结果的 PDF 会发送给 MinerU。也可以附上本机生成的 content_list.json，使用已有解析结果。</InfoTip><input id="knowledge-parsed" type="file" accept=".json" onChange={e => setParsed(e.target.files?.[0] || null)} /></div>
+      <div className="form-field"><label htmlFor="knowledge-file">{guest?'PDF 原文件 · 每日 1 份，最多 20 页、10 MB':'原文件 · PDF / Markdown / TXT，最大10MB'}</label><input id="knowledge-file" type="file" accept={guest?'.pdf':'.pdf,.md,.txt'} onChange={e => setFile(e.target.files?.[0] || null)} /></div>
+      {!guest&&<div className="form-field"><label htmlFor="knowledge-parsed">MinerU content_list.json（可选）</label><InfoTip label="PDF 解析说明">启用在线解析时，未附解析结果的 PDF 会发送给 MinerU。也可以附上本机生成的 content_list.json，使用已有解析结果。</InfoTip><input id="knowledge-parsed" type="file" accept=".json" onChange={e => setParsed(e.target.files?.[0] || null)} /></div>}
 
     </Modal>
   </div>;

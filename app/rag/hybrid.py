@@ -104,21 +104,19 @@ class HybridRetriever:
         return f"{prefix}:{tenant_id}:{mode}:{top_k}:{reranker_tag}:{digest}"
 
     def retrieve(
-        self, db, tenant_id: str, query: str, mode: str = "hybrid", top_k: int | None = None, log: bool = True
+        self, db, tenant_id: str, query: str, mode: str = "hybrid", top_k: int | None = None, log: bool = True,
+        *, active_versions: dict | None = None,
     ) -> RetrievalResult:
         top_k = top_k or self.top_k
         start = time.perf_counter()
         result = RetrievalResult(mode=mode)
-        active_versions = (
-            {
+        if db is not None and active_versions is None:
+            active_versions = {
                 doc_id: version_id
                 for doc_id, version_id in db.query(Document.id, Document.active_version_id)
                 .filter_by(tenant_id=tenant_id, deleted_at=None)
                 .all()
             }
-            if db is not None
-            else None
-        )
 
         cache_key = None
         if self.cache is not None and active_versions is not None and self.cache_ttl > 0:
@@ -156,6 +154,8 @@ class HybridRetriever:
                 from app.rag.fusion import rrf_fuse
 
                 result.hits = rrf_fuse([result.dense_raw, result.bm25_raw], k=self.rrf_k, top_k=candidate_k)
+                for hit in result.hits:
+                    hit.extra["rrf_score"] = hit.score
 
             if self.reranker is not None and result.hits:
                 result.hits = self.reranker.rerank(query, list(result.hits), top_k=top_k)

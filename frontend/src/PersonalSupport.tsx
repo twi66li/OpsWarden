@@ -1,7 +1,8 @@
+import { Link } from 'react-router-dom';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, App, Button, Card, Checkbox, Collapse, Drawer, Empty, Input, Modal, Pagination, Select, Skeleton, Space, Tag } from 'antd';
 import { ArrowLeftOutlined, HistoryOutlined } from '@ant-design/icons';
-import { savedAuth, api, followChat, newRequestId, post, streamChat } from './api';
+import { savedAuth, api, formatTime, followChat, newRequestId, post, streamChat } from './api';
 import type { AgentEvent, ChatMessage, EvidencePreview, Hit, PageData, PersonalCase, SessionHistory, Site, SupportEntry, Workflow } from './types';
 import { caseStates as states, verdictLabels as verdicts, workflowNames } from './supportTypes';
 import StatusTag from './StatusTag';
@@ -45,10 +46,39 @@ export default function PersonalSupport({entry, onSource, onKnowledge, onIssues,
   }, [casePage]);
   useEffect(() => {refresh().catch(e => message.error(e.message));}, [refresh, message]);
   useEffect(() => () => controller.current?.abort(), []);
-  useEffect(() => {if(entry?.question)request.current={id:'',signature:''};if (entry?.caseId) {if(entry.caseId!==current?.id)void load(entry.caseId);else if(entry.question){setQuestion(entry.question);setWorkflow(entry.workflow||'auto');}} else {fresh(); setSiteId(entry?.siteId); setWorkflow(entry?.workflow || 'auto'); setQuestion(entry?.question || '');}}, [entry]);
+  useEffect(() => {if(entry?.question)request.current={id:'',signature:''};if (entry?.caseId) {if(entry.caseId!==current?.id)void load(entry.caseId);else if(entry.question){setQuestion(entry.question);setWorkflow(entry.workflow||'auto');}} else {fresh(); setSiteId(entry?.siteId); setWorkflow(entry?.workflow || 'auto'); setQuestion(entry?.question || ''); if(entry?.pasteLogs && !guest)openEvidence('initial');}}, [entry]);
   useEffect(()=>{const line=evidenceLine.current,pre=line?.parentElement;if(evidencePanelOpen&&line&&pre){pre.scrollTop=line.offsetTop-24;line.focus({preventScroll:true});}},[evidenceFocus,evidencePanelOpen]);
-  useEffect(()=>{if(!cancelling&&!waitingRun)return;const timer=setInterval(()=>{if(run.current)api<{status:string}>(`/api/agent/runs/${run.current}`).then(r=>{if(!['running','cancel_requested'].includes(r.status)){setCancelling(false);setWaitingRun(false);setPhase(['completed','answered'].includes(r.status)?'分析已完成':'运行已结束，已有证据保留');if(current)void load(current.id);}}).catch(()=>{});},1500);return()=>clearInterval(timer);},[cancelling,waitingRun,current?.id]);
-  async function stop() {if(!run.current)return;setCancelling(true);setPhase('正在停止，请等待当前请求收尾');try{await post(`/api/agent/runs/${run.current}/cancel`);controller.current?.abort();}catch(e){setCancelling(false);message.error((e as Error).message);}}
+  useEffect(() => {
+    if (!cancelling && !waitingRun) return;
+    const timer = setInterval(() => {
+      const runId = run.current;
+      if (!runId) return;
+      void api<{status:string}>(`/api/agent/runs/${runId}`).then(({status}) => {
+        if (run.current !== runId || ['running','cancel_requested'].includes(status)) return;
+        setCancelling(false);
+        setWaitingRun(false);
+        setPhase(['completed','answered'].includes(status) ? '分析已完成' : '运行已结束，已有证据保留');
+        if (current) void load(current.id);
+      }).catch(() => {});
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [cancelling, waitingRun, current?.id]);
+  async function stop() {
+    const runId = run.current, subscription = controller.current;
+    if (!runId) return;
+    setCancelling(true);
+    setPhase('正在停止，请等待当前请求收尾');
+    try {
+      await post(`/api/agent/runs/${runId}/cancel`);
+      if (controller.current !== subscription) return;
+      subscription?.abort();
+      setDraft('');
+    } catch (error) {
+      if (controller.current !== subscription) return;
+      setCancelling(false);
+      message.error((error as Error).message);
+    }
+  }
   async function load(id: string) {
     controller.current?.abort();
     const subscription = new AbortController();
@@ -195,7 +225,8 @@ export default function PersonalSupport({entry, onSource, onKnowledge, onIssues,
         setCurrent(await api<PersonalCase>(path));
         message.success('已记录你确认的实际结局');
       }else{
-        setCurrent(await post<PersonalCase>(path + '/save', {solution, user_confirmed: confirmed}));
+        await post(path + '/save', {solution, user_confirmed: confirmed});
+        setCurrent(await api<PersonalCase>(path));
         message.success('已保存，下次排查同一网站时可检索此案例。');
       }
       setRecordAction(null);await refresh();
@@ -205,7 +236,8 @@ export default function PersonalSupport({entry, onSource, onKnowledge, onIssues,
     if (!current) return;
     setActionBusy(true);
     try {
-      setCurrent(await post<PersonalCase>(`/api/support/cases/${current.id}/track`));
+      await post(`/api/support/cases/${current.id}/track`);
+      setCurrent(await api<PersonalCase>(`/api/support/cases/${current.id}`));
       message.success('已保存到问题中心');
       window.dispatchEvent(new Event('opspilot:workspace-changed'));
     } catch(error) {message.error((error as Error).message);}
@@ -217,7 +249,7 @@ export default function PersonalSupport({entry, onSource, onKnowledge, onIssues,
   const readOnly = guest || !!current?.archived || current?.status === 'user_resolved';
   const running = busy || waitingRun || cancelling;
   const lastAssistant = messages.map(m=>m.role).lastIndexOf('assistant');
-  const renderMessages = () => messages.map((m,i)=>i===lastAssistant && report?.summary && m.content.trim().startsWith(report.summary.trim()) ? null : <article className={`support-message ${m.role}`} key={i}>{m.role!=='user'&&<span className="support-avatar" aria-label="OpsPilot">OP</span>}<div className="support-bubble"><div className="message-body">{m.content}</div></div></article>);
+  const renderMessages = () => messages.map((m,i)=>i===lastAssistant && report?.summary && m.content.trim().startsWith(report.summary.trim()) ? null : <article className={`support-message ${m.role}`} key={i}>{m.role!=='user'&&<span className="support-avatar" aria-label="OpsWarden">OP</span>}<div className="support-bubble"><div className="message-body">{m.content}</div></div></article>);
   const sampleChecks = current?.sample_checks || report?.program_checks;
   const verification = sampleChecks?.verification || report?.verification;
   const resultReady = verification?.verdict === 'sample_recovered';
@@ -226,10 +258,17 @@ export default function PersonalSupport({entry, onSource, onKnowledge, onIssues,
   const probeEvidenceSaved = latestEvidence?.source_kind === 'scheduled_http_probe' && current?.status === 'evidence_submitted';
   const needsPlanConfirmation = report?.workflow !== 'review' && !!report?.steps.length
     && current?.status !== 'needs_information' && (!planConfirmed || current?.plan?.revision !== current?.revision);
+  const recovery = current?.recovery;
+  const ReportContainer = recovery ? 'details' : 'section';
+  const retryEvidence = !!latestEvidence && !report;
   const primaryAction = resultReady ? {label:'确认已解决', run:()=>{setSolution(current?.solution || '');setConfirmed(false);setRecordAction('resolve');}}
     : checkResultSaved ? {label:'核对新结果',run:()=>void send('请核对新样本，说明原问题是否仍出现及缺少的证据。','review')}
     : probeEvidenceSaved ? {label:'分析巡检异常',run:()=>void send('请分析这次定时 HTTP 巡检的异常证据，列出需要核实的原因。','diagnose')}
     : needsPlanConfirmation ? {label:'确认检查方案',run:()=>void confirmPlan()}
+    : retryEvidence ? {label:'用已有证据分析',run:()=>{
+      request.current={id:'',signature:''};
+      void send('请根据已保存的证据分析当前问题，并给出下一步检查。','diagnose');
+    }}
     : {label:'补充证据',run:()=>openEvidence()};
   const issueStatus = current?.status === 'sample_recovered' && !resultReady ? 'awaiting_results' : current?.status;
   useEffect(()=>{const node=conversation.current;if(node&&!issueDetail&&(node.scrollHeight-node.scrollTop-node.clientHeight<140||messages.length<=2))node.scrollTop=node.scrollHeight;},[messages,draft,phase,report,issueDetail]);
@@ -256,11 +295,11 @@ export default function PersonalSupport({entry, onSource, onKnowledge, onIssues,
         {loadingCase&&<Card className="section-bottom"><Skeleton active paragraph={{rows:5}}/></Card>}
         {issueDetail && current && <section className="issue-overview" aria-label="处理进度">
           <div className="issue-overview-main">
-            <Space wrap size="small"><StatusTag status={issueStatus || 'investigating'}/>{current.archived && <Tag>已归档</Tag>}{current.profile?.name && <span>{current.profile.name}</span>}{current.problem?.endpoint && <code>{current.problem.endpoint}</code>}{current.evidence?.some(item=>item.source_kind==='scheduled_http_probe')&&<Tag>定时 HTTP 巡检</Tag>}</Space>
-            <p>{(resultReady || report?.workflow==='review') && verification ? verification.reason : report?.summary || current.problem?.symptom || '补充日志后可以进行排查'}</p>
+            <Space wrap size="small">{recovery?<Tag color="success">服务已恢复</Tag>:<StatusTag status={issueStatus || 'investigating'}/>}{current.archived && <Tag>已归档</Tag>}{current.profile?.name && <span>{current.profile.name}</span>}{current.problem?.endpoint && <code>{current.problem.endpoint}</code>}{current.evidence?.some(item=>item.source_kind==='scheduled_http_probe')&&<Tag>定时 HTTP 巡检</Tag>}{current.evidence?.some(item=>item.source_kind==='webhook_alert')&&<Tag>Webhook 告警</Tag>}</Space>
+            <p>{recovery ? `${recovery.verified?'处置复测通过':'监控已恢复'}${recovery.at?' · '+formatTime(recovery.at):''} · ${current.status==='user_resolved'?'问题已确认解决':'可继续复盘根因'}` : (resultReady || report?.workflow==='review') && verification ? verification.reason : report?.summary || current.problem?.symptom || (retryEvidence?'已保存现场证据，可直接开始分析。':'补充日志后可以进行排查')}</p>
             {running && phase && <small role="status">{phase}</small>}
           </div>
-          {!readOnly && <Button type="primary" disabled={running || actionBusy} onClick={primaryAction.run}>{primaryAction.label}</Button>}
+          {recovery ? <Link to={'/managed?incident='+recovery.incident_id}>{recovery.verified?'查看复测':'查看恢复记录'}</Link> : !readOnly && <Button type="primary" disabled={running || actionBusy} onClick={primaryAction.run}>{primaryAction.label}</Button>}
         </section>}
         {issueDetail && current && !guest && <HandoffEditor key={current.id} record={current} changed={handoff=>setCurrent(previous=>previous?.id===current.id?{...previous,handoff}:previous)}/>}
         {loadError&&<Alert type="error" title="无法打开这条维护记录" description={loadError}/>}
@@ -272,7 +311,8 @@ export default function PersonalSupport({entry, onSource, onKnowledge, onIssues,
         <div className="support-report-flow">
       {report && !problemFlow && <section className="support-answer" aria-label={workflowNames[report.workflow || 'consult']}><div className="message-body">{report.summary}</div></section>}
       {!!current?.related_cases?.length && <Card title="查到的历史处理记录">{current.related_cases.map(c=><Card size="small" className="section-bottom" key={c.session_id}><Space wrap><StatusTag status={c.outcome}/>{c.archived && <Tag>已归档</Tag>}</Space><p>{c.solution}</p><Button onClick={()=>load(c.session_id)}>查看这次问题的证据与处理过程</Button></Card>)}</Card>}
-      {report && problemFlow && <>
+      {report && problemFlow && <ReportContainer key={current?.id} className="case-analysis-history">
+        {recovery&&<summary>查看此前的诊断与检查方案</summary>}
         {current && <ResultCard record={current} hits={hits} showSummary={!issueDetail} disabled={running || actionBusy || readOnly} confirmPlan={confirmPlan} onSource={onSource} onEvidence={(id,start,end)=>{setEvidenceFocus({id,start,end});setEvidenceKeys([id]);setEvidencePanelOpen(true);}}/>}
         {current?.plan && <PlanChecklist record={current} disabled={running || actionBusy || readOnly} changed={setCurrent} evidence={index => openEvidence('check_result',index)} />}
         <Card title="处理结果核对">
@@ -282,8 +322,8 @@ export default function PersonalSupport({entry, onSource, onKnowledge, onIssues,
               :<Button onClick={()=>onIssues(current?.id)}>在问题中心打开</Button>)}
           <Button disabled={running || actionBusy || readOnly} onClick={() => {setSolution(current?.solution || '');setConfirmed(false);setRecordAction('archive');}}>归档当前记录</Button></Space>
         </Card>
-      </>}
-      {!report && messages.length > 0 && !busy && <Alert type="info" title="未获得有效的新报告，可补充准确报错后重试；已有记录不会自动表示问题已解决。" />}
+      </ReportContainer>}
+      {!report && messages.length > 0 && !busy && <Alert type="info" title={retryEvidence?"本次未生成报告，现场证据已保留。":"本次未生成报告，可补充报错信息后重试。"} />}
 
           {(phase||current)&&<ProcessFold phase={phase} failed={failed} events={events} startedAt={startedAt} updatedAt={updated} cancelling={cancelling} action={!running&&lastQuestion?<Button type="text" size="small" disabled={readOnly||!!loadError||actionBusy} onClick={()=>{request.current={id:'',signature:''};setQuestion(lastQuestion);}}>{failed?'重试本次问题':'重新分析此问题'}</Button>:undefined}>
             {current&&<MaintenanceTimeline caseId={current.id} revision={current.updated_at || current.revision} severity={current.severity} labels={current.labels}/>}
@@ -291,7 +331,7 @@ export default function PersonalSupport({entry, onSource, onKnowledge, onIssues,
         </div>
       </div>
       <div className="support-composer">
-        <div className="support-composer-box"><Input.TextArea aria-label="网站排障问题" disabled={readOnly||!!loadError} placeholder="描述异常现象，或点「补充证据」提交日志自动脱敏后分析" value={question} maxLength={6000} autoSize={{minRows:2,maxRows:5}} onChange={e=>setQuestion(e.target.value)} onKeyDown={e=>{if(e.ctrlKey&&e.key==='Enter')void send();}}/>
+        <div className="support-composer-box"><Input.TextArea aria-label="网站排障问题" disabled={readOnly||!!loadError||cancelling||waitingRun||loadingCase} placeholder="描述异常现象，或点「补充证据」提交日志自动脱敏后分析" value={question} maxLength={6000} autoSize={{minRows:2,maxRows:5}} onChange={e=>setQuestion(e.target.value)} onKeyDown={e=>{if(e.ctrlKey&&e.key==='Enter')void send();}}/>
           <div className="support-composer-tools"><div className="support-input-actions"><Button size="small" disabled={running||actionBusy||(!guest&&readOnly)||!!loadError} onClick={()=>guest?message.info('登录个人账号后可上传日志并排查'):openEvidence()}>补充证据</Button></div>
             {running&&!loadingCase?<Button danger disabled={!run.current||cancelling} onClick={stop}>停止生成</Button>:<Button type="primary" disabled={!question.trim()||actionBusy||readOnly||!!loadError||loadingCase} onClick={()=>void send()}>发送</Button>}
           </div>

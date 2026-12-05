@@ -168,6 +168,7 @@ class OpenAIChatLLM(BaseLLM):
         skip_budget: bool = False,
         allow_model_switch: bool = True,
         follow_redirects: bool = True,
+        require_public_ip: bool = False,
     ):
         from app.services.model_api import ChatAPI
 
@@ -178,6 +179,7 @@ class OpenAIChatLLM(BaseLLM):
             skip_budget=skip_budget,
             allow_model_switch=allow_model_switch,
             follow_redirects=follow_redirects,
+            require_public_ip=require_public_ip,
         )
         self.model = model
         self.strict = strict

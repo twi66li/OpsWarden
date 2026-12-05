@@ -9,7 +9,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.auth.deps import AuthUser, get_current_user, require_roles
+from app.auth.deps import AuthUser, get_current_user, require_workspace_user
 from app.config import get_settings
 from app.db.base import SessionLocal, get_db
 from app.db.models import RemediationRequest, SupportCase
@@ -62,7 +62,8 @@ def _serialize(row, user: AuthUser | None = None):
 
 
 def _require_enabled(user):
-    if not get_settings().drill_remediation_enabled:
+    settings = get_settings()
+    if settings.app_env == "production" or not settings.drill_remediation_enabled:
         raise HTTPException(503, "当前环境尚未启用演练修复")
     if user.tenant_id != "default":
         raise HTTPException(404, "本租户没有配置演练修复目标")
@@ -71,7 +72,7 @@ def _require_enabled(user):
 @router.get("/actions")
 def actions(user: AuthUser = Depends(get_current_user)):
     settings = get_settings()
-    enabled = settings.drill_remediation_enabled and user.tenant_id == "default"
+    enabled = settings.app_env != "production" and settings.drill_remediation_enabled and user.tenant_id == "default"
     return {
         "enabled": enabled,
         "actions": [{"id": remediation_service.ACTION, "label": remediation_service.action_label(settings.drill_service),
@@ -81,7 +82,7 @@ def actions(user: AuthUser = Depends(get_current_user)):
 
 
 @router.get("")
-def list_requests(user: AuthUser = Depends(require_roles("admin", "engineer"))):
+def list_requests(user: AuthUser = Depends(require_workspace_user)):
     if not get_settings().drill_enabled:
         raise HTTPException(404, "当前环境未开放故障演练")
     with SessionLocal() as db:
@@ -95,7 +96,7 @@ def list_requests(user: AuthUser = Depends(require_roles("admin", "engineer"))):
 
 
 @router.post("", status_code=201)
-def create_request(body: RemediationIn, user: AuthUser = Depends(require_roles("admin", "engineer")),
+def create_request(body: RemediationIn, user: AuthUser = Depends(require_workspace_user),
                    db: Session = Depends(get_db)):
     _require_enabled(user)
     run = run_service.get_run(db, user.tenant_id, body.run_id, user.user_id)
@@ -115,7 +116,7 @@ def create_request(body: RemediationIn, user: AuthUser = Depends(require_roles("
 
 
 @router.post("/{request_id}/decide")
-def decide(request_id: str, body: DecisionIn, user: AuthUser = Depends(require_roles("admin", "engineer")),
+def decide(request_id: str, body: DecisionIn, user: AuthUser = Depends(require_workspace_user),
            db: Session = Depends(get_db)):
     _require_enabled(user)
     row = db.query(RemediationRequest).filter_by(id=request_id, tenant_id=user.tenant_id).first()
