@@ -204,6 +204,7 @@ class ChatAPI:
     _allow_model_switch: bool = True
     _follow_redirects: bool = True
     _trust_env: bool = True
+    _deepseek_non_thinking: bool = False
 
     def __init__(
         self,
@@ -236,6 +237,7 @@ class ChatAPI:
 
         host = (urlsplit(base_url or "").hostname or "").lower().strip("[]")
         self._trust_env = host not in ("localhost", "127.0.0.1", "::1")
+        self._deepseek_non_thinking = host == "api.deepseek.com" and not skip_budget
         if not follow_redirects:
             from app.services.custom_model import make_byok_http_client
 
@@ -251,6 +253,8 @@ class ChatAPI:
         self._quota_exhausted = set()
 
     def _completion(self, on_chunk=None, **params):
+        if self._deepseek_non_thinking:
+            params["extra_body"] = {**params.get("extra_body", {}), "thinking": {"type": "disabled"}}
         if on_chunk is not None:
             params["stream"] = True
             if not self._skip_budget:

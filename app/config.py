@@ -145,6 +145,8 @@ class Settings(BaseSettings):
     model_strict: bool = False  # 真实评测失败直接报错，不回退 Mock
     openai_api_key: str = ""
     openai_base_url: str = "https://api.openai.com/v1"
+    chat_api_key: SecretStr = SecretStr("")
+    chat_base_url: str = ""
     chat_model: str = "qwen3.8-max"
     chat_model_candidates: list[str] = []
     chat_model_expirations: dict[str, str] = {}
@@ -215,6 +217,12 @@ class Settings(BaseSettings):
     def drill_mcp_enabled(self) -> bool:
         return self.drill_enabled and self.mcp_enabled
 
+    @property
+    def chat_api_credentials(self) -> tuple[str, str]:
+        if api_key := self.chat_api_key.get_secret_value():
+            return api_key, self.chat_base_url
+        return self.openai_api_key, self.openai_base_url
+
     @model_validator(mode="after")
     def validate_connection_budget(self):
         budget = calculate_db_connection_budget(self)
@@ -236,6 +244,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def production_security(self):
+        if bool(self.chat_api_key.get_secret_value()) != bool(self.chat_base_url):
+            raise ValueError("CHAT_API_KEY 与 CHAT_BASE_URL 需要同时配置")
         if self.app_env == "production":
             if self.jwt_secret == "dev-secret-change-me" or len(self.jwt_secret) < 32:
                 raise ValueError("生产环境 JWT_SECRET 必须使用至少32字符的独立随机密钥")

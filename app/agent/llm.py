@@ -286,8 +286,9 @@ class OpenAIChatLLM(BaseLLM):
 
 
 def get_llm(settings):
-    if settings.llm_provider == "openai" and settings.openai_api_key:
-        return OpenAIChatLLM(settings.openai_api_key, settings.openai_base_url, settings.chat_model, getattr(settings, "model_strict", False))
+    api_key, base_url = settings.chat_api_credentials
+    if settings.llm_provider == "openai" and api_key:
+        return OpenAIChatLLM(api_key, base_url, settings.chat_model, getattr(settings, "model_strict", False))
     if getattr(settings, "model_strict", False):
         raise ValueError("真实评测必须配置对话模型和密钥")
     return MockLLM()

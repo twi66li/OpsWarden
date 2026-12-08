@@ -91,7 +91,8 @@ def get_workspace_capabilities(db, user):
         )
         .first()
     )
-    configured = settings.llm_provider == "openai" and bool(settings.openai_api_key)
+    api_key, _ = settings.chat_api_credentials
+    configured = settings.llm_provider == "openai" and bool(api_key)
     knowledge_ready = checks.get("database") == "ok" and checks.get("vector_store") in ("ok", "memory")
     items = [
         {
