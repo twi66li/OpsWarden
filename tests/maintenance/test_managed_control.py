@@ -36,7 +36,8 @@ def make_incident(site_id, kind="fixture"):
         return site.tenant_id, site.user_id, incident.id
 
 
-def test_emergency_stop_hard_blocks_approval_and_dispatch(client):
+def test_emergency_stop_hard_blocks_approval_and_dispatch(client, monkeypatch):
+    monkeypatch.setattr(managed_approval, "_pending", lambda: [])
     owner, site = make_site(client, "control-owner")
     outsider, _ = make_site(client, "control-outsider")
     guest = login_guest(client)

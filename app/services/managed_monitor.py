@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 
-from app.api.router_node import node_events, online_key
+from app.api.router_node import drain_node_events, online_key
 from app.api.schemas import ChatIn
 from app.auth.deps import USER_ROLE, AuthUser
 from app.db.base import SessionLocal
@@ -41,6 +41,7 @@ CLASSIFICATIONS = {"application": "站点 HTTP 异常，Agent 在线",
                    "unreachable": "HTTP 与 Agent 均失联，需核查主机或网络",
                    "agent_offline": "站点 HTTP 正常，Agent 离线", "rule": "站点规则告警"}
 PROBE_PERIOD = 5
+REPORT_PERIOD = 60
 AGGREGATION_SECONDS = 60
 
 
@@ -327,8 +328,14 @@ async def _advance(container, item):
     await asyncio.to_thread(_finish_analysis, incident_id, summary)
 
 
+async def _begin_window(container, key, ttl):
+    return not container.settings.needs_wss_relay or await asyncio.to_thread(container.cache.begin_window, key, ttl)
+
+
 async def _poll_site(container, site_id, url, slots):
     async with slots:
+        if not await _begin_window(container, f"opspilot:monitor:probe:{site_id}", PROBE_PERIOD - 1):
+            return
         try:
             result = await asyncio.to_thread(probe_url, url)
         except (ValueError, OSError):
@@ -374,13 +381,13 @@ async def refresh_topology(site_id):
 async def run_monitor(container):
     from app.services.managed_approval import process_pending, reconcile_interrupted
 
-    await asyncio.to_thread(reconcile_interrupted)
+    if not container.settings.needs_wss_relay:
+        await asyncio.to_thread(reconcile_interrupted)
     slots = asyncio.Semaphore(8)
     next_report_check = 0.0
     while True:
         try:
-            while not node_events.empty():
-                tenant_id, site_id, event = node_events.get_nowait()
+            async for tenant_id, site_id, event in drain_node_events(container.cache):
                 value = json.dumps({"event": event, "received_at": time.time()})
                 await asyncio.to_thread(container.cache.append_recent, _agg_key(site_id), value, AGGREGATION_SECONDS)
                 await asyncio.to_thread(_record_node_event, tenant_id, site_id, event)
@@ -388,13 +395,15 @@ async def run_monitor(container):
             await asyncio.gather(*(_poll_site(container, site_id, url, slots) for site_id, url in sites))
             for item in await asyncio.to_thread(_sites_with_work):
                 try:
-                    await _advance(container, item)
+                    if await _begin_window(container, f"opspilot:monitor:incident:{item[0]}", PROBE_PERIOD - 1):
+                        await _advance(container, item)
                 except Exception as exc:
                     logger.warning("managed_incident_processing_failed incident_id=%s type=%s", item[0], type(exc).__name__)
             await process_pending(container)
             if time.monotonic() >= next_report_check:
-                next_report_check = time.monotonic() + 60
-                await asyncio.to_thread(run_due_reports)
+                next_report_check = time.monotonic() + REPORT_PERIOD
+                if await _begin_window(container, "opspilot:monitor:reports", REPORT_PERIOD - 1):
+                    await asyncio.to_thread(run_due_reports)
         except Exception as exc:
             logger.warning("managed_monitor_tick_failed type=%s", type(exc).__name__)
         await asyncio.sleep(PROBE_PERIOD)

@@ -672,7 +672,8 @@ def stop_worker():
 
 def enqueue(version_id: str, container, *, idempotency_key: str | None = None, session_factory=None) -> str | None:
     """幂等将文档版本放入数据库入库队列；已 ready 或已有有效租约的版本不会重复重置。"""
-    if _worker is None:
+    api_only = getattr(getattr(container, "settings", None), "runtime_role", "all") == "api"
+    if _worker is None and not api_only:
         raise RuntimeError("入库工作线程尚未启动")
     factory = _resolve_session_factory(session_factory)
 
@@ -725,7 +726,7 @@ def enqueue(version_id: str, container, *, idempotency_key: str | None = None, s
     target_id, should_wake = run_with_sqlite_retry(_enqueue)
     if target_id is None:
         return None
-    if should_wake:
+    if should_wake and not api_only:
         runtime = _current_runtime()
         if runtime is not None:
             runtime.wake_event.set()

@@ -505,8 +505,8 @@ def _activate_byok_run(container, factory, run_id: str, tenant_id: str, config) 
 
 
 def enqueue(container, user, body, *, idempotency_key: str | None = None, custom_model=None):
-
-    if _worker is None:
+    api_only = getattr(getattr(container, "settings", None), "runtime_role", "all") == "api"
+    if _worker is None and not api_only:
         raise HTTPException(503, "调查后台尚未就绪")
     factory = _resolve_session_factory()
 
@@ -531,7 +531,7 @@ def enqueue(container, user, body, *, idempotency_key: str | None = None, custom
             run_id = _validate_existing(existing)
             if existing.data.get("byok_pending"):
                 _activate_byok_run(container, factory, run_id, user.tenant_id, custom_model)
-            runtime = _current_runtime()
+            runtime = None if api_only else _current_runtime()
             if runtime is not None:
                 runtime.wake_event.set()
                 _dispatch_available(runtime)
@@ -567,6 +567,8 @@ def enqueue(container, user, body, *, idempotency_key: str | None = None, custom
     if byok_pending:
         _activate_byok_run(container, factory, run_id, user.tenant_id, custom_model)
 
+    if api_only:
+        return run_id
     runtime = _current_runtime()
     if runtime is not None:
         runtime.wake_event.set()

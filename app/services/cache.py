@@ -121,7 +121,9 @@ _cache_instance = None
 def get_cache(settings=None):
     """Redis 不可达时回退进程内缓存。严格模式直接报错，以便核对实际后端。"""
     global _cache_instance
-    if _cache_instance is None:
+    if _cache_instance is None or (
+        isinstance(_cache_instance, InMemoryCache) and getattr(settings, "runtime_role", "all") != "all"
+    ):
         if settings is None:
             from app.config import get_settings
 
@@ -131,6 +133,7 @@ def get_cache(settings=None):
             logger.info("Redis 缓存已连接")
         except Exception as exc:
             if (getattr(settings, "model_strict", False) or getattr(settings, "multi_replica_enabled", False)
+                    or getattr(settings, "runtime_role", "all") != "all"
                     or getattr(settings, "app_env", "development") == "production"):
                 raise RuntimeError("当前部署要求 Redis 可用") from exc
             logger.warning("Redis 不可达(%s)，使用进程内缓存", exc)

@@ -96,6 +96,7 @@ class Settings(BaseSettings):
     db_max_connections: int = 30
     db_replica_budget: int = 2
     multi_replica_enabled: bool = False
+    runtime_role: Literal["all", "api", "worker"] = "all"
     db_admin_reserved_connections: int = 6
     db_pool_size: int = 5
     db_max_overflow: int = 3
@@ -223,10 +224,14 @@ class Settings(BaseSettings):
             return api_key, self.chat_base_url
         return self.openai_api_key, self.openai_base_url
 
+    @property
+    def needs_wss_relay(self) -> bool:
+        return self.multi_replica_enabled or self.runtime_role != "all"
+
     @model_validator(mode="after")
     def validate_connection_budget(self):
         budget = calculate_db_connection_budget(self)
-        if self.multi_replica_enabled:
+        if self.multi_replica_enabled or (self.app_env == "production" and self.runtime_role != "all"):
             if not self.database_url.startswith("postgresql") or self.vector_store_backend != "milvus":
                 raise ValueError("多副本需要共享 PostgreSQL 和 Milvus")
             if budget.app_pool_max < 2:

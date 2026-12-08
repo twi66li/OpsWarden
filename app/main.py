@@ -1,6 +1,5 @@
 """FastAPI 应用入口：uvicorn app.main:app --reload"""
 
-import asyncio
 import logging
 import time
 import uuid
@@ -42,39 +41,33 @@ configure_logging()
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     from app.container import get_container, reset_container
-    from app.services import background_runs, website_monitor
+    from app.executor.wss import executor
+    from app.worker import background_services
 
-    managed_tasks = []
+    settings = get_settings()
+    if settings.runtime_role == "worker":
+        raise RuntimeError("Worker 角色请使用 python -m app.worker 启动")
     try:
-        init_db()
-        lock = postgres_lock("opspilot:bootstrap") if get_settings().multi_replica_enabled else nullcontext()
-        with lock:
-            bootstrap()
-        from app.services.ingestion_service import start_worker
-
-        start_worker()
-        container = get_container()
-        background_runs.start_worker(container)
-        website_monitor.start_worker(container)
-        from app.services.incident_notifications import run_notifications
-        from app.services.managed_monitor import run_monitor
-        from app.services.site_automation import run_operations
-        from app.services.site_history import collect_forever
-
-        managed_tasks = [asyncio.create_task(run_monitor(container)),
-                         asyncio.create_task(run_notifications(container.settings)),
-                         asyncio.create_task(collect_forever()), asyncio.create_task(run_operations())]
-        yield
+        initialize_runtime(settings)
+        if settings.needs_wss_relay:
+            await executor.start_relay(settings.redis_url, consume=True, required=settings.needs_wss_relay)
+        if settings.runtime_role == "all":
+            async with background_services(get_container()):
+                yield
+        else:
+            yield
     finally:
-        for task in managed_tasks:
-            task.cancel()
-        await asyncio.gather(*managed_tasks, return_exceptions=True)
-        from app.services.ingestion_service import stop_worker
+        try:
+            await executor.stop_relay()
+        finally:
+            reset_container()
 
-        website_monitor.stop_worker()
-        background_runs.stop_worker()
-        stop_worker()
-        reset_container()
+
+def initialize_runtime(settings):
+    init_db()
+    lock = postgres_lock("opspilot:bootstrap") if settings.needs_wss_relay else nullcontext()
+    with lock:
+        bootstrap()
 
 
 def bootstrap() -> None:
@@ -86,7 +79,7 @@ def bootstrap() -> None:
             db.commit()
         from app.db.models import AgentRun
 
-        if not settings.multi_replica_enabled:
+        if not settings.needs_wss_relay:
             db.query(AgentRun).filter(
                 AgentRun.status.in_(["running", "cancel_requested"]),
                 AgentRun.data["background"].as_boolean().is_not(True),

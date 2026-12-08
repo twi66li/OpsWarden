@@ -4,20 +4,59 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 from typing import Literal
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import update
+from redis.exceptions import RedisError
+from sqlalchemy import or_, update
 
 from app.db.base import SessionLocal
 from app.db.models import WebsiteProfile, _now
 from app.executor.wss import NodeConnection, executor
-from app.services.cache import get_cache
+from app.services.cache import RedisCache, get_cache
 
 router = APIRouter()
 ONLINE_TTL = 30
-node_events: asyncio.Queue = asyncio.Queue(maxsize=256)
+_EVENTS_KEY = "opspilot:agent:events"
+_EVENTS_LIMIT = 1024
+_local_node_events: asyncio.Queue = asyncio.Queue(maxsize=256)
+logger = logging.getLogger(__name__)
+
+
+def _push_node_event(cache, entry):
+    pipe = cache.client.pipeline()
+    pipe.lpush(_EVENTS_KEY, json.dumps(entry))
+    pipe.ltrim(_EVENTS_KEY, 0, _EVENTS_LIMIT - 1)
+    pipe.execute()
+
+
+async def enqueue_node_event(cache, tenant_id, site_id, event):
+    entry = (tenant_id, site_id, event)
+    if isinstance(cache, RedisCache):
+        try:
+            await asyncio.to_thread(_push_node_event, cache, entry)
+            return
+        except RedisError:
+            logger.warning("node_event_redis_enqueue_failed")
+    if not _local_node_events.full():
+        _local_node_events.put_nowait(entry)
+
+
+async def drain_node_events(cache):
+    if isinstance(cache, RedisCache):
+        for _ in range(_EVENTS_LIMIT):
+            try:
+                entry = await asyncio.to_thread(cache.client.rpop, _EVENTS_KEY)
+            except RedisError:
+                logger.warning("node_event_redis_drain_failed")
+                break
+            if entry is None:
+                break
+            yield tuple(json.loads(entry))
+    while not _local_node_events.empty():
+        yield _local_node_events.get_nowait()
 
 
 class ContainerState(BaseModel):
@@ -68,13 +107,16 @@ def _heartbeat(site_id, digest, heartbeat):
             record_metrics(db, site_id, heartbeat.metrics, current)
             get_cache().set(online_key(site_id), heartbeat.model_dump_json(), ttl=ONLINE_TTL)
         db.commit()
-    return bool(updated)
+    return current if updated else None
 
 
-def _offline(site_id, digest):
+def _offline(site_id, digest, last_seen_at):
     with SessionLocal() as db:
         updated = db.execute(
-            update(WebsiteProfile).where(WebsiteProfile.id == site_id, WebsiteProfile.agent_token_hash == digest)
+            update(WebsiteProfile).where(
+                WebsiteProfile.id == site_id, WebsiteProfile.agent_token_hash == digest,
+                or_(WebsiteProfile.last_heartbeat_at.is_(None), WebsiteProfile.last_heartbeat_at <= last_seen_at),
+            )
             .values(agent_status="offline")
         ).rowcount
         if updated:
@@ -100,7 +142,11 @@ async def node_socket(websocket: WebSocket, site_id: str):
         node = NodeConnection(websocket)
         executor.attach(key, node)
     last_heartbeat = asyncio.get_running_loop().time()
+    last_seen_at = _now()
     try:
+        if not await executor.publish_owner(key, node, ONLINE_TTL + 5):
+            await websocket.close(code=1012)
+            return
         while True:
             remaining = last_heartbeat + ONLINE_TTL - asyncio.get_running_loop().time()
             raw = await asyncio.wait_for(websocket.receive_text(), remaining)
@@ -113,25 +159,33 @@ async def node_socket(websocket: WebSocket, site_id: str):
             kind = frame.get("type")
             if kind == "heartbeat":
                 heartbeat = Heartbeat.model_validate(frame)
-                if not await asyncio.to_thread(_heartbeat, site_id, digest, heartbeat):
+                seen_at = await asyncio.to_thread(_heartbeat, site_id, digest, heartbeat)
+                if seen_at is None:
                     await websocket.close(code=1008)
                     return
+                last_seen_at = seen_at
                 last_heartbeat = asyncio.get_running_loop().time()
+                if not await executor.publish_owner(key, node, ONLINE_TTL + 5, refresh=True):
+                    await websocket.close(code=1012)
+                    return
             elif kind == "rpc_response":
                 if not await asyncio.to_thread(_authenticate, site_id, digest):
                     await websocket.close(code=1008)
                     return
                 node.received(frame)
-            elif kind == "event" and not node_events.full():
+            elif kind == "event":
+                cache = await asyncio.to_thread(get_cache)
+                if not isinstance(cache, RedisCache) and _local_node_events.full():
+                    continue
                 if not await asyncio.to_thread(_authenticate, site_id, digest):
                     await websocket.close(code=1008)
                     return
                 event = NodeEvent.model_validate(frame).model_dump()
-                node_events.put_nowait((tenant_id, site_id, event))
+                await enqueue_node_event(cache, tenant_id, site_id, event)
     except (WebSocketDisconnect, RuntimeError):
         pass
     except (TimeoutError, ValueError, ValidationError):
         await websocket.close(code=1008)
     finally:
-        if executor.detach(key, node):
-            await asyncio.to_thread(_offline, site_id, digest)
+        if executor.detach(key, node) and await executor.release_owner(key):
+            await asyncio.to_thread(_offline, site_id, digest, last_seen_at)

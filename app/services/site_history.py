@@ -10,10 +10,12 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import delete, select, tuple_
 
+from app.config import get_settings
 from app.db.base import SessionLocal
 from app.db.models import SiteObservation, WebsiteProfile, _now
 from app.executor import NodeUnavailable
 from app.executor.wss import executor
+from app.services.cache import get_cache
 from app.services.incident_service import lock_site
 from app.services.maintenance_timeline import _utc_event_time, event_at
 from app.services.support_evidence import redact
@@ -25,6 +27,8 @@ SYSLOG_TIME = re.compile(r"^<\d{1,3}>\d+ (\S+)")
 ELAPSED = re.compile(r"\belapsed=([\d.]+)s\b")
 METRICS = ("cpu_pct", "mem_pct", "disk_pct")
 RETENTION_DAYS = 7
+COLLECT_PERIOD = 8
+PURGE_PERIOD = 600
 logger = logging.getLogger(__name__)
 
 
@@ -187,9 +191,15 @@ def _active_collectors():
 
 async def collect_enabled():
     limit = asyncio.Semaphore(8)
+    settings = get_settings()
+    cache = get_cache(settings) if settings.needs_wss_relay else None
 
     async def collect(site_id, tenant_id, credential, config):
         async with limit:
+            if cache is not None and not await asyncio.to_thread(
+                cache.begin_window, f"opspilot:history:collect:{site_id}", COLLECT_PERIOD - 1,
+            ):
+                return
             for source in config["sources"]:
                 previous = config.get("checkpoints", {}).get(source)
                 for _ in range(3):
@@ -217,13 +227,16 @@ def purge_expired():
 
 
 async def collect_forever():
+    settings = get_settings()
+    cache = get_cache(settings) if settings.needs_wss_relay else None
     next_purge = 0.0
     while True:
         try:
             await collect_enabled()
             if time.monotonic() >= next_purge:
-                await asyncio.to_thread(purge_expired)
-                next_purge = time.monotonic() + 600
+                if cache is None or await asyncio.to_thread(cache.begin_window, "opspilot:history:purge", PURGE_PERIOD - 1):
+                    await asyncio.to_thread(purge_expired)
+                next_purge = time.monotonic() + PURGE_PERIOD
         except Exception:
             logger.exception("site_history_tick_failed")
-        await asyncio.sleep(8)
+        await asyncio.sleep(COLLECT_PERIOD)

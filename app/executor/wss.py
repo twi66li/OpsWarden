@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import uuid
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -9,6 +10,7 @@ from dataclasses import dataclass, field
 from fastapi import WebSocket
 
 from app.executor import NodeExecutor, NodeUnavailable
+from app.executor.relay import NOT_CONNECTED, TIMED_OUT, RedisWSSRelay
 from app.services.managed_guardrails import check_dispatch
 
 READ_ACTIONS = {
@@ -43,6 +45,49 @@ class WSSAgentExecutor(NodeExecutor):
         self.timeout = timeout
         self.nodes: dict[tuple[str, str], NodeConnection] = {}
         self.registration_lock = asyncio.Lock()
+        self._instance_token = uuid.uuid4().hex
+        self._relay: RedisWSSRelay | None = None
+        self._owner_lock = asyncio.Lock()
+
+    @property
+    def instance_id(self):
+        return f"{os.getpid()}-{self._instance_token}"
+
+    @property
+    def relay_ready(self):
+        relay = self._relay
+        return relay is not None and (relay.consumer is None or not relay.consumer.done())
+
+    async def start_relay(self, redis_url, *, consume=True, required=False):
+        if self._relay is None:
+            relay = RedisWSSRelay.from_url(self.instance_id, redis_url, self.timeout)
+            if await relay.start(self._dispatch_relay if consume else None):
+                self._relay = relay
+            elif required:
+                raise RuntimeError("当前部署要求 Redis 可用以启用跨进程 WSS 转发")
+
+    async def stop_relay(self):
+        relay, self._relay = self._relay, None
+        if relay is not None:
+            await relay.close()
+
+    async def publish_owner(self, key, connection, ttl, *, refresh=False):
+        relay = self._relay
+        if relay is None:
+            return True
+        async with self._owner_lock:
+            if self.nodes.get(key) is not connection:
+                return False
+            return await relay.publish_owner(key, ttl, refresh=refresh)
+
+    async def release_owner(self, key):
+        relay = self._relay
+        if relay is None:
+            return True
+        async with self._owner_lock:
+            if key in self.nodes:
+                return False
+            return await relay.release_owner(key)
 
     def attach(self, key, connection):
         old = self.nodes.get(key)
@@ -57,16 +102,42 @@ class WSSAgentExecutor(NodeExecutor):
         return False
 
     async def disconnect(self, key, code=1008):
+        if not await self._disconnect_local(key, code) and self._relay is not None:
+            await self._relay.disconnect(key, code)
+
+    async def _disconnect_local(self, key, code):
         connection = self.nodes.pop(key, None)
-        if connection:
-            connection.disconnected()
-            with suppress(RuntimeError, OSError):
-                await connection.socket.close(code=code)
+        if connection is None:
+            return False
+        connection.disconnected()
+        await self.release_owner(key)
+        with suppress(RuntimeError, OSError):
+            await connection.socket.close(code=code)
+        return True
+
+    async def _dispatch_relay(self, request):
+        key = (request["tenant_id"], request["site_id"])
+        if request["op"] == "disconnect":
+            await self._disconnect_local(key, request["code"])
+            return
+        if request["op"] != "rpc":
+            raise ValueError("未知节点转发操作")
+        if key not in self.nodes:
+            raise NodeUnavailable(NOT_CONNECTED)
+        action, params, approval = request["action"], request["params"], request["approval"]
+        if approval is not None:
+            return await self.execute_remediation(*key, action, params, approval)
+        return await self.execute_readonly(*key, action, params)
 
     def read_from_thread(self, tenant_id, site_id, action, params):
         connection = self.nodes.get((tenant_id, site_id))
         if connection is None:
-            raise NodeUnavailable("站点 Agent 未连接到当前控制面")
+            relay = self._relay
+            if relay is None:
+                raise NodeUnavailable(NOT_CONNECTED)
+            if action not in READ_ACTIONS:
+                raise ValueError("未知只读动作")
+            return relay.call_from_thread((tenant_id, site_id), action, params, self.timeout)
         request = self.execute_readonly(tenant_id, site_id, action, params)
         try:
             future = asyncio.run_coroutine_threadsafe(request, connection.loop)
@@ -77,12 +148,18 @@ class WSSAgentExecutor(NodeExecutor):
             return future.result(timeout=self.timeout + 1)
         except TimeoutError:
             future.cancel()
-            raise NodeUnavailable("站点 Agent 调用超时") from None
+            raise NodeUnavailable(TIMED_OUT) from None
+
+    def _action_timeout(self, action):
+        return max(self.timeout, 50) if action in ("restart_container", "rollback_container", "restore_snapshot") else self.timeout
 
     async def _request(self, tenant_id, site_id, action, params, approval=None):
         node = self.nodes.get((tenant_id, site_id))
         if node is None:
-            raise NodeUnavailable("站点 Agent 未连接到当前控制面")
+            relay = self._relay
+            if relay is None:
+                raise NodeUnavailable(NOT_CONNECTED)
+            return await relay.call((tenant_id, site_id), action, params, approval, self._action_timeout(action))
         if len(node.pending) >= 16:
             raise NodeUnavailable("站点 Agent 正忙")
         request_id = uuid.uuid4().hex
@@ -92,15 +169,14 @@ class WSSAgentExecutor(NodeExecutor):
             frame["approval"] = approval
         node.pending[request_id] = future
         try:
-            timeout = max(self.timeout, 50) if action in ("restart_container", "rollback_container", "restore_snapshot") else self.timeout
-            async with asyncio.timeout(timeout):
+            async with asyncio.timeout(self._action_timeout(action)):
                 async with node.send_lock:
                     if approval is not None:
                         await asyncio.to_thread(check_dispatch, tenant_id, site_id)
                     await node.socket.send_text(json.dumps(frame))
                 frame = await future
         except TimeoutError:
-            raise NodeUnavailable("站点 Agent 调用超时") from None
+            raise NodeUnavailable(TIMED_OUT) from None
         except (RuntimeError, OSError):
             raise NodeUnavailable("站点 Agent 已断开") from None
         finally:
