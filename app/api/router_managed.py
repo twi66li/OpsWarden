@@ -1,7 +1,9 @@
 """站点接入与租户凭据管理。"""
 
+import asyncio
 import hashlib
 import json
+import re
 import secrets
 from contextlib import aclosing
 from dataclasses import replace
@@ -298,29 +300,29 @@ def remove_credential(name: Literal["model", "smtp"], user: AuthUser = Depends(r
     return {"configured": False}
 
 
-def _rotate_agent(db, site_id, user):
-    site = lock_site(db, site_id)
-    if site is None or site.deleted_at or site.tenant_id != user.tenant_id or site.user_id != user.user_id:
-        raise HTTPException(404, "站点不存在")
-    token, secret = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-    site.agent_token_hash = hashlib.sha256(token.encode()).hexdigest()
-    site.agent_status = "offline"
-    site.last_heartbeat_at = None
-    save_credential(db, site.tenant_id, SITE_CREDENTIAL, {"secret": secret}, scope=site.id)
-    get_cache().set(online_key(site.id), "", ttl=0)
-    db.commit()
-    return token, secret
+def _rotate_agent(site_id, user):
+    with SessionLocal() as db:
+        site = lock_site(db, site_id)
+        if site is None or site.deleted_at or site.tenant_id != user.tenant_id or site.user_id != user.user_id:
+            raise HTTPException(404, "站点不存在")
+        token, secret = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        site.agent_token_hash = hashlib.sha256(token.encode()).hexdigest()
+        site.agent_status = "offline"
+        site.last_heartbeat_at = None
+        save_credential(db, site.tenant_id, SITE_CREDENTIAL, {"secret": secret}, scope=site.id)
+        get_cache().set(online_key(site.id), "", ttl=0)
+        db.commit()
+        return token, secret
 
 
 @router.post("/sites/{site_id}/agent-token")
-async def provision(site_id: str, request: Request, response: Response, user: AuthUser = Depends(require_workspace_user),
-                    db: Session = Depends(get_db)):
+async def provision(site_id: str, request: Request, response: Response, user: AuthUser = Depends(require_workspace_user)):
     settings = get_settings()
     agent_url = str(request.url_for("node_socket", site_id=site_id))
     if settings.app_env == "production" and settings.managed_console_url:
         agent_url = "wss://" + settings.managed_console_url.removeprefix("https://").rstrip("/") + f"/ws/agent/{site_id}"
     async with executor.registration_lock:
-        token, secret = await run_in_threadpool(_rotate_agent, db, site_id, user)
+        token, secret = await run_in_threadpool(_rotate_agent, site_id, user)
         await executor.disconnect((user.tenant_id, site_id))
     response.headers["Cache-Control"] = "no-store"
     return {"site_id": site_id, "control_plane_url": agent_url, "site_token": token, "site_secret": secret}
@@ -331,16 +333,17 @@ def agent_state(site_id: str, user: AuthUser = Depends(get_current_user), db: Se
     return _site_agent(owned_site(db, user, site_id))
 
 
-@router.get("/sites/{site_id}/inventory")
-async def inventory(site_id: str, user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)):
-    import asyncio
-    import re
+def _inventory_status(site_id, user):
+    with SessionLocal() as db:
+        site = owned_site(db, user, site_id)
+    return _site_agent(site)
 
-    site = owned_site(db, user, site_id)
-    status = _site_agent(site)
+
+@router.get("/sites/{site_id}/inventory")
+async def inventory(site_id: str, user: AuthUser = Depends(require_workspace_user)):
+    status = await run_in_threadpool(_inventory_status, site_id, user)
     view = {"online": status["online"], "last_heartbeat_at": status["last_heartbeat_at"],
             "containers": [], "routes": [], "log_sources": [], "inventory_ready": False}
-    db.rollback()
     if not status["online"]:
         return view
     try:
@@ -357,18 +360,20 @@ async def inventory(site_id: str, user: AuthUser = Depends(require_workspace_use
     return view
 
 
+def _checkup_inputs(site_id, user):
+    with SessionLocal() as db:
+        site = owned_site(db, user, site_id)
+        url = site.data.get("url")
+        smtp_configured = db.get(EncryptedCredential, (user.tenant_id, SMTP_CREDENTIAL, "")) is not None
+    return url, _site_agent(site), smtp_configured
+
+
 @router.post("/sites/{site_id}/checkup")
-async def site_checkup(site_id: str, user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)):
+async def site_checkup(site_id: str, user: AuthUser = Depends(require_workspace_user)):
+    from app.services.managed_context import query_metric_trend
     from app.services.managed_setup import checks
 
-    site = owned_site(db, user, site_id)
-    url, node = site.data.get("url"), _site_agent(site)
-    smtp_configured = db.get(EncryptedCredential, (user.tenant_id, SMTP_CREDENTIAL, "")) is not None
-    db.rollback()
-    from starlette.concurrency import run_in_threadpool
-
-    from app.services.managed_context import query_metric_trend
-
+    url, node, smtp_configured = await run_in_threadpool(_checkup_inputs, site_id, user)
     result = await checks(user.tenant_id, site_id, url, node, smtp_configured)
     history = await run_in_threadpool(query_metric_trend, user.tenant_id, site_id, "2h")
     for key, metric in (("host_samples", "mem_pct"), ("probe_samples", "elapsed_ms")):
@@ -378,18 +383,21 @@ async def site_checkup(site_id: str, user: AuthUser = Depends(require_workspace_
     return result
 
 
-@router.post("/sites/{site_id}/test-notification")
-async def test_notification(site_id: str, user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)):
-    import asyncio
-
-    from app.notify.smtp import notifier
+def _smtp_test_site_name(site_id, user):
     from app.services.cache import check_rate_limit
 
-    site = owned_site(db, user, site_id)
+    with SessionLocal() as db:
+        name = owned_site(db, user, site_id).data.get("name", "站点")
     if not check_rate_limit(get_cache(), "smtp-test:" + user.tenant_id, 3):
         raise HTTPException(429, "测试邮件发送过于频繁，请稍后再试")
-    name = site.data.get("name", "站点")
-    db.rollback()
+    return name
+
+
+@router.post("/sites/{site_id}/test-notification")
+async def test_notification(site_id: str, user: AuthUser = Depends(require_workspace_user)):
+    from app.notify.smtp import notifier
+
+    name = await run_in_threadpool(_smtp_test_site_name, site_id, user)
     try:
         sent = await asyncio.wait_for(notifier.send(user.tenant_id, f"OpsPilot 通知测试 · {name}",
                                                     "这是一条站点接入检查测试通知。"), timeout=20)
@@ -444,9 +452,12 @@ def generate_report(site_id: str, period: Literal["daily", "weekly"], user: Auth
 @router.get("/sites/{site_id}/logs")
 async def remote_logs(site_id: str, source_id: str = Query(pattern=r"^[a-zA-Z0-9_.-]{1,64}$"),
                       lines: int = Query(default=50, ge=1, le=200),
-                      user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)):
-    owned_site(db, user, site_id)
-    db.rollback()
+                      user: AuthUser = Depends(require_workspace_user)):
+    def authorize():
+        with SessionLocal() as db:
+            owned_site(db, user, site_id)
+
+    await run_in_threadpool(authorize)
     try:
         data = await executor.execute_readonly(user.tenant_id, site_id, "tail_log", {"source_id": source_id, "lines": lines})
     except NodeUnavailable as exc:
@@ -687,22 +698,27 @@ class ProposalIn(BaseModel):
     target: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
 
 
-@router.post("/incidents/{incident_id}/approval-request")
-async def propose(incident_id: str, body: ProposalIn, user: AuthUser = Depends(require_workspace_user),
-                  db: Session = Depends(get_db)):
+def _proposal_inputs(incident_id, body, user):
     from app.container import get_container
-    from app.services.managed_approval import request_action
 
-    incident, site = _owned_incident(db, user, incident_id, editable=True)
-    if incident.status != "open" or not (incident.kind == "application" or incident.data.get("endpoint")):
-        raise HTTPException(409, "当前问题不接受新处置申请")
-    if body.action in ("restart_container", "rollback_container") and not body.target:
-        raise HTTPException(422, "请选择目标容器")
+    with SessionLocal() as db:
+        incident, site = _owned_incident(db, user, incident_id, editable=True)
+        if incident.status != "open" or not (incident.kind == "application" or incident.data.get("endpoint")):
+            raise HTTPException(409, "当前问题不接受新处置申请")
+        site_id = site.id
+        if body.action in ("restart_container", "rollback_container") and not body.target:
+            raise HTTPException(422, "请选择目标容器")
     params = ({"target": body.target} if body.target else
               {"use_previous": True} if body.action == "reload_nginx_safe" else {})
-    site_id = site.id
-    db.rollback()
-    return await request_action(get_container(), incident_id, user.tenant_id, site_id, body.action, params)
+    return get_container(), site_id, params
+
+
+@router.post("/incidents/{incident_id}/approval-request")
+async def propose(incident_id: str, body: ProposalIn, user: AuthUser = Depends(require_workspace_user)):
+    from app.services.managed_approval import request_action
+
+    container, site_id, params = await run_in_threadpool(_proposal_inputs, incident_id, body, user)
+    return await request_action(container, incident_id, user.tenant_id, site_id, body.action, params)
 
 
 class ChatApprovalIn(BaseModel):
@@ -712,24 +728,28 @@ class ChatApprovalIn(BaseModel):
     session_id: str | None = Field(default=None, max_length=64)
 
 
-@router.post("/sites/{site_id}/chat-approval")
-async def create_chat_approval(site_id: str, body: ChatApprovalIn, user: AuthUser = Depends(require_workspace_user),
-                               db: Session = Depends(get_db)):
+def _chat_approval_inputs(site_id, session_id, user):
     from app.container import get_container
     from app.services.chat_service import get_session
+
+    thread_id = None
+    with SessionLocal() as db:
+        site_name = owned_site(db, user, site_id).data.get("name", "站点")
+        if session_id:
+            thread = get_session(db, user.tenant_id, session_id, user.user_id)
+            if not thread or not thread.assistant_chat:
+                raise HTTPException(404, "会话不存在")
+            thread_id = thread.id
+    return get_container(), site_name, thread_id
+
+
+@router.post("/sites/{site_id}/chat-approval")
+async def create_chat_approval(site_id: str, body: ChatApprovalIn, user: AuthUser = Depends(require_workspace_user)):
     from app.services.managed_approval import ACTION_LABELS, request_chat_action
 
-    site = owned_site(db, user, site_id)
-    site_name = site.data.get("name", "站点")
-    thread_id = None
-    if body.session_id:
-        thread = get_session(db, user.tenant_id, body.session_id, user.user_id)
-        if not thread or not thread.assistant_chat:
-            raise HTTPException(404, "会话不存在")
-        thread_id = thread.id
-    db.rollback()
+    container, site_name, thread_id = await run_in_threadpool(_chat_approval_inputs, site_id, body.session_id, user)
     ticket = await request_chat_action(
-        get_container(), user.tenant_id, site_id, body.action, body.target,
+        container, user.tenant_id, site_id, body.action, body.target,
         reason=body.reason, session_id=thread_id,
     )
     payload = {**ticket, "site_name": site_name}
@@ -792,10 +812,7 @@ def _save_assist(user, site_id, body, output, steps, hits, summary, approval_tic
         db.commit()
 
 
-@router.post("/assist")
-@router.post("/sites/{site_id}/assist")
-async def assist(body: AssistIn, request: Request, user: AuthUser = Depends(authenticated_user),
-                 db: Session = Depends(get_db), site_id: str | None = None):
+def _prepare_assist(body, request, user, site_id):
     from app.container import get_container
     from app.services.assistant_intent import social_reply
     from app.services.assistant_quota import claim_chat, claim_visitor_answer
@@ -803,53 +820,63 @@ async def assist(body: AssistIn, request: Request, user: AuthUser = Depends(auth
     from app.services.chat_service import get_history, get_session
     from app.services.custom_model import parse_custom_model_headers
     from app.services.incident_evidence import get_snapshot
-    from app.services.managed_assist import stream
+    from app.services.managed_context import REPLAY_SITE
 
     container = get_container()
     viewer = workspace_viewer(user)
-    from app.services.managed_context import REPLAY_SITE
-
     replay = user.is_guest and site_id == REPLAY_SITE
-    site = owned_site(db, viewer, site_id) if site_id is not None and not replay else None
-    profile = {"name":"Docker 实测回放"} if replay else site.data if site else {}
     greeting = social_reply(body.question)
     snapshot = None
     history = []
-    if body.incident_id:
-        incident, _site = _owned_incident(db, viewer, body.incident_id)
-        if incident.site_id != site_id:
-            raise HTTPException(404, "该告警不属于当前站点")
-        snapshot = get_snapshot(db, incident.id, site_id, guest=user.is_guest)
-    if body.session_id:
-        if user.is_guest or not body.request_id:
-            raise HTTPException(403, "该会话无法保存站点诊断")
-        thread = get_session(db, user.tenant_id, body.session_id, user.user_id)
-        if not thread or not thread.assistant_chat:
-            raise HTTPException(404, "会话不存在")
-        existing = db.query(AgentRun.id).filter_by(session_id=thread.id, request_id=body.request_id).first()
-        if existing:
-            return StreamingResponse(iter(['data: {"type":"done"}\n\n']), media_type="text/event-stream")
-        history = [{"role": row["role"], "content": redact(row["content"])["text"][:2400]}
-                   for row in get_history(db, thread.id, limit=6, managed_site_id=site_id, generic_chat=site_id is None)]
-    elif user.is_guest:
-        history = [{"role": row.role, "content": redact(row.content)["text"][:2400]} for row in body.history]
-    db.rollback()
-    custom = None if greeting else await run_in_threadpool(
-        parse_custom_model_headers, request, allow_loopback=not user.is_guest and container.settings.app_env != "production")
+    with SessionLocal() as db:
+        site = owned_site(db, viewer, site_id) if site_id is not None and not replay else None
+        profile = {"name": "Docker 实测回放"} if replay else site.data if site else {}
+        if body.incident_id:
+            incident, _site = _owned_incident(db, viewer, body.incident_id)
+            if incident.site_id != site_id:
+                raise HTTPException(404, "该告警不属于当前站点")
+            snapshot = get_snapshot(db, incident.id, site_id, guest=user.is_guest)
+        if body.session_id:
+            if user.is_guest or not body.request_id:
+                raise HTTPException(403, "该会话无法保存站点诊断")
+            thread = get_session(db, user.tenant_id, body.session_id, user.user_id)
+            if not thread or not thread.assistant_chat:
+                raise HTTPException(404, "会话不存在")
+            if db.query(AgentRun.id).filter_by(session_id=thread.id, request_id=body.request_id).first():
+                return None
+            history = [{"role": row["role"], "content": redact(row["content"])["text"][:2400]}
+                       for row in get_history(db, thread.id, limit=6, managed_site_id=site_id, generic_chat=site_id is None)]
+        elif user.is_guest:
+            history = [{"role": row.role, "content": redact(row.content)["text"][:2400]} for row in body.history]
+
+    custom = None if greeting else parse_custom_model_headers(
+        request, allow_loopback=not user.is_guest and container.settings.app_env != "production")
     if user.is_guest:
         if not check_rate_limit(container.cache, f"guest-assist:{user.user_id}", container.settings.rate_limit_per_minute):
             raise HTTPException(429, "请求过于频繁，请稍后再试")
         if custom is None and not greeting:
             if not body.request_id:
                 raise HTTPException(422, "平台问答需要请求编号")
-            await run_in_threadpool(claim_visitor_answer, user, body.request_id)
+            claim_visitor_answer(user, body.request_id)
     if body.session_id and not greeting:
-        await run_in_threadpool(claim_chat, user, body.session_id)
+        claim_chat(user, body.session_id)
+    return container, viewer.user_id, profile, snapshot, history, custom
+
+
+@router.post("/assist")
+@router.post("/sites/{site_id}/assist")
+async def assist(body: AssistIn, request: Request, user: AuthUser = Depends(authenticated_user), site_id: str | None = None):
+    from app.services.managed_assist import stream
+
+    prepared = await run_in_threadpool(_prepare_assist, body, request, user, site_id)
+    if prepared is None:
+        return StreamingResponse(iter(['data: {"type":"done"}\n\n']), media_type="text/event-stream")
+    container, viewer_id, profile, snapshot, history, custom = prepared
 
     async def events():
         output, steps, hits, approval_tickets = [], [], [], []
         async with aclosing(stream(container, user, site_id, body.question, evidence=body.evidence,
-                                   profile=profile, viewer_id=viewer.user_id, snapshot=snapshot, history=history,
+                                   profile=profile, viewer_id=viewer_id, snapshot=snapshot, history=history,
                                    mode=body.mode, allow_actions=body.allow_actions, session_id=body.session_id,
                                    **({"custom_model": custom} if custom else {}))) as feed:
             async for event in feed:

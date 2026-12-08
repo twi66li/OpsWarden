@@ -1,5 +1,6 @@
 """站点内的历史、规则、技能、任务和备份。"""
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfoNotFoundError
@@ -31,6 +32,21 @@ TARGET = site_history.SOURCE
 
 def _owner_site(site_id: str, user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)):
     return owned_site(db, user, site_id)
+
+
+@dataclass(frozen=True)
+class _SiteScope:
+    id: str
+    tenant_id: str
+    user_id: str
+    agent_token_hash: str | None
+    history: dict
+
+
+def _site_scope(site_id: str, user: AuthUser = Depends(require_workspace_user)):
+    with SessionLocal() as db:
+        site = owned_site(db, user, site_id)
+        return _SiteScope(site.id, site.tenant_id, site.user_id, site.agent_token_hash, site.data.get("history", {}))
 
 
 class HistoryIn(BaseModel):
@@ -76,12 +92,10 @@ async def ingest(site_id: str, request: Request):
 
 
 @router.get("/history/sources")
-async def get_sources(site=Depends(_owner_site), db: Session = Depends(get_db)):
-    site_id, tenant_id = site.id, site.tenant_id
-    config = site.data.get("history", {})
-    db.rollback()
+async def get_sources(site: _SiteScope = Depends(_site_scope)):
+    config = site.history
     try:
-        node = await executor.execute_readonly(tenant_id, site_id, "list_log_sources", {})
+        node = await executor.execute_readonly(site.tenant_id, site.id, "list_log_sources", {})
     except NodeUnavailable:
         node = {}
     return {"selected": config.get("sources", []), "available": node.get("sources", []),
@@ -89,26 +103,30 @@ async def get_sources(site=Depends(_owner_site), db: Session = Depends(get_db)):
             "retention_days": site_history.RETENTION_DAYS}
 
 
+def _save_history_sources(scope, requested):
+    with SessionLocal() as db:
+        site = lock_site(db, scope.id)
+        if (not site or site.deleted_at or site.agent_token_hash != scope.agent_token_hash
+                or site.tenant_id != scope.tenant_id or site.user_id != scope.user_id):
+            raise HTTPException(409, "站点凭据已变化，请刷新")
+        history_config = site.data.get("history", {})
+        unavailable = {key: value for key, value in history_config.get("unavailable", {}).items() if key in requested}
+        site.data = {**site.data, "history": {**history_config, "sources": requested, "unavailable": unavailable}}
+        db.commit()
+    return {"selected": requested}
+
+
 @router.put("/history/sources")
-async def set_sources(body: HistoryIn, site=Depends(_owner_site), db: Session = Depends(get_db)):
-    site_id, tenant_id, token_hash = site.id, site.tenant_id, site.agent_token_hash
-    db.rollback()
+async def set_sources(body: HistoryIn, site: _SiteScope = Depends(_site_scope)):
     requested = list(dict.fromkeys(body.sources))
     if requested:
         try:
-            node = await executor.execute_readonly(tenant_id, site_id, "list_log_sources", {})
+            node = await executor.execute_readonly(site.tenant_id, site.id, "list_log_sources", {})
         except NodeUnavailable:
             raise HTTPException(409, "请先连接支持历史采集的 Agent") from None
         if not set(requested).issubset(node.get("sources", [])):
             raise HTTPException(422, "只能选择节点本机白名单中的日志源")
-    site = lock_site(db, site_id)
-    if not site or site.deleted_at or site.agent_token_hash != token_hash:
-        raise HTTPException(409, "站点凭据已变化，请刷新")
-    history_config = site.data.get("history", {})
-    unavailable = {key: value for key, value in history_config.get("unavailable", {}).items() if key in requested}
-    site.data = {**site.data, "history": {**history_config, "sources": requested, "unavailable": unavailable}}
-    db.commit()
-    return {"selected": requested}
+    return await run_in_threadpool(_save_history_sources, site, requested)
 
 
 @router.get("/history")
@@ -261,29 +279,40 @@ def save_mcp_token(body: MCPTokenIn, site=Depends(_owner_site), db: Session = De
     return {"saved": True}
 
 
-@router.post("/runs", status_code=202)
-async def start_run(body: SkillIn, site=Depends(_owner_site), db: Session = Depends(get_db)):
-    if body.skill in site_automation.READ_SKILLS:
-        if not site_automation.available_for_site(site.id, body.skill):
-            raise HTTPException(409, "本站点未启用该技能")
-        return site_automation.enqueue_run(db, site.id, body.skill)
-    if body.skill not in site_automation.WRITE_SKILLS:
-        raise HTTPException(422, "未知站点技能")
-    from app.container import get_container
-    from app.services.managed_approval import request_action
+def _enqueue_site_skill(site_id, skill):
+    if not site_automation.available_for_site(site_id, skill):
+        raise HTTPException(409, "本站点未启用该技能")
+    with SessionLocal() as db:
+        return site_automation.enqueue_run(db, site_id, skill)
 
-    incident = db.get(Incident, body.incident_id) if body.incident_id else None
-    if (not incident or incident.site_id != site.id or incident.status != "open"
-            or not (incident.kind == "application" or incident.data.get("endpoint"))):
-        raise HTTPException(409, "请选择本站点有复测入口的待处置故障")
+
+def _run_approval_inputs(site_id, body):
+    from app.container import get_container
+
+    with SessionLocal() as db:
+        incident = db.get(Incident, body.incident_id) if body.incident_id else None
+        if (not incident or incident.site_id != site_id or incident.status != "open"
+                or not (incident.kind == "application" or incident.data.get("endpoint"))):
+            raise HTTPException(409, "请选择本站点有复测入口的待处置故障")
+        incident_id = incident.id
     if body.skill in ("restart_container", "rollback_container") and not body.target:
         raise HTTPException(422, "请选择目标容器")
     if body.skill not in ("restart_container", "rollback_container") and body.target:
         raise HTTPException(422, "该技能无需容器目标")
-    site_id, tenant_id, incident_id = site.id, site.tenant_id, incident.id
     params = {"target": body.target} if body.target else {"use_previous": True} if body.skill == "reload_nginx_safe" else {}
-    db.rollback()
-    ticket = await request_action(get_container(), incident_id, tenant_id, site_id, body.skill, params)
+    return get_container(), incident_id, params
+
+
+@router.post("/runs", status_code=202)
+async def start_run(body: SkillIn, site: _SiteScope = Depends(_site_scope)):
+    from app.services.managed_approval import request_action
+
+    if body.skill in site_automation.READ_SKILLS:
+        return await run_in_threadpool(_enqueue_site_skill, site.id, body.skill)
+    if body.skill not in site_automation.WRITE_SKILLS:
+        raise HTTPException(422, "未知站点技能")
+    container, incident_id, params = await run_in_threadpool(_run_approval_inputs, site.id, body)
+    ticket = await request_action(container, incident_id, site.tenant_id, site.id, body.skill, params)
     return {"approval": ticket, "incident_id": incident_id}
 
 

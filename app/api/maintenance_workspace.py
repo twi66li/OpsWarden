@@ -42,10 +42,10 @@ def guide(body: GuideIn, user: AuthUser = Depends(authenticated_user)):
 
 
 @router.post("/evidence/file-preview")
-async def preview_file(file: UploadFile = File(...), user: AuthUser = Depends(authenticated_user)):
+def preview_file(file: UploadFile = File(...), user: AuthUser = Depends(authenticated_user)):
     if not (file.filename or "").lower().endswith((".txt", ".log", ".json")):
         raise HTTPException(400, "请选择TXT、LOG或JSON日志文件")
-    raw = await file.read(65537)
+    raw = file.file.read(65537)
     if len(raw) > 65536:
         raise HTTPException(413, "日志文件过大，请导出故障附近的片段，最多64KB")
     try:

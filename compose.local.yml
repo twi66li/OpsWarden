@@ -1,5 +1,6 @@
 # 本地完整联调：docker compose -f compose.local.yml --profile app --profile observability up -d --build
 # 仅依赖容器：docker compose -f compose.local.yml up -d；API 可通过本机 .venv 启动。
+# API 和 Worker 分离：docker compose -f compose.local.yml --profile split up -d --build api-split worker
 name: opspilot-local
 services:
   postgres:
@@ -30,7 +31,7 @@ services:
   milvus:
     extends: {file: deploy/milvus/compose.yml, service: milvus}
     ports: ["127.0.0.1:19531:19530"]
-  api:
+  api: &local-api
     profiles: ["app"]
     build:
       context: .
@@ -39,7 +40,7 @@ services:
     image: opspilot-local-api
     command: sh -c "python -m scripts.seed && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"
     env_file: .env
-    environment:
+    environment: &local-api-environment
       DATABASE_URL: postgresql+psycopg://opspilot:${POSTGRES_PASSWORD}@postgres:5432/opspilot
       REDIS_URL: redis://redis:6379/0
       VECTOR_STORE_BACKEND: milvus
@@ -57,6 +58,24 @@ services:
       redis: {condition: service_healthy}
       milvus: {condition: service_healthy}
     mem_limit: 384m
+  api-split:
+    <<: *local-api
+    profiles: ["split"]
+    environment:
+      <<: *local-api-environment
+      RUNTIME_ROLE: api
+  worker:
+    <<: *local-api
+    profiles: ["split"]
+    command: ["python", "-m", "app.worker"]
+    environment:
+      <<: *local-api-environment
+      RUNTIME_ROLE: worker
+    ports: []
+    depends_on:
+      api-split: {condition: service_healthy}
+    healthcheck:
+      disable: true
   metrics-demo:
     profiles: ["observability"]
     image: opspilot-local-api

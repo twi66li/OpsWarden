@@ -75,7 +75,7 @@ def _default_run(runs: list[dict]) -> str:
     return candidates[0]["id"] if candidates else ""
 
 
-async def require_evaluation_access(user: AuthUser = Depends(get_current_user)) -> AuthUser:
+def require_evaluation_access(user: AuthUser = Depends(get_current_user)) -> AuthUser:
     if not user.is_guest:
         from app.config import get_settings
 
