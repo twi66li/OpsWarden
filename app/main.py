@@ -98,8 +98,11 @@ def bootstrap() -> None:
             from app.services.visitor_service import ensure_visitor
 
             ensure_visitor(db)
-        chunk_total = container.vector_store.count()
-        logging.getLogger(__name__).info("启动完成：索引已就绪，共 %d 个分块", chunk_total)
+        if getattr(container.vector_store, "supports_native_bm25", False) is True:
+            logging.getLogger(__name__).info("启动完成：Milvus 原生检索已就绪")
+        else:
+            chunk_total = container.vector_store.count()
+            logging.getLogger(__name__).info("启动完成：索引已就绪，共 %d 个分块", chunk_total)
 
 
 def _build_container():

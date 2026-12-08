@@ -134,6 +134,9 @@ class Settings(BaseSettings):
     milvus_token: str = ""
     milvus_db_name: str = "default"
     milvus_collection: str = "opspilot_chunks"
+    milvus_bm25_enabled: bool = True
+    milvus_index_type: Literal["HNSW", "FLAT"] = "HNSW"
+    milvus_consistency_level: Literal["Strong", "Bounded", "Session"] = "Strong"
 
     # 旧向量迁移的源配置
     qdrant_url: str = "http://localhost:6333"

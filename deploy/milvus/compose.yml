@@ -1,6 +1,6 @@
 services:
   milvus:
-    image: milvusdb/milvus:v2.4.15
+    image: milvusdb/milvus:v2.5.10
     command: milvus run standalone
     environment:
       ETCD_USE_EMBED: "true"

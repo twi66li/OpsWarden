@@ -45,6 +45,10 @@ class InMemoryVectorStore:
     def health(self) -> str:
         return "memory"
 
+    @property
+    def supports_native_bm25(self) -> bool:
+        return False
+
     def upsert(self, tenant_id: str, chunks: list[dict], vectors: list[list[float]]) -> None:
         for chunk, vec in zip(chunks, vectors):
             point_id = chunk["chunk_id"]
@@ -231,4 +235,7 @@ def get_vector_store(settings):
         dim=settings.embedding_dim,
         token=settings.milvus_token,
         db_name=settings.milvus_db_name,
+        bm25_enabled=settings.milvus_bm25_enabled,
+        index_type=settings.milvus_index_type,
+        consistency_level=settings.milvus_consistency_level,
     )

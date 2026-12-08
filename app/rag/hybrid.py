@@ -1,7 +1,4 @@
-"""混合检索门面：稠密召回 + BM25 → RRF 融合 → 可选宽召回重排 + 知识版本自动失效缓存。
-
-同时返回各路原始结果，便于不同检索方案的离线对比评测。
-"""
+"""混合检索、可选重排与知识版本缓存，支持调试各路召回。"""
 
 import hashlib
 import json
@@ -65,7 +62,9 @@ class HybridRetriever:
         self.embedder = embedder
         self.reranker = reranker
         self.settings = settings
-        self.replica_bm25 = BM25Retriever() if getattr(settings, "multi_replica_enabled", False) else None
+        self.native_bm25 = getattr(vector_store, "supports_native_bm25", False) is True
+        self.replica_bm25 = (BM25Retriever()
+                             if not self.native_bm25 and getattr(settings, "multi_replica_enabled", False) else None)
         self._replica_versions = {}
         self._replica_lock = threading.Lock()
         self.cache = cache
@@ -77,6 +76,8 @@ class HybridRetriever:
         self.bm25_top_k = getattr(settings, "bm25_top_k", 5)
 
     def _search_bm25(self, tenant_id, query, top_k, active_versions):
+        if self.native_bm25:
+            return self.vector_store.search_bm25(tenant_id, query, top_k=top_k, active_versions=active_versions)
         if self.replica_bm25 is None or active_versions is None:
             return self.bm25.search(tenant_id, query, top_k=top_k, active_versions=active_versions)
         with self._replica_lock:
@@ -88,24 +89,30 @@ class HybridRetriever:
                 self._replica_versions[tenant_id] = active_versions
             return self.replica_bm25.search(tenant_id, query, top_k=top_k, active_versions=active_versions)
 
-    def _cache_key(self, tenant_id: str, mode: str, top_k: int, query: str, active_versions: dict) -> str:
+    def _cache_key(self, tenant_id: str, mode: str, top_k: int, query: str, active_versions: dict,
+                   *, include_raw: bool = False) -> str:
         reranker_tag = (
             f"{type(self.reranker).__name__}:{getattr(self.reranker, 'model', '')}"
             if self.reranker is not None
             else "none"
         )
-        fingerprint_payload = json.dumps(
-            {"versions": sorted(active_versions.items()), "query": query},
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-        digest = hashlib.sha256(fingerprint_payload.encode("utf-8")).hexdigest()[:32]
         prefix = "ret:replica:v1" if self.replica_bm25 is not None else "ret:v1"
+        key_data = {"versions": sorted(active_versions.items()), "query": query}
+        if self.native_bm25:
+            prefix = "ret:milvus-bm25:v1"
+            key_data.update(
+                collection=getattr(self.vector_store, "collection", ""),
+                index_type=getattr(self.vector_store, "index_type", ""),
+                consistency_level=getattr(self.vector_store, "consistency_level", ""),
+                rrf_k=self.rrf_k, include_raw=mode == "hybrid" and include_raw,
+            )
+        fingerprint_payload = json.dumps(key_data, ensure_ascii=False, separators=(",", ":"))
+        digest = hashlib.sha256(fingerprint_payload.encode("utf-8")).hexdigest()[:32]
         return f"{prefix}:{tenant_id}:{mode}:{top_k}:{reranker_tag}:{digest}"
 
     def retrieve(
         self, db, tenant_id: str, query: str, mode: str = "hybrid", top_k: int | None = None, log: bool = True,
-        *, active_versions: dict | None = None,
+        *, active_versions: dict | None = None, include_raw: bool = False,
     ) -> RetrievalResult:
         top_k = top_k or self.top_k
         start = time.perf_counter()
@@ -120,7 +127,7 @@ class HybridRetriever:
 
         cache_key = None
         if self.cache is not None and active_versions is not None and self.cache_ttl > 0:
-            cache_key = self._cache_key(tenant_id, mode, top_k, query, active_versions)
+            cache_key = self._cache_key(tenant_id, mode, top_k, query, active_versions, include_raw=include_raw)
             try:
                 cached_raw = self.cache.get(cache_key)
                 if cached_raw:
@@ -136,26 +143,36 @@ class HybridRetriever:
         if not result.cache_hit:
             # 开启精排时放大粗召回与 RRF 候选池，避免 RRF 过早截断导致精排失效
             candidate_k = max(top_k * 3, 15) if self.reranker is not None else top_k
-            if mode in ("dense", "hybrid"):
+            if self.native_bm25 and mode == "hybrid" and not include_raw:
                 query_vector = self.embedder.embed([query])[0]
-                result.dense_raw = self.vector_store.search(
-                    tenant_id, query_vector, top_k=max(candidate_k, self.dense_top_k), active_versions=active_versions
-                )
-            if mode in ("bm25", "hybrid"):
-                result.bm25_raw = self._search_bm25(
-                    tenant_id, query, max(candidate_k, self.bm25_top_k), active_versions
-                )
-
-            if mode == "dense":
-                result.hits = result.dense_raw[:candidate_k]
-            elif mode == "bm25":
-                result.hits = result.bm25_raw[:candidate_k]
+                result.hits = self.vector_store.search_hybrid(
+                    tenant_id, query, query_vector, top_k=max(candidate_k, self.dense_top_k, self.bm25_top_k),
+                    rrf_k=self.rrf_k, active_versions=active_versions,
+                )[:candidate_k]
+                if query.strip():
+                    for hit in result.hits:
+                        hit.extra["rrf_score"] = hit.score
             else:
-                from app.rag.fusion import rrf_fuse
+                if mode in ("dense", "hybrid"):
+                    query_vector = self.embedder.embed([query])[0]
+                    result.dense_raw = self.vector_store.search(
+                        tenant_id, query_vector, top_k=max(candidate_k, self.dense_top_k), active_versions=active_versions
+                    )
+                if mode in ("bm25", "hybrid"):
+                    result.bm25_raw = self._search_bm25(
+                        tenant_id, query, max(candidate_k, self.bm25_top_k), active_versions
+                    )
 
-                result.hits = rrf_fuse([result.dense_raw, result.bm25_raw], k=self.rrf_k, top_k=candidate_k)
-                for hit in result.hits:
-                    hit.extra["rrf_score"] = hit.score
+                if mode == "dense":
+                    result.hits = result.dense_raw[:candidate_k]
+                elif mode == "bm25":
+                    result.hits = result.bm25_raw[:candidate_k]
+                else:
+                    from app.rag.fusion import rrf_fuse
+
+                    result.hits = rrf_fuse([result.dense_raw, result.bm25_raw], k=self.rrf_k, top_k=candidate_k)
+                    for hit in result.hits:
+                        hit.extra["rrf_score"] = hit.score
 
             if self.reranker is not None and result.hits:
                 result.hits = self.reranker.rerank(query, list(result.hits), top_k=top_k)

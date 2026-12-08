@@ -392,7 +392,8 @@ def search(body: SearchIn, user: AuthUser = Depends(require_retrieval_allowance)
     container = get_container()
     try:
         with model_allowance(user.user_id, user.tenant_id):
-            result = container.retriever.retrieve(db, user.tenant_id, body.query, mode=body.mode, top_k=body.top_k)
+            result = container.retriever.retrieve(db, user.tenant_id, body.query, mode=body.mode, top_k=body.top_k,
+                                                  include_raw=True)
     except BudgetExceededError as exc:
         raise HTTPException(429, str(exc)) from exc
     return {
@@ -443,7 +444,7 @@ def debug_search(body: DebugSearchIn, user: AuthUser = Depends(authenticated_use
     try:
         with model_allowance(user.user_id, user.tenant_id):
             result = container.retriever.retrieve(db, namespace, body.query, top_k=body.top_k, log=False,
-                                                  active_versions=versions)
+                                                  active_versions=versions, include_raw=True)
     except BudgetExceededError as exc:
         raise HTTPException(429, str(exc)) from exc
     data.update(dense=[hit.to_dict() for hit in result.dense_raw[:body.top_k]],

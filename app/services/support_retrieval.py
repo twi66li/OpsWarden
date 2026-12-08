@@ -51,10 +51,18 @@ def retrieve_for_case(container, tenant_id, user_id, context, query, top_k, *, s
         scopes = {}
         for doc in (*official, *private):
             scopes.setdefault(doc.tenant_id, {})[doc.id] = doc.active_version_id
+        native_bm25 = getattr(container.vector_store, "supports_native_bm25", False) is True
         for scope, active in scopes.items():
-            if vector is not None:
-                routes.append(container.vector_store.search(scope, vector, top_k=8, active_versions=active))
-            routes.append(container.bm25.search(scope, query, top_k=8, active_versions=active))
+            if native_bm25:
+                if lexical_only:
+                    routes.append(container.vector_store.search_bm25(scope, query, top_k=8, active_versions=active))
+                else:
+                    routes.append(container.vector_store.search_hybrid(scope, query, vector, top_k=8, rrf_k=60,
+                                                                       active_versions=active))
+            else:
+                if vector is not None:
+                    routes.append(container.vector_store.search(scope, vector, top_k=8, active_versions=active))
+                routes.append(container.bm25.search(scope, query, top_k=8, active_versions=active))
     reranker = None if lexical_only else container.reranker
     candidate_k = max(top_k * 3, 15) if reranker else max(top_k, 8)
     candidates = rrf_fuse(routes, k=60, top_k=candidate_k)

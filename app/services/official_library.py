@@ -35,7 +35,8 @@ def ensure_library(db, container):
             continue
         if previous:
             container.vector_store.delete_doc(OFFICIAL_TENANT, doc_id)
-            container.bm25.remove_doc(OFFICIAL_TENANT, doc_id)
+            if getattr(container.vector_store, "supports_native_bm25", False) is not True:
+                container.bm25.remove_doc(OFFICIAL_TENANT, doc_id)
             previous.content = content
         doc = previous or Document(id=doc_id, tenant_id=OFFICIAL_TENANT, title=item["title"],
                                    source=item["url"], content=content, created_by="platform")

@@ -918,7 +918,8 @@ def process_version(
                     raise LeaseLostError(f"indexing 进度更新租约失效: version_id={version_id}")
 
             _assert_lease_active(version_id, lease, lost_event, session_factory=factory)
-            container.bm25.add(doc_tenant_id, chunks)
+            if getattr(container.vector_store, "supports_native_bm25", False) is not True:
+                container.bm25.add(doc_tenant_id, chunks)
 
             doc_content = "\n\n".join(p["text"] for p in pages)
             if not complete_version_with_lease(

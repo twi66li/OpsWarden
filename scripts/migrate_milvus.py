@@ -9,7 +9,6 @@ from pathlib import Path
 from urllib.parse import quote
 
 import httpx
-from qdrant_client import QdrantClient
 
 from app.config import Settings
 from app.rag.milvus_store import MilvusVectorStore
@@ -121,6 +120,8 @@ def compare_dense(source, target, queries):
 
 
 def main():
+    from qdrant_client import QdrantClient
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target-uri", required=True)
     parser.add_argument("--target-collection", required=True)
@@ -153,8 +154,10 @@ def main():
                 for piece in response.iter_bytes():
                     output.write(piece)
         backup = {"snapshot": snapshot.name, "local_file": str(backup_path)}
+    # 这条迁移路径按精确余弦结果与 Qdrant 源作对照。
     target = MilvusVectorStore(args.target_uri, args.target_collection, settings.embedding_dim,
-                               settings.milvus_token, args.db_name)
+                               settings.milvus_token, args.db_name, bm25_enabled=settings.milvus_bm25_enabled,
+                               index_type="FLAT", consistency_level=settings.milvus_consistency_level)
     try:
         identity = hashlib.sha256(f"{args.target_uri}|{args.db_name}|{args.target_collection}".encode()).hexdigest()
         result = migrate(source, collection, target, args.checkpoint, identity, backup)

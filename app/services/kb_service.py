@@ -37,7 +37,8 @@ def ingest_document(db: Session, container, doc: Document, chunk_size: int = 500
         return 0
     vectors = container.embedder.embed([c["text"] for c in chunks])
     container.vector_store.upsert(doc.tenant_id, chunks, vectors)
-    container.bm25.add(doc.tenant_id, chunks)
+    if getattr(container.vector_store, "supports_native_bm25", False) is not True:
+        container.bm25.add(doc.tenant_id, chunks)
     doc.chunk_count = len(chunks)
     db.add(doc)
     db.commit()
@@ -59,13 +60,16 @@ def delete_document(db: Session, container, doc: Document) -> None:
             site.data = {**site.data, "doc_ids": [doc_id for doc_id in site.data["doc_ids"] if doc_id != doc.id]}
     db.commit()  # 检索先按数据库有效文档过滤；清理索引失败也不会召回已删除资料。
     container.vector_store.delete_doc(doc.tenant_id, doc.id)
-    container.bm25.remove_doc(doc.tenant_id, doc.id)
+    if getattr(container.vector_store, "supports_native_bm25", False) is not True:
+        container.bm25.remove_doc(doc.tenant_id, doc.id)
 
 
 def rebuild_bm25_from_db(db: Session, container) -> int:
     """用与向量库同源同界的分块重建 BM25 索引（按租户）。"""
     from collections import defaultdict
 
+    if getattr(container.vector_store, "supports_native_bm25", False) is True:
+        return 0
     tenants = sorted({doc.tenant_id for doc in db.query(Document).all()})
     by_tenant: dict[str, list[dict]] = defaultdict(list)
     for tenant_id in tenants:
@@ -76,7 +80,7 @@ def rebuild_bm25_from_db(db: Session, container) -> int:
 
 
 def warm_indexes(db: Session, container) -> int:
-    """启动/评测前重建索引：BM25 全量重建；向量库为空时从业务数据库回填向量。
+    """启动/评测前回填空向量库，并按需重建进程内 BM25。
 
     BM25 分块一律取自向量库已有 payload（与稠密检索同源同界）。此前从业务数据库重新
     分块（默认 500 字符）会与入库时分块（如 n31real 语料的 2000 字符）漂移：
@@ -85,8 +89,11 @@ def warm_indexes(db: Session, container) -> int:
     """
     from collections import defaultdict
 
-    docs = db.query(Document).filter_by(deleted_at=None).all()
+    native_bm25 = getattr(container.vector_store, "supports_native_bm25", False) is True
     vector_empty = getattr(container.vector_store, "count", lambda t=None: 0)() == 0
+    if native_bm25 and not vector_empty:
+        return 0
+    docs = db.query(Document).filter_by(deleted_at=None).all()
     if vector_empty:
         for doc in docs:
             versions = db.query(DocumentVersion.id).filter_by(doc_id=doc.id, status="ready").all()
@@ -103,6 +110,8 @@ def warm_indexes(db: Session, container) -> int:
             if chunks:
                 vectors = container.embedder.embed([c["text"] for c in chunks])
                 container.vector_store.upsert(doc.tenant_id, chunks, vectors)
+    if native_bm25:
+        return 0
     by_tenant: dict[str, list[dict]] = defaultdict(list)
     for tenant_id in sorted({doc.tenant_id for doc in docs}):
         by_tenant[tenant_id].extend(container.vector_store.scroll_tenant(tenant_id))
