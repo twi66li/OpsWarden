@@ -86,7 +86,7 @@ def usage_now() -> dict:
     settled: set[str] = set()
     rows = []
     if LEDGER.exists():
-        rows = [json.loads(l) for l in LEDGER.read_text(encoding="utf-8").splitlines() if l.strip()]
+        rows = [json.loads(line) for line in LEDGER.read_text(encoding="utf-8").splitlines() if line.strip()]
         settled = {r.get("id") for r in rows if r.get("type") in ("committed", "committed_unknown")}
     for r in rows:
         m = r.get("model", "?")

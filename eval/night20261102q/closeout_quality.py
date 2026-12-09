@@ -36,13 +36,14 @@ def main():
     import run_quality_eval as original
     from quality_budget import usage_now
     os.environ["CHAT_MODEL_CANDIDATES"] = "[]"  # 对照与裁判固定模型，失败留痕，不换模型追分。
+    from fastapi.testclient import TestClient
+
     from app.config import get_settings
     from app.container import get_container, reset_container
     from app.db.base import SessionLocal
     from app.db.models import User
-    from app.services.model_api import ChatAPI
-    from fastapi.testclient import TestClient
     from app.main import app
+    from app.services.model_api import ChatAPI
 
     OUT.mkdir(exist_ok=True)
     frozen = original.frozen()

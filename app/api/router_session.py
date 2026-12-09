@@ -1,17 +1,15 @@
 """会话接口：创建 / 列表 / 详情（含消息）。"""
 
-from dataclasses import replace
-
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from app.api.schemas import SessionIn
-from app.auth.deps import AuthUser, get_assistant_user, get_current_user
+from app.auth.deps import AuthUser, authenticated_user, get_current_user
 from app.container import get_container
 from app.db.base import SessionLocal, get_db, run_with_sqlite_retry
-from app.db.models import AgentRun, Message, SupportCase
+from app.db.models import AgentRun, Incident, IncidentEvidence, Message, SupportCase, WebsiteProfile
 from app.services import background_runs, chat_service
 from app.services.assistant_quota import admit_chat, usage
 from app.services.cache import check_rate_limit
@@ -19,7 +17,7 @@ from app.services.case_service import assert_editable, case_status, create_case_
 from app.services.maintenance_timeline import record_event
 from app.services.support_evidence import EvidenceIn, new_evidence, owned_case, owned_site, redact
 from app.services.support_report import case_dict
-from app.services.visitor_service import DEMO_DRILL_PREFIX, DEMO_RECORD_PREFIX, VISITOR_ID
+from app.services.visitor_service import DEMO_DRILL_PREFIX, DEMO_RECORD_PREFIX, VISITOR_ID, VISITOR_TENANT
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 assistant_router = APIRouter(prefix="/api/assistant", tags=["assistant"])
@@ -121,20 +119,62 @@ def rename_session(session_id: str, body: RenameIn, user: AuthUser = Depends(get
 
 
 @assistant_router.get("/usage")
-def assistant_usage(user: AuthUser = Depends(get_assistant_user), db: Session = Depends(get_db)):
+def assistant_usage(user: AuthUser = Depends(authenticated_user), db: Session = Depends(get_db)):
     return usage(db, user)
 
 
 @assistant_router.get("/conversations")
-def assistant_list(user: AuthUser = Depends(get_assistant_user), db: Session = Depends(get_db)):
-    items = [session_summary(s) for s in chat_service.list_sessions(db, user.tenant_id, user.user_id, assistant_chat=True)]
+def assistant_list(user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    sessions = chat_service.list_sessions(db, user.tenant_id, user.user_id, assistant_chat=True)
     if user.is_guest:
-        items.extend(
+        return [
             {**session_summary(s), "read_only": True}
-            for s in chat_service.list_sessions(db, user.tenant_id, VISITOR_ID, assistant_chat=True)
+            for s in sessions
             if s.id.startswith(DEMO_RECORD_PREFIX)
-        )
-    return items
+        ]
+    if not sessions:
+        return []
+    latest = (db.query(AgentRun.session_id.label("thread"), AgentRun.data["managed_site_id"].as_string().label("site"),
+                       AgentRun.data["incident_id"].as_string().label("incident"),
+                       func.row_number().over(partition_by=AgentRun.session_id,
+                                              order_by=(AgentRun.created_at.desc(), AgentRun.id.desc())).label("rank"))
+              .filter(AgentRun.tenant_id == user.tenant_id, AgentRun.session_id.in_([s.id for s in sessions]),
+                      AgentRun.mode == "site_assist").subquery())
+    rows = (db.query(latest.c.thread, WebsiteProfile.data, Incident.id, Incident.data, Incident.status)
+            .join(WebsiteProfile, and_(WebsiteProfile.id == latest.c.site, WebsiteProfile.user_id == user.user_id,
+                                      WebsiteProfile.tenant_id == user.tenant_id, WebsiteProfile.deleted_at.is_(None)))
+            .outerjoin(Incident, and_(Incident.id == latest.c.incident, Incident.site_id == WebsiteProfile.id))
+            .filter(latest.c.rank == 1))
+    context = {thread: {"site_name": site.get("name"), "incident_id": incident,
+                        "incident_name": (detail or {}).get("classification") or (detail or {}).get("rule_name"),
+                        "incident_status": state} for thread, site, incident, detail, state in rows}
+    return [{**session_summary(s), **context.get(s.id, {})} for s in sessions]
+
+
+@assistant_router.get("/demo-cases")
+def demo_cases(_user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    sessions = chat_service.list_sessions(db, VISITOR_TENANT, VISITOR_ID, assistant_chat=True)
+    return [session_summary(session) for session in sessions if session.id.startswith(DEMO_RECORD_PREFIX)]
+
+
+@assistant_router.get("/demo-cases/{session_id}")
+def demo_case(session_id: str, _user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    session = chat_service.get_session(db, VISITOR_TENANT, session_id, VISITOR_ID) if session_id.startswith(
+        DEMO_RECORD_PREFIX) else None
+    if session is None or not session.assistant_chat:
+        raise HTTPException(404, "示例案例不存在")
+    from app.services.visitor_examples import INCIDENTS
+
+    example = next((item for item in INCIDENTS if session_id == DEMO_RECORD_PREFIX + item.key + "-chat"), None)
+    case = db.get(SupportCase, session_id[:-5] + "-case")
+    context = None
+    if example and case and case.tenant_id == VISITOR_TENANT and case.user_id == VISITOR_ID:
+        context = {"site": case.data.get("profile", {}).get("name", ""),
+                   "environment": case.data.get("profile", {}).get("environment", ""),
+                   "severity": example.severity, "impact": example.impact, "evidence": example.evidence,
+                   "approval": example.review.status, "comment": example.review.comment,
+                   "verification": example.verification, "follow_up": example.follow_up}
+    return {**session_history(db, session), "read_only": True, "context": context}
 
 
 def limit_assistant_write(user):
@@ -144,7 +184,7 @@ def limit_assistant_write(user):
 
 
 @assistant_router.post("/conversations", status_code=201)
-def assistant_create(body: SessionIn, user: AuthUser = Depends(get_assistant_user), db: Session = Depends(get_db)):
+def assistant_create(body: SessionIn, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
     limit_assistant_write(user)
     return session_summary(chat_service.create_session(
         db, user.tenant_id, user.user_id, redact(body.title.strip())["text"] or "新对话", assistant_chat=True,
@@ -163,12 +203,27 @@ def _active_run_id(db: Session, tenant_id: str, target_session_id: str) -> str |
 
 
 @assistant_router.get("/conversations/{session_id}")
-def assistant_history(session_id: str, user: AuthUser = Depends(get_assistant_user), db: Session = Depends(get_db)):
-    if user.is_guest and session_id.startswith(DEMO_RECORD_PREFIX):
-        demo_user = replace(user, user_id=VISITOR_ID)
-        return {**session_history(db, owned_session(db, demo_user, session_id, assistant_only=True)),
+def assistant_history(session_id: str, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    if user.is_guest:
+        if not session_id.startswith(DEMO_RECORD_PREFIX):
+            raise HTTPException(404, "对话不存在")
+        return {**session_history(db, owned_session(db, user, session_id, assistant_only=True)),
                 "read_only": True, "cases": {}}
     data = session_history(db, owned_session(db, user, session_id, assistant_only=True))
+    older = [m["meta"] for m in data["messages"] if isinstance(m.get("meta"), dict)
+             and m["meta"].get("run_id") and "incident_id" not in m["meta"]]
+    if older:
+        rows = (db.query(AgentRun.id, Incident.id, IncidentEvidence.incident_id)
+                .join(Incident, Incident.id == AgentRun.data["incident_id"].as_string())
+                .join(WebsiteProfile, WebsiteProfile.id == Incident.site_id)
+                .outerjoin(IncidentEvidence, IncidentEvidence.incident_id == Incident.id)
+                .filter(AgentRun.session_id == session_id, AgentRun.tenant_id == user.tenant_id,
+                        WebsiteProfile.user_id == user.user_id, WebsiteProfile.deleted_at.is_(None),
+                        AgentRun.id.in_([m["run_id"] for m in older])))
+        links = {run:(incident, bool(snapshot)) for run,incident,snapshot in rows}
+        for meta in older:
+            if link := links.get(meta["run_id"]):
+                meta["incident_id"], meta["incident_snapshot"] = link
     case_ids = {
         m["meta"].get("case_id")
         for m in data["messages"]
@@ -184,13 +239,13 @@ def assistant_history(session_id: str, user: AuthUser = Depends(get_assistant_us
 
 
 @assistant_router.patch("/conversations/{session_id}")
-def assistant_rename(session_id: str, body: RenameIn, user: AuthUser = Depends(get_assistant_user),
+def assistant_rename(session_id: str, body: RenameIn, user: AuthUser = Depends(get_current_user),
                      db: Session = Depends(get_db)):
     return rename(db, owned_session(db, user, session_id, assistant_only=True), body.title)
 
 
 @assistant_router.delete("/conversations/{session_id}")
-def assistant_delete(session_id: str, user: AuthUser = Depends(get_assistant_user), db: Session = Depends(get_db)):
+def assistant_delete(session_id: str, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
     owned_session(db, user, session_id, assistant_only=True)
     count = chat_service.delete_sessions(db, user.tenant_id, user.user_id, [session_id])
     db.commit()
@@ -204,7 +259,7 @@ class PersonalReplyIn(BaseModel):
 
 
 @assistant_router.post("/conversations/{session_id}/personal-turn")
-def personal_turn(session_id: str, body: PersonalReplyIn, user: AuthUser = Depends(get_assistant_user)):
+def personal_turn(session_id: str, body: PersonalReplyIn, user: AuthUser = Depends(get_current_user)):
     """记录浏览器直连模型的消息。模型地址与凭据仅由浏览器持有。"""
     limit_assistant_write(user)
 

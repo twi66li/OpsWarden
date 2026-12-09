@@ -284,7 +284,7 @@ export default function DrillWalkthrough({ guest, hasActiveChat }: { guest: bool
               </div>
               <div className="drill-code-row">
                 <span className={`drill-pill ${serviceRecovered ? 'ok' : 'err'}`}>
-                  {serviceRecovered ? 'pool_wait: 18ms' : 'ERR_5003: db_pool_wait_timeout'}
+                  {serviceRecovered ? '3 次复测: 76 / 81 / 69ms' : 'P95: 1190ms · ERR_5003'}
                 </span>
               </div>
               <div className="drill-code-row">
@@ -306,11 +306,11 @@ export default function DrillWalkthrough({ guest, hasActiveChat }: { guest: bool
             <ul className="drill-tool-list">
               <li className={metricsVisible ? 'visible' : ''}>
                 <code>query_service_metrics()</code>
-                <span className="drill-pill info">err_rate: 42%</span>
+                <span className="drill-pill info">5xx: 9 / 27 · 33%</span>
               </li>
               <li className={logsVisible ? 'visible' : ''}>
                 <code>query_logs()</code>
-                <span className="drill-pill err">ERR_5003 × 18</span>
+                <span className="drill-pill err">ERR_5003</span>
               </li>
               <li className={runbookVisible ? 'visible' : ''}>
                 <code>search_runbook()</code>
@@ -426,20 +426,20 @@ export default function DrillWalkthrough({ guest, hasActiveChat }: { guest: bool
                 <div className="drill-probe-row">
                   <span className="k">恢复前</span>
                   <div className="drill-probe-codes">
+                    <span className="probe-code err">9 / 27</span>
                     <span className="probe-code err">500</span>
-                    <span className="probe-code err">500</span>
-                    <span className="probe-code err">500</span>
+                    <span className="probe-code err">P95 1.19s</span>
                   </div>
                 </div>
                 <div className="drill-probe-row">
                   <span className="k">恢复后</span>
                   <div className="drill-probe-codes">
-                    {[0, 1, 2].map(index => (
+                    {[76, 81, 69].map((elapsed, index) => (
                       <span
-                        key={index}
+                        key={elapsed}
                         className={`probe-code ${index < probeCount ? 'ok active' : 'idle'}`}
                       >
-                        {index < probeCount ? '200' : '···'}
+                        {index < probeCount ? `200 · ${elapsed}ms` : '···'}
                       </span>
                     ))}
                   </div>

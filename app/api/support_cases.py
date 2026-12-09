@@ -11,6 +11,7 @@ from app.services import chat_service
 from app.services.case_service import (
     CASE_STATUSES,
     assert_editable,
+    case_recoveries,
     create_case_record,
     is_archived,
     list_cases,
@@ -149,6 +150,7 @@ def change_status(
 def get_case(session_id: str, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
     case = owned_case(db, user, session_id)
     result = case_dict(case)
+    result["recovery"] = case_recoveries(db, user, [case.session_id]).get(case.session_id)
     handoff = db.get(CaseHandoff, session_id)
     if handoff:
         result["handoff"] = {

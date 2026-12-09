@@ -6,12 +6,13 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
+from pydantic import Field
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.api.schemas import DocumentIn, SearchIn
-from app.auth.deps import AuthUser, get_current_user, require_roles
+from app.auth.deps import AuthUser, authenticated_user, get_current_user, require_workspace_user, workspace_viewer
 from app.container import get_container
 from app.db.base import SessionLocal, get_db, run_with_sqlite_retry
 from app.db.models import Document, DocumentChunk, DocumentParent, DocumentVersion, Tenant, User
@@ -20,7 +21,7 @@ from app.services.assistant_quota import check_upload, model_allowance
 from app.services.budget import BudgetExceededError
 from app.services.cache import check_rate_limit
 from app.services.ingestion_service import enqueue
-from app.services.knowledge_access import personal_namespace, readable_namespaces
+from app.services.knowledge_access import kb_fingerprint, personal_namespace, readable_namespaces
 
 router = APIRouter(prefix="/api/kb", tags=["knowledge-base"])
 UPLOADS_PER_MINUTE = 10
@@ -70,13 +71,14 @@ def upload_document(
     title: str = Form(""),
     doc_id: str = Form(""),
     parsed_file: UploadFile | None = File(None),
-    user: AuthUser = Depends(require_roles("admin", "engineer")),
+    user: AuthUser = Depends(require_workspace_user),
     db: Session = Depends(get_db),
 ):
     return store_upload(file, title, doc_id, parsed_file, user, db)
 
 
-def store_upload(file: UploadFile, title: str, doc_id: str, parsed_file: UploadFile | None, user: AuthUser, db: Session):
+def store_upload(file: UploadFile, title: str, doc_id: str, parsed_file: UploadFile | None, user: AuthUser, db: Session,
+                 *, bind_site_id: str | None = None):
     container = get_container()
     if not check_rate_limit(container.cache, f"kb-upload:{user.user_id}", UPLOADS_PER_MINUTE):
         raise HTTPException(429, "资料上传过于频繁，请一分钟后重试")
@@ -87,7 +89,7 @@ def store_upload(file: UploadFile, title: str, doc_id: str, parsed_file: UploadF
             file.file.seek(0)
             if parsed_file:
                 parsed_file.file.seek(0)
-            return _store_upload(file, title, doc_id, parsed_file, user, db, version_id, container)
+            return _store_upload(file, title, doc_id, parsed_file, user, db, version_id, container, bind_site_id)
         except OperationalError:
             db.rollback()
             raise
@@ -98,7 +100,7 @@ def store_upload(file: UploadFile, title: str, doc_id: str, parsed_file: UploadF
     return result
 
 
-def _store_upload(file, title, doc_id, parsed_file, user, db, version_id, container):
+def _store_upload(file, title, doc_id, parsed_file, user, db, version_id, container, bind_site_id=None):
     filename = Path((file.filename or "").replace("\\", "/")).name
     if len(filename) > 200 or Path(filename).suffix.lower() not in (".pdf", ".md", ".txt"):
         raise HTTPException(400, "请上传PDF、Markdown或TXT文件，文件名不超过200字符")
@@ -106,6 +108,20 @@ def _store_upload(file, title, doc_id, parsed_file, user, db, version_id, contai
     parsed_data = parsed_file.file.read(10 * 1024 * 1024 + 1) if parsed_file else b""
     if not data or len(data) > 10 * 1024 * 1024 or len(parsed_data) > 10 * 1024 * 1024:
         raise HTTPException(400, "原文件和解析文件各不超过10MB，原文件不能为空")
+    if user.is_guest:
+        from io import BytesIO
+
+        from pypdf import PdfReader
+
+        if Path(filename).suffix.lower() != ".pdf" or parsed_file:
+            raise HTTPException(400, "访客仅可上传原始 PDF 文件")
+        try:
+            pdf = PdfReader(BytesIO(data))
+            pages = 0 if pdf.is_encrypted else len(pdf.pages)
+        except Exception as exc:
+            raise HTTPException(400, "无法读取 PDF，请检查文件格式") from exc
+        if not 1 <= pages <= 20:
+            raise HTTPException(400, "访客 PDF 须为未加密的 1–20 页文档")
     if parsed_file and (Path(filename).suffix.lower() != ".pdf" or not parsed_data):
         raise HTTPException(400, "MinerU解析结果必须与原PDF一同上传")
     title = title.strip() or Path(filename).stem
@@ -123,11 +139,25 @@ def _store_upload(file, title, doc_id, parsed_file, user, db, version_id, contai
         db.flush()
     if namespace is None:
         raise HTTPException(404, "资料空间不存在")
+    site = None
+    if bind_site_id:
+        from app.services.incident_service import lock_site
+
+        site = lock_site(db, bind_site_id)
+        if site is None or site.deleted_at or not personal or site.user_id != user.user_id:
+            raise HTTPException(404, "站点不存在")
+        previous = db.query(Document).filter_by(tenant_id=user.tenant_id, source=filename, deleted_at=None).first()
+        doc_id = previous.id if previous else ""
+        if len(site.data.get("doc_ids", [])) >= 20 and doc_id not in site.data["doc_ids"]:
+            raise HTTPException(409, "站点已绑定 20 份资料，请先在站点设置中调整")
     existing = db.query(DocumentVersion).filter_by(tenant_id=user.tenant_id, content_hash=digest).all()
     for version in existing:
         if db.get(Document, version.doc_id).deleted_at is not None:
             continue
-        if (not doc_id or version.doc_id == doc_id) and version.index_config.get("input_hash") == input_hash:
+        if (not doc_id and not site or version.doc_id == doc_id) and version.index_config.get("input_hash") == input_hash:
+            if site and version.doc_id not in site.data.get("doc_ids", []):
+                site.data = {**site.data, "doc_ids": [*site.data.get("doc_ids", []), version.doc_id]}
+                db.commit()
             return {**_version_dict(version, db.get(Document, version.doc_id)), "duplicate": True}
     check_upload(db, user)
     # 已移出检索的版本仍占用原文件存储，计入上限。
@@ -169,15 +199,17 @@ def _store_upload(file, title, doc_id, parsed_file, user, db, version_id, contai
         content_hash=digest,
         original_path=str(original),
         parsed_path=parsed_path,
-        index_config={"input_hash": input_hash},
+        index_config={"input_hash": input_hash, **({"visitor_pdf": True} if user.is_guest else {})},
     )
     db.add(version)
+    if site and doc.id not in site.data.get("doc_ids", []):
+        site.data = {**site.data, "doc_ids": [*site.data.get("doc_ids", []), doc.id]}
     db.commit()
     return _version_dict(version, doc)
 
 
 @router.get("/versions/{version_id}")
-def get_version(version_id: str, user: AuthUser = Depends(get_current_user)):
+def get_version(version_id: str, user: AuthUser = Depends(authenticated_user)):
     with SessionLocal() as db:
         version, doc = _get_version(db, version_id, user)
         chunks = db.scalars(select(DocumentChunk).filter_by(version_id=version.id, tenant_id=version.tenant_id)).all()
@@ -185,7 +217,7 @@ def get_version(version_id: str, user: AuthUser = Depends(get_current_user)):
 
 
 @router.get("/versions/{version_id}/file")
-def get_original(version_id: str, user: AuthUser = Depends(get_current_user)):
+def get_original(version_id: str, user: AuthUser = Depends(authenticated_user)):
     with SessionLocal() as db:
         version, _ = _get_version(db, version_id, user)
         original_path = version.original_path
@@ -196,7 +228,7 @@ def get_original(version_id: str, user: AuthUser = Depends(get_current_user)):
 
 
 @router.get("/versions/{version_id}/status")
-def version_status(version_id: str, user: AuthUser = Depends(get_current_user)):
+def version_status(version_id: str, user: AuthUser = Depends(authenticated_user)):
     with SessionLocal() as db:
         version, doc = _get_version(db, version_id, user)
         return _version_dict(version, doc)
@@ -207,7 +239,7 @@ def retry_version(version_id: str, user: AuthUser = Depends(get_current_user), d
     version, doc = _get_version(db, version_id, user)
     if doc.deleted_at is not None:
         raise HTTPException(409, "文档已从资料库删除，不能重试或激活")
-    if version.tenant_id != personal_namespace(user.user_id) and user.role not in ("admin", "engineer"):
+    if version.tenant_id not in (user.tenant_id, personal_namespace(user.user_id)):
         raise HTTPException(403, "无权修改共享文档")
     updated = (
         db.query(DocumentVersion)
@@ -228,7 +260,7 @@ def activate_version(version_id: str, user: AuthUser = Depends(get_current_user)
     version, doc = _get_version(db, version_id, user)
     if doc.deleted_at is not None:
         raise HTTPException(409, "文档已从资料库删除，不能重试或激活")
-    if version.tenant_id != personal_namespace(user.user_id) and user.role not in ("admin", "engineer"):
+    if version.tenant_id not in (user.tenant_id, personal_namespace(user.user_id)):
         raise HTTPException(403, "无权修改共享文档")
     if version.status != "ready":
         raise HTTPException(409, "只有完成索引的版本可以生效")
@@ -240,7 +272,7 @@ def activate_version(version_id: str, user: AuthUser = Depends(get_current_user)
 
 
 @router.get("/chunks/{chunk_id}")
-def get_chunk(chunk_id: str, user: AuthUser = Depends(get_current_user)):
+def get_chunk(chunk_id: str, user: AuthUser = Depends(authenticated_user)):
     with SessionLocal() as db:
         chunk = db.scalar(
             select(DocumentChunk).where(
@@ -261,7 +293,7 @@ def get_chunk(chunk_id: str, user: AuthUser = Depends(get_current_user)):
 
 @router.post("/documents")
 def create_document(
-    body: DocumentIn, user: AuthUser = Depends(require_roles("admin", "engineer")), db: Session = Depends(get_db)
+    body: DocumentIn, user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)
 ):
     container = get_container()
     doc = Document(
@@ -294,7 +326,7 @@ def list_documents(user: AuthUser = Depends(get_current_user)):
 
 
 @router.get("/documents/{doc_id}")
-def get_document(doc_id: str, user: AuthUser = Depends(get_current_user)):
+def get_document(doc_id: str, user: AuthUser = Depends(authenticated_user)):
     with SessionLocal() as db:
         doc = db.scalar(
             select(Document).where(
@@ -311,11 +343,12 @@ def get_document(doc_id: str, user: AuthUser = Depends(get_current_user)):
             "source": doc.source,
             "content": doc.content,
             "chunk_count": doc.chunk_count,
+            "owned": doc.created_by == user.user_id,
         }
 
 
 @router.get("/documents/{doc_id}/versions")
-def list_versions(doc_id: str, user: AuthUser = Depends(get_current_user)):
+def list_versions(doc_id: str, user: AuthUser = Depends(authenticated_user)):
     with SessionLocal() as db:
         doc = db.scalar(
             select(Document).where(
@@ -334,7 +367,7 @@ def list_versions(doc_id: str, user: AuthUser = Depends(get_current_user)):
 
 @router.delete("/documents/{doc_id}")
 def delete_document(
-    doc_id: str, user: AuthUser = Depends(require_roles("admin", "engineer")), db: Session = Depends(get_db)
+    doc_id: str, user: AuthUser = Depends(require_workspace_user), db: Session = Depends(get_db)
 ):
     container = get_container()
     doc = (
@@ -358,8 +391,9 @@ def search(body: SearchIn, user: AuthUser = Depends(require_retrieval_allowance)
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "mode 必须是 dense/bm25/hybrid")
     container = get_container()
     try:
-        with model_allowance(user.user_id, user.tenant_id, user.role):
-            result = container.retriever.retrieve(db, user.tenant_id, body.query, mode=body.mode, top_k=body.top_k)
+        with model_allowance(user.user_id, user.tenant_id):
+            result = container.retriever.retrieve(db, user.tenant_id, body.query, mode=body.mode, top_k=body.top_k,
+                                                  include_raw=True)
     except BudgetExceededError as exc:
         raise HTTPException(429, str(exc)) from exc
     return {
@@ -374,3 +408,46 @@ def search(body: SearchIn, user: AuthUser = Depends(require_retrieval_allowance)
             "bm25_titles": [c.doc_title for c in result.bm25_raw[:5]],
         },
     }
+
+
+class DebugSearchIn(SearchIn):
+    scope: str = Field(default="official", pattern=r"^(official|personal|workspace)$")
+    site_id: str | None = Field(default=None, max_length=64)
+
+
+@router.post("/debug-search")
+def debug_search(body: DebugSearchIn, user: AuthUser = Depends(authenticated_user), db: Session = Depends(get_db)):
+    from app.services.official_library import OFFICIAL_TENANT
+    from app.services.support_evidence import owned_site
+
+    container = get_container()
+    if not check_rate_limit(container.cache, f"kb-retrieval:{user.user_id}", RETRIEVALS_PER_MINUTE):
+        raise HTTPException(429, "资料检索过于频繁，请一分钟后重试")
+    viewer = workspace_viewer(user)
+    site = owned_site(db, viewer, body.site_id) if body.site_id else None
+    owner = user if body.scope == "personal" else viewer
+    namespace = {"official": OFFICIAL_TENANT, "workspace": viewer.tenant_id,
+                 "personal": personal_namespace(owner.user_id)}[body.scope]
+    query = db.query(Document.id, Document.active_version_id).filter(
+        Document.tenant_id == namespace, Document.deleted_at.is_(None))
+    if body.scope != "official":
+        query = query.filter(Document.created_by == owner.user_id, Document.active_version_id.is_not(None))
+        if site is not None:
+            query = query.filter(Document.id.in_(site.data.get("doc_ids", [])))
+    versions = dict(query.all())
+    data = {"dense": [], "bm25": [], "final": [], "reranked": False, "cache_hit": False,
+            "latency_ms": 0, "kb_version": kb_fingerprint(db, viewer),
+            "cache_enabled": container.retriever.cache is not None and container.retriever.cache_ttl > 0,
+            "vector_backend": container.settings.vector_store_backend}
+    if not versions:
+        return data
+    try:
+        with model_allowance(user.user_id, user.tenant_id):
+            result = container.retriever.retrieve(db, namespace, body.query, top_k=body.top_k, log=False,
+                                                  active_versions=versions, include_raw=True)
+    except BudgetExceededError as exc:
+        raise HTTPException(429, str(exc)) from exc
+    data.update(dense=[hit.to_dict() for hit in result.dense_raw[:body.top_k]],
+                bm25=[hit.to_dict() for hit in result.bm25_raw[:body.top_k]], final=[hit.to_dict() for hit in result.hits],
+                reranked=result.reranked, cache_hit=result.cache_hit, latency_ms=round(result.latency_ms, 1))
+    return data

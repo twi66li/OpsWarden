@@ -672,7 +672,8 @@ def stop_worker():
 
 def enqueue(version_id: str, container, *, idempotency_key: str | None = None, session_factory=None) -> str | None:
     """幂等将文档版本放入数据库入库队列；已 ready 或已有有效租约的版本不会重复重置。"""
-    if _worker is None:
+    api_only = getattr(getattr(container, "settings", None), "runtime_role", "all") == "api"
+    if _worker is None and not api_only:
         raise RuntimeError("入库工作线程尚未启动")
     factory = _resolve_session_factory(session_factory)
 
@@ -725,7 +726,7 @@ def enqueue(version_id: str, container, *, idempotency_key: str | None = None, s
     target_id, should_wake = run_with_sqlite_retry(_enqueue)
     if target_id is None:
         return None
-    if should_wake:
+    if should_wake and not api_only:
         runtime = _current_runtime()
         if runtime is not None:
             runtime.wake_event.set()
@@ -808,7 +809,7 @@ def process_version(
             doc_title = doc.title
             doc_source = doc.source
             owner = db.get(User, doc.created_by) if doc.created_by else None
-            owner_quota = (owner.id, owner.tenant_id, owner.role) if owner else ("", doc_tenant_id, "admin")
+            owner_quota = (owner.id, owner.tenant_id) if owner else ("", doc_tenant_id)
             original_path = version.original_path
             filename = version.filename
             parsed_path = version.parsed_path
@@ -836,7 +837,7 @@ def process_version(
 
             settings = container.settings
             pdf_mode = getattr(settings, "pdf_parser_mode", "pypdf")
-            if not parsed_path and Path(filename).suffix.lower() == ".pdf" and (
+            if not parsed_path and not base_index_config.get("visitor_pdf") and Path(filename).suffix.lower() == ".pdf" and (
                 pdf_mode == "mineru" or (pdf_mode == "auto" and settings.mineru_api_key.get_secret_value().strip())
             ):
                 def check_lease():
@@ -917,7 +918,8 @@ def process_version(
                     raise LeaseLostError(f"indexing 进度更新租约失效: version_id={version_id}")
 
             _assert_lease_active(version_id, lease, lost_event, session_factory=factory)
-            container.bm25.add(doc_tenant_id, chunks)
+            if getattr(container.vector_store, "supports_native_bm25", False) is not True:
+                container.bm25.add(doc_tenant_id, chunks)
 
             doc_content = "\n\n".join(p["text"] for p in pages)
             if not complete_version_with_lease(

@@ -55,16 +55,15 @@ def test_delete_website_preserve_or_delete_related_cases(client, admin_headers, 
             assert client.delete(f"/api/support/cases/{case['id']}", headers=admin_headers).status_code == 200
 
 
-def test_registration_has_private_workspace_without_admin_privileges(client):
-    response = client.post("/auth/register", json={"username":"workspace_new_user", "password":"pass123456", "role":"admin", "tenant_id":"default"})
-    auth = response.json()
-    assert response.status_code == 200 and auth["role"] == "viewer" and auth["tenant_id"] != "default"
-    headers = {"Authorization":"Bearer " + auth["access_token"]}
+def test_provisioned_user_has_private_workspace_without_admin_privileges(client):
+    headers = register(client, "workspace_new_user", "pass123456")
+    auth = client.get("/auth/me", headers=headers).json()
+    assert auth["role"] == "user" and auth["tenant_id"] != "default"
     assert client.get("/api/support/sites", headers=headers).json() == []
     assert client.get("/api/support/cases", headers=headers).json() == []
     assert client.get("/api/sessions", headers=headers).json() == []
     assert client.post("/api/support/sites", json={"name":"我的第一个网站"}, headers=headers).status_code == 200
     assert client.get("/api/eval/runs", headers=headers).status_code == 403
-    assert client.post("/api/admin/users", json={"username":"unauthorized_admin", "password":"pass123456", "role":"admin"}, headers=headers).status_code == 403
+    assert client.post("/api/admin/users", json={"username":"unauthorized_admin", "password":"pass123456", "role":"admin"}, headers=headers).status_code in (404, 405)
     other = register(client, "workspace_other_user", "pass123456")
     assert client.get("/api/support/sites", headers=other).json() == []

@@ -2,8 +2,10 @@
 
 import json
 import time
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextvars import copy_context
+from itertools import chain
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -11,6 +13,7 @@ from app.config import get_settings
 from app.services.budget import BudgetExceededError, BudgetLedgerError
 from app.services.metrics_service import known_service_names
 from app.services.run_service import LeaseLostError, RunCancelled, check_cancelled, emit, push_live, tool_deadline
+from app.services.support_evidence import redact
 
 
 class _Args(BaseModel):
@@ -49,6 +52,48 @@ class EvidenceLineArgs(_Args):
     line_end: int = Field(ge=1)
 
 
+class NodeLogArgs(_Args):
+    source_id: str = Field(pattern=r"^[a-zA-Z0-9_.-]{1,64}$")
+    lines: int = Field(default=50, ge=1, le=100)
+
+
+class ContainerLogsArgs(_Args):
+    target: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
+    lines: int = Field(default=80, ge=1, le=200)
+    since: str | None = Field(default=None, pattern=r"^\d{1,3}[smh]$")
+
+
+class OptionalContainerArgs(_Args):
+    target: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
+
+
+class ProbeUpstreamArgs(_Args):
+    target: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9._-]{1,128}(?::\d{1,5})?$")
+
+
+class TrendArgs(_Args):
+    window: Literal["30m", "2h", "24h"] = "2h"
+
+
+class RemediationProposalArgs(_Args):
+    action: Literal["restart_container", "reload_nginx_safe", "rollback_container", "cleanup_temp_logs"]
+    target: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
+    reason: str = Field(min_length=2, max_length=240)
+
+    @model_validator(mode="after")
+    def validate_target(self):
+        if self.action in ("restart_container", "rollback_container") and not self.target:
+            raise ValueError("重启或回滚容器必须提供白名单 target 容器名")
+        if self.action not in ("restart_container", "rollback_container") and self.target:
+            raise ValueError("该动作不需要 target 容器名")
+        return self
+
+
+NODE_TOOLS = ("get_host_metrics", "list_containers", "tail_log", "inspect_site_topology",
+              "query_nginx_slow_summary", "query_metric_trend", "tail_container_logs", "get_container_stats",
+              "inspect_recent_changes", "probe_upstream")
+
+
 ARGUMENTS = {
     "search_runbook": SearchArgs,
     "query_service_metrics": MetricsArgs,
@@ -58,8 +103,30 @@ ARGUMENTS = {
     "search_saved_cases": SearchArgs,
     "get_site_overview": _Args,
     "read_evidence_lines": EvidenceLineArgs,
+    "get_host_metrics": _Args,
+    "list_containers": _Args,
+    "tail_log": NodeLogArgs,
+    "tail_container_logs": ContainerLogsArgs,
+    "get_container_stats": OptionalContainerArgs,
+    "inspect_recent_changes": OptionalContainerArgs,
+    "probe_upstream": ProbeUpstreamArgs,
+    "inspect_site_topology": _Args,
+    "query_nginx_slow_summary": _Args,
+    "query_metric_trend": TrendArgs,
+    "propose_remediation": RemediationProposalArgs,
 }
 DESCRIPTIONS = {
+    "get_host_metrics": "只读取得当前纳管站点主机 CPU、内存及磁盘使用率。",
+    "list_containers": "只读取得当前纳管站点白名单容器状态、重启和 OOM 信息。",
+    "tail_log": "只读取得当前纳管站点已脱敏日志片段。网关错误和访问分别使用 nginx_error、nginx_access。",
+    "tail_container_logs": "读取白名单容器最近的 stdout 和 stderr 脱敏日志，用于核对启动错误和异常堆栈。",
+    "get_container_stats": "采集指定或全部白名单容器此刻的 CPU、内存、I/O 和进程数。",
+    "inspect_recent_changes": "核查容器镜像、启停时间与 Nginx 配置指纹，用于对照最近变更。",
+    "probe_upstream": "从节点侧仅对站点 Nginx 拓扑中的上游端口做 TCP 连通性探活。",
+    "inspect_site_topology": "只读取得当前纳管站点 Nginx 路由、容器和 Compose 依赖。",
+    "query_nginx_slow_summary": "只读统计当前纳管站点 Nginx 请求状态、P95/P99 和上游耗时。",
+    "query_metric_trend": "只读查询已绑定站点的历史主机指标和 HTTP 探针延迟，窗口可选 30m、2h、24h。",
+    "propose_remediation": "仅创建待人工审批的受控运维工单（触发 LangGraph interrupt 挂起并采集现场 state_hash），绝不直接执行写操作。仅支持白名单动作 restart_container、reload_nginx_safe、rollback_container、cleanup_temp_logs；容器动作前必须先通过 list_containers 确认白名单容器名。",
     "read_evidence_lines": "只读查看本次已提交证据的原文。传入证据编号和实际起止行号，每次最多12行。",
     "get_site_overview": "只读查询当前选中网站的实际背景、关联资料和本人问题概况；没有关联网站时返回no_data，不代表实时运行状态。",
     "search_saved_cases": "只读查询本人在同一网站确认保存的处理案例，作为历史参考，不代表本次根因。",
@@ -111,16 +178,19 @@ def _timed_execute(execute, name, args, deadline):
         return result
 
 
-def _wait_for_tool(future, deadline):
-    while True:
-        check_cancelled()
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
+def _ready_tools(pending):
+    try:
+        while pending:
+            check_cancelled()
+            remaining = min(row[6] for row in pending.values()) - time.monotonic()
+            ready, _ = wait(pending, timeout=max(0, min(0.1, remaining)), return_when=FIRST_COMPLETED)
+            now = time.monotonic()
+            for future in tuple(pending):
+                if future in ready or pending[future][6] <= now:
+                    yield pending.pop(future), future in ready
+    finally:
+        for future in pending:
             future.cancel()
-            raise TimeoutError("只读工具超时")
-        done, _ = wait({future}, timeout=min(0.1, remaining))
-        if done:
-            return future.result()
 
 
 def _validation_fields(exc: ValidationError) -> list[str]:
@@ -139,10 +209,12 @@ def run_tool_loop(
     *,
     history=(),
     timeout=8.0,
-    max_tool_calls=3,
+    max_tool_calls=8,
     tool_names=None,
     system_prompt=None,
     tool_timeouts=None,
+    output_cap=None,
+    max_rounds=5,
 ):
     names = tuple(tool_names) if tool_names is not None else tuple(t["function"]["name"] for t in TOOL_SCHEMAS)
     schemas = [
@@ -185,31 +257,44 @@ def run_tool_loop(
         emit("agent_end", {k: v for k, v in data.items() if k not in ("messages", "tool_events")})
         return data
 
-    for _ in range(max_tool_calls + 1):  # 另留一轮只回答；模型回合数不等于工具次数。
+    rounds = max_rounds if max_rounds is not None else 5
+    for number in range(1, rounds + 1):
         check_cancelled()
+        allow_tools = bool(names) and used < max_tool_calls and number < rounds
+        mode = "finalize" if not allow_tools else "initial" if number == 1 else "followup"
+        push_live({"type": "plan_round", "round": number, "max_rounds": rounds, "mode": mode,
+                   "status": "running", "message": f"模型规划 · 第 {number} 轮"})
         try:
-            message = api.tool_turn(messages, schemas, allow_tools=used < max_tool_calls)
+            message = api.tool_turn(messages, schemas, allow_tools=allow_tools,
+                                    **({"output_cap": output_cap} if output_cap is not None else {}))
         except (BudgetExceededError, BudgetLedgerError):
+            push_live({"type": "plan_round_end", "round": number, "status": "blocked", "summary": "模型额度或账本阻止继续"})
             raise  # 预算停止/账本失败是基础设施停机信号，不伪装成一次普通模型失败
         except RunCancelled:
             raise
         except Exception as exc:
+            push_live({"type": "plan_round_end", "round": number, "status": "error", "summary": "模型调用失败"})
             return finish(f"模型调用失败（{type(exc).__name__}），当前证据不足，无法确认诊断结论。", "model_error")
         messages.append(message)
         emit("assistant_message", message)
         calls = message.get("tool_calls", [])
+        push_live({"type": "plan_round_end", "round": number, "status": "ok",
+                   "summary": f"模型返回 {len(calls)} 项工具请求" if calls else "已取得模型回复"})
         if not calls:
             answer = message.get("content") or "模型未给出可用答案，当前证据不足。"
             if used == max_tool_calls:
                 answer += f"\n\n工具调用已达{max_tool_calls}次上限；仅依据已取得证据回答，未验证的信息仍不确定。"
             return finish(answer, "answered")
+        if not allow_tools:
+            return finish("已到本次规划边界，未继续执行工具；当前证据不足以确认根因。", "budget_exhausted")
         if any(not isinstance(c.get("id"), str) or not c["id"] for c in calls) or len({c["id"] for c in calls}) != len(
             calls
         ):
             return finish("模型返回的工具编号无效，未执行工具，证据不足。", "invalid_model_output")
         fatal = None
         planned = []
-        # 阶段 1：顺序完成预算扣减、参数校验与重复去重，并将本轮合法只读调用并发提交。
+        used_before = used
+        # 先完成预算、校验与去重，再发出可执行计划。
         for call in calls:
             proposed += 1
             name, args = call.get("function", {}).get("name", ""), {}
@@ -234,13 +319,7 @@ def run_tool_loop(
                         planned.append((call, name, args, started, False, None, None, {"status": "repeated", "message": "重复相同调用没有新证据，停止执行"}))
                     else:
                         signatures.add(signature)
-                        push_live({"type": "tool_start", "name": name, "args": args, "tool_call_id": call["id"]})
-                        call_timeout = (tool_timeouts or {}).get(name, timeout)
-                        # 超时只停止等待，不能强杀已运行线程；工具因此仅限只读，真实网络请求另受同一 deadline 约束。
-                        deadline = time.monotonic() + call_timeout
-                        future = _READ_POOL.submit(copy_context().run, _timed_execute, execute, name, args, deadline)
-                        executed += 1
-                        planned.append((call, name, args, started, True, future, deadline, None))
+                        planned.append((call, name, args, started, True, None, None, None))
                 except ValidationError as exc:
                     planned.append(
                         (
@@ -275,23 +354,44 @@ def run_tool_loop(
                         )
                     )
 
-        # 阶段 2：按原始 calls 顺序回收并发执行结果，保证事件流与 tool_call_id 严格对齐。
-        for call, name, args, started, did_execute, future, deadline, preset_output in planned:
-            if future is not None:
+        push_live({"type": "tool_plan", "round": number, "used": used_before, "budget": max_tool_calls,
+                   "message": f"本轮计划调用 {len(calls)} 个工具",
+                   "tools": [{"name": name, "args_brief": redact(json.dumps(args, ensure_ascii=False))["text"][:180]}
+                             for _, name, args, *_ in planned[:max_tool_calls]]})
+        pending, skipped = {}, []
+        for call, name, args, started, did_execute, _, _, preset_output in planned:
+            if not did_execute:
+                skipped.append(((call, name, args, started, False, None, None, preset_output), False))
+                continue
+            push_live({"type": "tool_start", "round": number, "name": name, "args": args,
+                       "tool_call_id": call["id"]})
+            deadline = time.monotonic() + (tool_timeouts or {}).get(name, timeout)
+            future = _READ_POOL.submit(copy_context().run, _timed_execute, execute, name, args, deadline)
+            pending[future] = (call, name, args, started, True, future, deadline, None)
+            executed += 1
+
+        # 完成即对界面发送，给模型的 tool 消息仍按本轮工具计划顺序归并。
+        by_id = {}
+        for (call, name, args, started, did_execute, future, _, preset_output), ready in chain(
+            skipped, _ready_tools(pending),
+        ):
+            if future is None:
+                output = preset_output
+            else:
                 try:
-                    output = _wait_for_tool(future, deadline)
+                    if not ready:
+                        future.cancel()
+                        raise TimeoutError
+                    output = future.result()
                 except TimeoutError:
                     output = {"status": "timeout", "message": "只读工具超时，当前证据不足"}
                     fatal = fatal or "tool_timeout"
                 except (BudgetExceededError, BudgetLedgerError, LeaseLostError, RunCancelled):
-                    for task in planned:
-                        if task[5] is not None:
-                            task[5].cancel()
+                    for remaining in pending:
+                        remaining.cancel()
                     raise
                 except Exception as exc:
                     output = {"status": "error", "error_type": type(exc).__name__, "message": "工具执行失败，证据不足"}
-            else:
-                output = preset_output
             event = {
                 "name": name,
                 "tool_call_id": call["id"],
@@ -300,13 +400,17 @@ def run_tool_loop(
                 "executed": did_execute,
                 "duration_ms": round((time.perf_counter() - started) * 1000, 2),
             }
+            by_id[call["id"]] = event
+            push_live({"type": "tool", "round": number, **event,
+                       "summary": output.get("summary", output.get("message", ""))})
+        for call in calls:
+            event = by_id[call["id"]]
             events.append(event)
             emit("tool", event)
-            push_live({"type": "tool", **event, "summary": output.get("summary", output.get("message", ""))})
             tool_message = {
                 "role": "tool",
                 "tool_call_id": call["id"],
-                "content": json.dumps(output, ensure_ascii=False),
+                "content": json.dumps(event["result"], ensure_ascii=False),
             }
             messages.append(tool_message)
             emit("tool_message", tool_message)

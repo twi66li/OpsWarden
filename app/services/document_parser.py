@@ -139,11 +139,19 @@ def parse_file(original_path: str, filename: str, parsed_path: str = "") -> tupl
     return pages, list(dict.fromkeys(warnings)), parser
 
 
-def build_version_chunks(doc, version, pages: list[dict]) -> tuple[list[dict], list[dict]]:
+def build_structured_chunks(
+    doc_id: str, title: str, source: str, pages: list[dict], *, scope_id: str,
+    source_name: str = "", version_id: str | None = None, version: int | None = None, parser: str = "markdown",
+) -> tuple[list[dict], list[dict]]:
     """章节形成有界父块；代码保持完整，大表子块重复表头，日志沿用完整行切分。"""
     from app.rag.chunking import split_into_chunks
 
     parents, chunks = [], []
+    metadata = {}
+    if source_name:
+        metadata["source_name"] = source_name
+    if version_id is not None:
+        metadata.update(version_id=version_id, version=version)
     grouped = []
     for page in pages:
         blocks = []
@@ -161,7 +169,7 @@ def build_version_chunks(doc, version, pages: list[dict]) -> tuple[list[dict], l
             else:
                 grouped.append({**block, "blocks": [block]})
     for i, group in enumerate(grouped):
-        parent_id = f"{version.id}:p{i}"
+        parent_id = f"{scope_id}:p{i}"
         location = {k: group[k] for k in ("heading_path", "page_start", "page_end")}
         heading = " / ".join(group["heading_path"])
         parents.append({"id": parent_id, "text": (heading + "\n\n" + group["text"]).strip(), "location": location})
@@ -175,9 +183,16 @@ def build_version_chunks(doc, version, pages: list[dict]) -> tuple[list[dict], l
             else:
                 pieces = split_into_chunks(block["text"], overlap=0)
             for text in pieces:
-                chunks.append({"chunk_id": f"{version.id}:c{len(chunks)}", "doc_id": doc.id,
-                               "doc_title": doc.title, "source": doc.source, "source_name": version.filename,
+                chunks.append({"chunk_id": f"{scope_id}:c{len(chunks)}", "doc_id": doc_id,
+                               "doc_title": title, "source": source,
                                "text": (heading + "\n" + text).strip(), "chunk_index": len(chunks),
-                               "version_id": version.id, "version": version.number, "parent_id": parent_id,
-                               "content_type": block["kind"], "parser": version.parser, **location})
+                               "parent_id": parent_id, "content_type": block["kind"], "parser": parser,
+                               **metadata, **location})
     return parents, chunks
+
+
+def build_version_chunks(doc, version, pages: list[dict]) -> tuple[list[dict], list[dict]]:
+    return build_structured_chunks(
+        doc.id, doc.title, doc.source, pages, scope_id=version.id,
+        source_name=version.filename, version_id=version.id, version=version.number, parser=version.parser,
+    )

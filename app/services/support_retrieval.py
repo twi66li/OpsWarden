@@ -3,15 +3,19 @@
 import hashlib
 import json
 
-from app.db.models import ChatSession, Document, SupportCase, WebsiteProfile
+from sqlalchemy import tuple_
+
+from app.db.models import ChatSession, Document, DocumentParent, SupportCase, WebsiteProfile
 from app.rag.embeddings import tokenize
 from app.rag.fusion import rrf_fuse
+from app.rag.hybrid import parent_window
 from app.services.case_service import case_status, is_archived
 from app.services.knowledge_access import personal_namespace
 from app.services.official_library import BY_ID, OFFICIAL_TENANT
 
 
-def retrieve_for_case(container, tenant_id, user_id, context, query, top_k):
+def retrieve_for_case(container, tenant_id, user_id, context, query, top_k, *, stats=None,
+                      lexical_only=False, guest_user_id=None):
     """先过滤授权文档和有效版本，再召回；两个知识域共享一次query embedding及重排。
 
     已绑定网站或显式指定 doc_ids 时，仅检索所选文档以保持站点隔离；
@@ -31,6 +35,13 @@ def retrieve_for_case(container, tenant_id, user_id, context, query, top_k):
         else:
             private_query = private_query.filter(Document.active_version_id.is_not(None))
         private = private_query.all()
+        if guest_user_id:
+            uploads = db.query(Document).filter_by(tenant_id=personal_namespace(guest_user_id),
+                                                   created_by=guest_user_id, deleted_at=None).filter(
+                Document.active_version_id.is_not(None))
+            if explicit_doc_ids and not site_bound:
+                uploads = uploads.filter(Document.id.in_(explicit_doc_ids))
+            private.extend(uploads.all())
         official = (
             []
             if context.get("exclude_official")
@@ -38,33 +49,58 @@ def retrieve_for_case(container, tenant_id, user_id, context, query, top_k):
         )
         if not private and not official:
             return []
-        vector = container.embedder.embed([query])[0]
+        vector = None if lexical_only else container.embedder.embed([query])[0]
         routes = []
-        for scope, docs in (
-            (OFFICIAL_TENANT, official),
-            (tenant_id, [d for d in private if d.tenant_id == tenant_id]),
-            (personal_namespace(user_id), [d for d in private if d.tenant_id == personal_namespace(user_id)]),
-        ):
-            if not docs:
-                continue
-            active = {d.id: d.active_version_id for d in docs}
-            routes.append(container.vector_store.search(scope, vector, top_k=8, active_versions=active))
-            routes.append(container.bm25.search(scope, query, top_k=8, active_versions=active))
-    candidate_k = max(top_k * 3, 15) if container.reranker else max(top_k, 8)
+        scopes = {}
+        for doc in (*official, *private):
+            scopes.setdefault(doc.tenant_id, {})[doc.id] = doc.active_version_id
+        native_bm25 = getattr(container.vector_store, "supports_native_bm25", False) is True
+        for scope, active in scopes.items():
+            if native_bm25:
+                if lexical_only:
+                    routes.append(container.vector_store.search_bm25(scope, query, top_k=8, active_versions=active))
+                else:
+                    routes.append(container.vector_store.search_hybrid(scope, query, vector, top_k=8, rrf_k=60,
+                                                                       active_versions=active))
+            else:
+                if vector is not None:
+                    routes.append(container.vector_store.search(scope, vector, top_k=8, active_versions=active))
+                routes.append(container.bm25.search(scope, query, top_k=8, active_versions=active))
+    reranker = None if lexical_only else container.reranker
+    candidate_k = max(top_k * 3, 15) if reranker else max(top_k, 8)
     candidates = rrf_fuse(routes, k=60, top_k=candidate_k)
-    hits = container.reranker.rerank(query, candidates, top_k=top_k) if container.reranker else candidates[:top_k]
+    if stats is not None:
+        stats["recalled"] = len({hit.chunk_id for route in routes for hit in route})
+    hits = reranker.rerank(query, candidates, top_k=top_k) if reranker else candidates[:top_k]
+    parent_keys = {(hit.tenant_id, hit.extra["parent_id"]) for hit in hits if hit.extra.get("parent_id")}
+    parents = {}
+    if parent_keys:
+        with container.db_session() as db:
+            parents = {
+                (parent.tenant_id, parent.id): parent.text
+                for parent in db.query(DocumentParent)
+                .filter(tuple_(DocumentParent.tenant_id, DocumentParent.id).in_(parent_keys))
+            }
     output = []
     for hit in hits:
         item = hit.to_dict()
+        parent = parents.get((hit.tenant_id, item.get("parent_id")))
         if hit.doc_id in BY_ID:
             source = BY_ID[hit.doc_id]
             item.update(
                 source_kind="official", applicable_version=source["applicable_version"], checked_at=source["checked_at"]
             )
-            item["parent_text"] = source["content"]
+            if parent is not None:
+                item["matched_text"] = item["text"]
+                item["text"] = parent_window(parent, item["matched_text"], limit=1800)
+                item["parent_text"] = parent
+            else:
+                item["parent_text"] = source["content"]
             item["content_hash"] = hashlib.sha256(source["content"].encode()).hexdigest()
         else:
             item["source_kind"] = "private"
+            if parent is not None:
+                item.setdefault("parent_text", parent)
         output.append(item)
     return output
 

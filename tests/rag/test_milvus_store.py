@@ -13,6 +13,8 @@ from app.rag.vector_store import get_vector_store
 def store():
     result = object.__new__(MilvusVectorStore)
     result.client, result.collection, result.dim = Mock(), "isolated", 3
+    result.bm25_enabled = result._has_bm25_schema = False
+    result.index_type, result.consistency_level = "FLAT", "Strong"
     return result
 
 

@@ -18,6 +18,18 @@ def report(evidence_id=None):
                                                 "reason": "提交的结果显示成功"}}
 
 
+def test_repair_proposal_requires_visible_rule_and_runtime_evidence():
+    data = {"summary": "上游容器退出", "repair_proposal": {
+        "action": "restart_container", "target": "orders", "reason": "当前路由的容器已退出",
+        "evidence": ["route-runtime,1,1", "rule-window,1,1"]}}
+    context = {"evidence": [{"id": name, "kind": "initial", "text": value}
+                            for name, value in [("route-runtime", "status=exited"), ("rule-window", "HTTP 503")]]}
+    checked = validate_report(SupportReport.model_validate(data), context, [])
+    assert checked["repair_proposal"]["evidence"][0]["quote"] == "status=exited"
+    data["repair_proposal"]["evidence"][0] = "route-runtime,1,2"
+    assert "repair_proposal" not in validate_report(SupportReport.model_validate(data), context, [])
+
+
 def test_redaction_preserves_error_and_line_numbers():
     text = ('Authorization: Bearer real-token\n{"password": "complex secret"}\n'
             'postgresql://app:realpass@db/site\napi_key=real-key\nuser@mail.com\nQueuePool timeout')

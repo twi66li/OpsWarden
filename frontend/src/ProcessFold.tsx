@@ -5,7 +5,7 @@ import type { ReactNode } from 'react';
 const tools:Record<string,string> = {search_runbook:'检索适用资料',search_saved_cases:'查询历史案例',get_site_overview:'读取网站背景',read_evidence_lines:'核对日志原文'};
 function describe(event:AgentEvent) {
   if (event.type === 'tool_start') return tools[event.name || ''] || '开始检索相关资料';
-  if (event.type === 'tool') return event.summary || '资料检索已返回';
+  if (event.type === 'tool') return typeof event.summary==='string'&&event.summary || '资料检索已返回';
   if (event.type === 'error') return event.message || '本次分析未完成';
   if (event.type === 'cancelled') return event.message || '本次分析已停止';
   if (event.type === 'final') return event.end_reason === 'answered' ? '本次分析已完成' : '本次分析未形成有效报告';

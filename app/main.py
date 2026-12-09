@@ -14,23 +14,24 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
 from app.api import (
-    router_admin,
     router_agent,
     router_eval,
     router_health,
     router_kb,
     router_maintenance,
+    router_managed,
+    router_node,
     router_remediation,
     router_session,
+    router_site_operations,
     router_support,
     router_ticket,
     router_workspace,
 )
 from app.auth.router import router as auth_router
-from app.auth.security import hash_password, verify_password
 from app.config import get_settings
 from app.db.base import SessionLocal, init_db, postgres_lock
-from app.db.models import RemediationRequest, Tenant, User
+from app.db.models import RemediationRequest, Tenant
 from app.services import kb_service
 from app.services.logging_setup import configure_logging
 
@@ -40,57 +41,45 @@ configure_logging()
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     from app.container import get_container, reset_container
-    from app.services import background_runs, website_monitor
+    from app.executor.wss import executor
+    from app.worker import background_services
 
+    settings = get_settings()
+    if settings.runtime_role == "worker":
+        raise RuntimeError("Worker 角色请使用 python -m app.worker 启动")
     try:
-        init_db()
-        lock = postgres_lock("opspilot:bootstrap") if get_settings().multi_replica_enabled else nullcontext()
-        with lock:
-            bootstrap()
-        from app.services.ingestion_service import start_worker
-
-        start_worker()
-        background_runs.start_worker(get_container())
-        website_monitor.start_worker()
-        yield
+        initialize_runtime(settings)
+        if settings.needs_wss_relay:
+            await executor.start_relay(settings.redis_url, consume=True, required=settings.needs_wss_relay)
+        if settings.runtime_role == "all":
+            async with background_services(get_container()):
+                yield
+        else:
+            yield
     finally:
-        from app.services.ingestion_service import stop_worker
+        try:
+            await executor.stop_relay()
+        finally:
+            reset_container()
 
-        website_monitor.stop_worker()
-        background_runs.stop_worker()
-        stop_worker()
-        reset_container()
+
+def initialize_runtime(settings):
+    init_db()
+    lock = postgres_lock("opspilot:bootstrap") if settings.needs_wss_relay else nullcontext()
+    with lock:
+        bootstrap()
 
 
 def bootstrap() -> None:
-    """初始化默认租户和管理员，并根据当前数据库中的文档重建 BM25 索引。"""
+    """初始化演练租户并根据当前数据库中的文档重建 BM25 索引。"""
     settings = get_settings()
     with SessionLocal() as db:
-        existing_admin = db.query(User).filter_by(username=settings.admin_username).first()
-        if (
-            settings.app_env == "production"
-            and existing_admin
-            and (existing_admin.role != "admin" or verify_password("admin123", existing_admin.password_hash))
-        ):
-            raise RuntimeError("生产管理员角色或密码不安全，请显式运行 scripts.init_admin --reset-password 核对处理")
         if not db.get(Tenant, "default"):
             db.add(Tenant(id="default", name="默认租户"))
             db.commit()
-        if not db.query(User).filter(User.username == settings.admin_username).first():
-            if settings.app_env == "production":
-                raise RuntimeError("请先运行 python -m scripts.init_admin 初始化生产管理员")
-            db.add(
-                User(
-                    tenant_id="default",
-                    username=settings.admin_username,
-                    password_hash=hash_password(settings.admin_password),
-                    role="admin",
-                )
-            )
-            db.commit()
         from app.db.models import AgentRun
 
-        if not settings.multi_replica_enabled:
+        if not settings.needs_wss_relay:
             db.query(AgentRun).filter(
                 AgentRun.status.in_(["running", "cancel_requested"]),
                 AgentRun.data["background"].as_boolean().is_not(True),
@@ -109,8 +98,11 @@ def bootstrap() -> None:
             from app.services.visitor_service import ensure_visitor
 
             ensure_visitor(db)
-        chunk_total = container.vector_store.count()
-        logging.getLogger(__name__).info("启动完成：索引已就绪，共 %d 个分块", chunk_total)
+        if getattr(container.vector_store, "supports_native_bm25", False) is True:
+            logging.getLogger(__name__).info("启动完成：Milvus 原生检索已就绪")
+        else:
+            chunk_total = container.vector_store.count()
+            logging.getLogger(__name__).info("启动完成：索引已就绪，共 %d 个分块", chunk_total)
 
 
 def _build_container():
@@ -161,7 +153,6 @@ app.include_router(router_maintenance.router)
 app.include_router(router_workspace.router)
 app.include_router(auth_router)
 app.include_router(router_health.router)
-app.include_router(router_admin.router)
 app.include_router(router_kb.router)
 app.include_router(router_session.router)
 app.include_router(router_session.assistant_router)
@@ -170,6 +161,9 @@ app.include_router(router_eval.router)
 app.include_router(router_ticket.router)
 app.include_router(router_remediation.router)
 app.include_router(router_support.router)
+app.include_router(router_managed.router)
+app.include_router(router_site_operations.router)
+app.include_router(router_node.router)
 
 
 @app.get("/health")
@@ -189,12 +183,20 @@ class WorkspaceFiles(StaticFiles):
         if scope["path"].strip("/").split("/")[0] not in {
             "home",
             "websites",
+            "managed",
             "issues",
             "support",
             "knowledge",
             "investigation",
+            "demo",
             "operations",
             "evaluation",
+            "aiops",
+            "observability",
+            "events",
+            "nodes",
+            "alerts",
+            "backups",
         }:
             raise HTTPException(status_code=404)
         response = await super().get_response("index.html", scope)

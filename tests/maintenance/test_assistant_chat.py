@@ -7,11 +7,9 @@ from openai import APIConnectionError
 from app.config import get_settings
 from app.container import get_container
 from app.services.budget import BudgetExceededError
-from app.services.budget_pg import DatabaseBudgetLedger
 from app.services.ingestion_service import process_version
-from app.services.model_api import reserve_for_channel, settle_for_channel
-from app.services.visitor_service import VISITOR_COOKIE, VISITOR_PASSWORD, VISITOR_USERNAME
-from tests.conftest import admin_create_user, login, register
+from app.services.visitor_service import VISITOR_COOKIE
+from tests.conftest import admin_create_user, login_guest, register
 
 ROOT = "/api/assistant/conversations"
 
@@ -66,11 +64,11 @@ def test_plain_chat_retrieves_and_preserves_owned_manual_excerpts(client, admin_
     assert client.get(f"/api/kb/chunks/{hits[0]['chunk_id']}", headers=owner).status_code == 200
     assert client.get(f"/api/kb/chunks/{hits[0]['chunk_id']}", headers=other).status_code == 404
 
-    assert ask(owner, session, "你好")["hits"] == []
-    assert prompts[-1] == "你好"
+    greeting = ask(owner, session, "你好")
+    assert greeting["hits"] == [] and greeting["answer"] == "你好！有什么可以帮你？"
     missing = ask(other, new_chat(client, other), "按我上传的手册介绍系统")
     assert missing["hits"] == [] and "没有在你已生效的手册中找到" in missing["answer"]
-    assert len(prompts) == 2
+    assert len(prompts) == 1
 
 
 def test_plain_chat_connection_failure_reports_model_error(client, monkeypatch):
@@ -83,68 +81,42 @@ def test_plain_chat_connection_failure_reports_model_error(client, monkeypatch):
 
     monkeypatch.setattr(get_container().llm, "_api", UnreachableModel(), raising=False)
     response = client.post("/api/agent/chat/stream", headers=user, json={
-        "session_id": session, "message": "hi", "workflow": "chat",
+        "session_id": session, "message": "DNS 是什么", "workflow": "chat",
         "request_id": str(uuid.uuid4()), "background": True,
     })
     assert response.status_code == 200
     assert "连接平台模型失败，请稍后重试" in response.text
     history = client.get(f"{ROOT}/{session}", headers=user).json()["messages"]
-    assert [(message["role"], message["content"]) for message in history] == [("user", "hi")]
+    assert [(message["role"], message["content"]) for message in history] == [("user", "DNS 是什么")]
 
 
-def test_guest_chat_is_private_and_counts_each_thread_once(client, monkeypatch):
-    client.cookies.delete(VISITOR_COOKIE, path="/auth/login")
-    guest = login(client, VISITOR_USERNAME, VISITOR_PASSWORD)
-    session = new_chat(client, guest)
-    assert client.get("/api/assistant/usage", headers=guest).json()["chats"] == {"limit": 3, "used": 0}
+def test_guest_assistant_can_replay_but_cannot_write(client):
+    from app.auth.security import decode_token
+    from app.db.base import SessionLocal
+    from app.services.chat_service import create_session
+    from app.services.visitor_service import VISITOR_TENANT
 
-    ledger = DatabaseBudgetLedger(scope="assistant-test-model", limit=100_000, model_limits={"test-chat": 100_000})
-
-    class FakeModel:
-        def tool_turn(self, messages, tools, *, allow_tools):
-            assert not tools and not allow_tools
-            assert messages[-1]["role"] == "user"
-            guard, hold = reserve_for_channel([], ledger, "tool_chat", "test-chat", 38)
-            settle_for_channel({"usage": {"total_tokens": 17}}, guard, hold)
-            return {"content": "直接回答普通聊天"}
-
-    monkeypatch.setattr(get_container().llm, "_api", FakeModel(), raising=False)
-    payload = {"session_id": session, "message": "网站返回 502 是什么意思？", "workflow": "chat",
-               "request_id": str(uuid.uuid4()), "background": True}
-    for _ in range(2):
-        response = client.post("/api/agent/chat/stream", headers=guest, json=payload)
-        assert response.status_code == 200 and "直接回答普通聊天" in response.text
-    usage = client.get("/api/assistant/usage", headers=guest).json()
-    assert usage["chats"] == {"limit": 3, "used": 1}
-    assert usage["tokens"] == {"limit": 50_000, "used": 17}
-    assert usage["uploads"] is None
-
-    url = ROOT + "/" + session
-    assert client.patch(url, headers=guest, json={"title": "已改名"}).status_code == 200
-    rejoined = login(client, VISITOR_USERNAME, VISITOR_PASSWORD)
-    assert client.get(url, headers=rejoined).json()["title"] == "已改名"
-    assert len(client.get(url, headers=rejoined).json()["messages"]) == 2
-
-    client.cookies.delete(VISITOR_COOKIE, path="/auth/login")
-    other = login(client, VISITOR_USERNAME, VISITOR_PASSWORD)
-    assert all(thread.get("read_only") and thread["id"] != session for thread in client.get(ROOT, headers=other).json())
-    assert client.get(url, headers=other).status_code == 404
-    assert client.patch(url, headers=other, json={"title": "不能跨访客改名"}).status_code == 404
-    assert client.get("/api/support/sites/visitor-example-site", headers=other).status_code == 200
-
-    body = {"request_id": str(uuid.uuid4()), "message": "我用自己的模型"}
-    for _ in range(2):
-        direct = ROOT + "/" + new_chat(client, guest) + "/personal-turn"
-        assert client.post(direct, headers=guest, json=body).status_code == 200
-        for _ in range(2):
-            assert client.post(direct, headers=guest, json={**body, "answer": "自带模型回复"}).status_code == 200
-    assert client.delete(url, headers=guest).status_code == 200
-    extra = ROOT + "/" + new_chat(client, guest) + "/personal-turn"
-    assert client.post(extra, headers=guest, json=body).status_code == 429
-    assert client.get("/api/assistant/usage", headers=guest).json()["tokens"]["used"] == 17
+    guest = login_guest(client)
+    assert client.get("/auth/me", headers=guest).json()["role"] == "guest"
+    browser_user_id = decode_token(guest["Authorization"].removeprefix("Bearer "))["sub"]
+    with SessionLocal() as db:
+        legacy = create_session(db, VISITOR_TENANT, browser_user_id, "旧访客会话", assistant_chat=True)
+    assert client.get(f"{ROOT}/{legacy.id}", headers=guest).status_code == 404
+    conversations = client.get(ROOT, headers=guest).json()
+    assert conversations and all(thread["read_only"] for thread in conversations)
+    demo = conversations[0]["id"]
+    url = f"{ROOT}/{demo}"
+    assert client.get(url, headers=guest).json()["messages"]
+    assert client.post(ROOT, headers=guest, json={"title": "新对话"}).status_code == 403
+    assert client.patch(url, headers=guest, json={"title": "改名"}).status_code == 403
+    assert client.delete(url, headers=guest).status_code == 403
+    body = {"request_id": str(uuid.uuid4()), "message": "尝试调用模型"}
+    assert client.post(url + "/personal-turn", headers=guest, json=body).status_code == 403
+    stream = {**body, "session_id": demo, "workflow": "chat", "background": True}
+    assert client.post("/api/agent/chat/stream", headers=guest, json=stream).status_code == 403
 
 
-def test_ordinary_user_uploads_ten_distinct_files_and_admin_has_no_personal_cap(client, admin_headers, tmp_path, monkeypatch):
+def test_ordinary_user_uploads_ten_distinct_files_and_legacy_admin_has_the_same_cap(client, admin_headers, tmp_path, monkeypatch):
     user = register(client, "assistant_upload_quota", "quota-pass-123")
     monkeypatch.setattr(get_settings(), "kb_storage_path", str(tmp_path))
     monkeypatch.setattr("app.api.router_kb.UPLOADS_PER_MINUTE", 100)
@@ -163,7 +135,7 @@ def test_ordinary_user_uploads_ten_distinct_files_and_admin_has_no_personal_cap(
     assert usage["uploads"] == {"used": 10, "limit": 10}
     assert usage["chats"] == {"used": 0, "limit": 20}
     assert usage["tokens"] == {"used": 0, "limit": 10_000_000}
-    assert client.get("/api/assistant/usage", headers=admin_headers).json()["tokens"] is None
+    assert client.get("/api/assistant/usage", headers=admin_headers).json()["tokens"]["limit"] == 10_000_000
 
 
 def test_case_draft_tracks_explicitly_and_retrieval_budget_returns_429(client, monkeypatch):
@@ -254,9 +226,9 @@ def test_in_chat_evidence_diagnosis_and_review_loop(client):
     assert case_id in hist["cases"]
     assert len(hist["cases"][case_id]["evidence"]) == 2
 
-    client.cookies.delete(VISITOR_COOKIE, path="/auth/login")
-    guest = login(client, VISITOR_USERNAME, VISITOR_PASSWORD)
-    guest_conv = new_chat(client, guest)
+    client.cookies.delete(VISITOR_COOKIE, path="/auth")
+    guest = login_guest(client)
+    guest_conv = client.get(ROOT, headers=guest).json()[0]["id"]
     assert client.post(
         f"{ROOT}/{guest_conv}/diagnose", headers=guest, json={"request_id": str(uuid.uuid4()), "text": "ERROR 500"}
     ).status_code == 403
@@ -274,7 +246,6 @@ def test_custom_model_shares_agent_workflow_and_blocks_ssrf(client, monkeypatch,
         HEADER_ENDPOINT,
         HEADER_KEY,
         HEADER_MODEL,
-        _ephemeral_runs,
         validate_custom_model_endpoint,
     )
 
@@ -421,10 +392,9 @@ def test_custom_model_shares_agent_workflow_and_blocks_ssrf(client, monkeypatch,
         assert report["verification"]["verdict"] == "inconclusive"
         assert "请先确认检查方案" in report["summary"]
 
-        # 3. 凭据绝不落库，不进内存残留，也不扣平台 Token 额度
+        # 3. 同步/流式路径的凭据不进入数据库或消息，也不扣平台 Token 额度
         assert len(seen_calls) >= 2
         assert client.get("/api/assistant/usage", headers=user).json()["tokens"]["used"] == 0
-        assert not _ephemeral_runs
         with SessionLocal() as db:
             runs_dump = json.dumps([r.data for r in db.query(AgentRun).all()], ensure_ascii=False)
             msgs_dump = json.dumps([(m.content, m.meta) for m in db.query(Message).all()], ensure_ascii=False)

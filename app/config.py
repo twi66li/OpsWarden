@@ -1,8 +1,11 @@
 """全局配置：全部通过环境变量 / .env 覆盖，默认值支持零依赖离线运行。"""
 
+import base64
+import re
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -83,7 +86,6 @@ class Settings(BaseSettings):
 
     app_name: str = "aiops-diagnosis-agent"
     app_env: Literal["development", "demo", "production"] = "development"
-    registration_enabled: bool = False
     visitor_enabled: bool = False
     cors_origins: list[str] = []
     auth_rate_limit_per_minute: int = 30
@@ -94,6 +96,7 @@ class Settings(BaseSettings):
     db_max_connections: int = 30
     db_replica_budget: int = 2
     multi_replica_enabled: bool = False
+    runtime_role: Literal["all", "api", "worker"] = "all"
     db_admin_reserved_connections: int = 6
     db_pool_size: int = 5
     db_max_overflow: int = 3
@@ -101,6 +104,15 @@ class Settings(BaseSettings):
     checkpoint_pool_min_size: int = 1
     checkpoint_pool_max_size: int = 4
     kb_storage_path: str = "./data/knowledge"
+    operations_backup_path: str = "./data/operations-backups"
+    operations_mysql_site_id: str = ""
+    operations_mysql_database: str = ""
+    operations_mysql_option_file: str = ""
+    operations_oss_site_id: str = ""
+    operations_oss_prefix: str = ""
+    operations_mcp_site_id: str = ""
+    operations_mcp_url: str = ""
+    operations_mcp_tool: str = ""
     pdf_parser_mode: Literal["auto", "pypdf", "mineru"] = "auto"
     mineru_api_key: SecretStr = SecretStr("")
     mineru_api_base: str = "https://mineru.net/api/v4"
@@ -110,8 +122,11 @@ class Settings(BaseSettings):
     jwt_secret: str = "dev-secret-change-me"
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60
-    admin_username: str = "admin"
-    admin_password: str = "admin123"
+    opspilot_master_key: SecretStr = SecretStr("")
+    demo_source_password: SecretStr = SecretStr("")
+    sandbox_probe_allowlist: list[str] = Field(default_factory=list)
+    managed_console_url: str = ""
+    managed_retest_wait_seconds: int = Field(default=5, ge=5, le=15)
 
     # ---- 向量库 ----
     vector_store_backend: Literal["milvus", "memory"] = "milvus"
@@ -119,6 +134,9 @@ class Settings(BaseSettings):
     milvus_token: str = ""
     milvus_db_name: str = "default"
     milvus_collection: str = "opspilot_chunks"
+    milvus_bm25_enabled: bool = True
+    milvus_index_type: Literal["HNSW", "FLAT"] = "HNSW"
+    milvus_consistency_level: Literal["Strong", "Bounded", "Session"] = "Strong"
 
     # 旧向量迁移的源配置
     qdrant_url: str = "http://localhost:6333"
@@ -131,6 +149,8 @@ class Settings(BaseSettings):
     model_strict: bool = False  # 真实评测失败直接报错，不回退 Mock
     openai_api_key: str = ""
     openai_base_url: str = "https://api.openai.com/v1"
+    chat_api_key: SecretStr = SecretStr("")
+    chat_base_url: str = ""
     chat_model: str = "qwen3.8-max"
     chat_model_candidates: list[str] = []
     chat_model_expirations: dict[str, str] = {}
@@ -201,10 +221,20 @@ class Settings(BaseSettings):
     def drill_mcp_enabled(self) -> bool:
         return self.drill_enabled and self.mcp_enabled
 
+    @property
+    def chat_api_credentials(self) -> tuple[str, str]:
+        if api_key := self.chat_api_key.get_secret_value():
+            return api_key, self.chat_base_url
+        return self.openai_api_key, self.openai_base_url
+
+    @property
+    def needs_wss_relay(self) -> bool:
+        return self.multi_replica_enabled or self.runtime_role != "all"
+
     @model_validator(mode="after")
     def validate_connection_budget(self):
         budget = calculate_db_connection_budget(self)
-        if self.multi_replica_enabled:
+        if self.multi_replica_enabled or (self.app_env == "production" and self.runtime_role != "all"):
             if not self.database_url.startswith("postgresql") or self.vector_store_backend != "milvus":
                 raise ValueError("多副本需要共享 PostgreSQL 和 Milvus")
             if budget.app_pool_max < 2:
@@ -222,11 +252,11 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def production_security(self):
+        if bool(self.chat_api_key.get_secret_value()) != bool(self.chat_base_url):
+            raise ValueError("CHAT_API_KEY 与 CHAT_BASE_URL 需要同时配置")
         if self.app_env == "production":
             if self.jwt_secret == "dev-secret-change-me" or len(self.jwt_secret) < 32:
                 raise ValueError("生产环境 JWT_SECRET 必须使用至少32字符的独立随机密钥")
-            if self.admin_password == "admin123" or len(self.admin_password) < 12:
-                raise ValueError("生产环境 ADMIN_PASSWORD 必须配置至少12字符的独立密码")
             if "*" in self.cors_origins:
                 raise ValueError("生产环境 CORS_ORIGINS 必须指定明确来源")
             if self.database_url.startswith("sqlite"):
@@ -235,6 +265,29 @@ class Settings(BaseSettings):
                 raise ValueError("生产环境需要 Milvus 服务，请配置 VECTOR_STORE_BACKEND=milvus 和 MILVUS_URI")
             if self.llm_provider == "mock" or self.embedding_provider == "mock":
                 raise ValueError("生产环境 LLM_PROVIDER 和 EMBEDDING_PROVIDER 不能使用 mock")
+        return self
+
+    @model_validator(mode="after")
+    def validate_v2_config(self):
+        key = self.opspilot_master_key.get_secret_value()
+        console = self.managed_console_url.rstrip("/")
+        if console or (self.app_env == "production" and key):
+            origin = urlsplit(console)
+            schemes = ("https",) if self.app_env == "production" else ("http", "https")
+            if (origin.scheme not in schemes or not origin.hostname or origin.username or origin.password
+                    or origin.path or origin.query or origin.fragment):
+                raise ValueError("MANAGED_CONSOLE_URL 必须为有效的控制台地址，生产环境仅支持 HTTPS")
+        if key:
+            try:
+                if len(base64.b64decode(key, altchars=b"-_", validate=True)) != 32:
+                    raise ValueError
+            except ValueError:
+                raise ValueError("OPSPILOT_MASTER_KEY 必须为 32 字节密钥的 Base64 编码") from None
+        if self.sandbox_probe_allowlist:
+            if self.app_env != "development":
+                raise ValueError("SANDBOX_PROBE_ALLOWLIST 仅可在开发环境配置")
+            if any(not re.fullmatch(r"[a-z0-9]+(?:[.-][a-z0-9]+)*", host) for host in self.sandbox_probe_allowlist):
+                raise ValueError("SANDBOX_PROBE_ALLOWLIST 仅接受明确的主机名或 IPv4 地址")
         return self
 
 

@@ -1,25 +1,28 @@
 import { test, expect } from '@playwright/test';
+import { signInWorkspace } from './workspace-account';
 
 test.beforeAll(()=>{
   expect(process.env.OPSPILOT_E2E_ISOLATED,'浏览器流程只允许在明确标记的隔离测试环境运行').toBe('1');
 });
 
-test('普通用户注册、问题深链接和日志预览',async({page})=>{
-  const name='browser_'+Date.now();
+test('预开通账号登录、问题深链接和日志预览',async({page,request})=>{
+  const password='browser-pass-123';
+  const {username}=await signInWorkspace(request,'browser',password);
   await page.addInitScript(()=>{
     Object.defineProperty(crypto,'randomUUID',{value:undefined,configurable:true});
     Object.defineProperty(navigator,'clipboard',{value:undefined,configurable:true});
   });
   await page.goto('/home');
-  await page.getByRole('tab',{name:'注册',exact:true}).click();
-  await page.getByLabel('用户名',{exact:true}).fill(name);
-  await page.getByLabel('密码',{exact:true}).fill('browser-pass-123');
-  await page.getByLabel('确认密码',{exact:true}).fill('browser-pass-123');
-  await page.getByRole('button',{name:'注册',exact:true}).click();
-  await page.getByRole('button',{name:'账号：'+name,exact:true}).click();
+  await expect(page.getByRole('tab',{name:'注册',exact:true})).toHaveCount(0);
+  await page.getByLabel('用户名',{exact:true}).fill(username);
+  await page.getByLabel('密码',{exact:true}).fill(password);
+  await page.getByRole('button',{name:/^登\s*录$/}).click();
+  await page.getByRole('button',{name:'账号：'+username,exact:true}).click();
   await expect(page.locator('.account-identity')).toContainText('普通用户');
   await page.keyboard.press('Escape');
-  await page.getByRole('menuitem',{name:'问题中心'}).click();
+  const sidebar=page.locator('.main-sidebar');
+  await sidebar.getByText('站点',{exact:true}).click();
+  await sidebar.getByText('问题中心',{exact:true}).click();
   await page.getByRole('button',{name:'新建问题'}).click();
   await page.getByLabel('问题标题').fill('浏览器验收样例');
   await page.getByRole('button',{name:/确\s*定/}).click();
@@ -51,8 +54,7 @@ test('普通用户注册、问题深链接和日志预览',async({page})=>{
 });
 
 test('390px导航和提问区可见',async({page,request},testInfo)=>{
-  const response=await request.post('/auth/register',{data:{username:'mobile_'+Date.now(),password:'mobile-pass-123'}});
-  expect(response.ok()).toBeTruthy();const auth=await response.json();
+  const auth=await signInWorkspace(request,'mobile','mobile-pass-123');
   await page.addInitScript(value=>sessionStorage.setItem('opspilot.auth',JSON.stringify(value)),auth);
   await page.setViewportSize({width:390,height:844});
   await page.goto('/support?mode=diagnose');
@@ -62,17 +64,16 @@ test('390px导航和提问区可见',async({page,request},testInfo)=>{
   for(const button of await page.locator('.support-suggestions button').all()){if(await button.isVisible()){const bounds=await button.boundingBox();expect((bounds?.x||0)+(bounds?.width||0)).toBeLessThanOrEqual(390);}}
   await page.screenshot({path:testInfo.outputPath('mobile-assistant.png'),animations:'disabled'});
   await page.getByRole('button',{name:'打开功能导航'}).click();
-  await expect(page.getByRole('menuitem',{name:'我的网站'})).toBeInViewport({ratio:0.9});
+  const navigation=page.getByRole('dialog',{name:'功能导航'});
+  await navigation.getByText('站点',{exact:true}).click();
+  await expect(navigation.getByText('纳管站点',{exact:true})).toBeInViewport({ratio:0.9});
   await page.screenshot({path:testInfo.outputPath('mobile-navigation.png'),animations:'disabled'});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
 });
 
-test('测试组织工程师核对审批并创建一张工单',async({page,request})=>{
-  const admin=await request.post('/auth/login',{data:{username:process.env.OPSPILOT_TEST_ADMIN || 'admin',password:process.env.OPSPILOT_TEST_PASSWORD || 'admin123'}});
-  expect(admin.ok()).toBeTruthy();const adminAuth=await admin.json(),username='engineer_browser_'+Date.now(),password='engineer-browser-123';
-  const created=await request.post('/api/admin/users',{headers:{Authorization:'Bearer '+adminAuth.access_token},data:{username,password,role:'engineer',tenant_id:adminAuth.tenant_id}});
-  expect(created.ok()).toBeTruthy();
-  const signed=await request.post('/auth/login',{data:{username,password}}),auth=await signed.json(),headers={Authorization:'Bearer '+auth.access_token};
+test('普通用户在自己的租户核对审批并创建工单',async({page,request})=>{
+  const auth=await signInWorkspace(request,'approval_browser','approval-browser-123');
+  const headers={Authorization:'Bearer '+auth.access_token};
   const session=await (await request.post('/api/sessions',{headers,data:{title:'审批浏览器验收（非生产）'}})).json();
   const result=await request.post('/api/agent/chat',{headers,data:{session_id:session.id,message:'订单服务ERR_5003连接池耗尽，请创建工单'}});
   expect(result.ok()).toBeTruthy();const answer=await result.json();expect(answer.approval?.approval_id).toBeTruthy();

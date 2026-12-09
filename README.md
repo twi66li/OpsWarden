@@ -1,34 +1,42 @@
-# OpsPilot
+# OpsWarden
 
-**面向开发者与小团队的证据驱动运维工作台与智能维护助手**
+OpsWarden 是面向小团队的自托管网站运维工作台。值班人员可以从一条告警追到具体业务路由，查看助手读过的探针、日志与容器状态，判断是否批准修复，再用同一路由的复测结果核对恢复情况。
 
-OpsPilot 将日常运维问答、知识库检索、网站巡检、日志脱敏诊断、操作结果核对与人工审批整合在同一个工作台中。核心设计原则是：**大模型负责推理、检索编排与建议生成；确定性程序负责权限边界、日志脱敏、恢复核对、预算门控与审批状态机。**
+[在线体验](https://47.107.106.89/) · [架构设计](docs/ARCHITECTURE.md) · [接口说明](docs/API.md) · [评测说明](docs/EVAL.md)
 
-> **在线体验**：[https://47.107.106.89/](https://47.107.106.89/)
-> - **免注册体验**：点击登录页「访客直接进入」，可浏览内置的多站点巡检趋势、历史对话、排障记录、审批工单、评测记录与故障演练回放，并可直接向助手提问。
-> - **注册个人空间**：支持公开注册独立账号，拥有隔离的网站档案、私人手册库与排障记录。
-> - **切换自带模型**：登录后可在右上角「模型设置」接入自己的 OpenAI 兼容模型，整套 Agent 工作流（聊天、手册检索、诊断、复测）统一生效，API Key 仅在内存临时使用，不落库、不记录日志。
+## 先用访客看一次排障
 
-文档导航：[架构设计](docs/ARCHITECTURE.md) · [接口说明](docs/API.md) · [评测说明](docs/EVAL.md)
+在登录页选择 **访客直接进入**，打开 **站点 → 纳管站点**。下表是本版本提供的三组模拟业务记录，各站点的监控图、日志、对话和工单对应同一次事件。在线实例展示其当前部署的版本。
 
----
+| 站点 | 从哪里看出问题 | 处理进度 |
+| --- | --- | --- |
+| 山岚户外商城 | 结算 P95 达 2.41 秒，取数据库连接耗时 1.86 秒，SQL 执行 P95 仅 34 毫秒 | 缩短事务后，652 次结算的 P95 降至 286 毫秒 |
+| 禾账商户服务台 | 218 行对账单排队 487 秒，实际生成用时 6 秒 | 分开大小报表队列的方案待审批，可查看依据和验收条件 |
+| 栖木售后帮助中心 | 保修条款直链能打开，搜索却查不到新版文章 | 索引更新后用两个业务词和一个无关词复测，命中数为 2、3、0 |
 
-## 核心闭环
+在商城页向助手提问 **“查询最近两小时的主机与探针趋势，评估是否存在内存泄漏或突刺风险。”** 访客看到的是案例发生时段的采样，可以对照时间、样本量和峰值核对回答。三个网站使用保留的 `.example` 域名。
+
+想看节点实际执行过什么，打开 **产品演示 → Docker 实测回放**。这段本地靶站记录保留了订单接口返回 503、人工审批、节点重启目标容器，以及两次 HTTP 200 复测的证据。访客可以把回放切到审批前，再查看批准后的执行结果。
+
+## 接入自己的服务器后
+
+先用普通账号登记网站，为目标服务器配置 Node Agent 和允许操作的容器，确认节点在线。配置业务探针、告警规则及站点策略后，助手可以在无人提问时启动调查。
 
 ```mermaid
 flowchart LR
-    A[登记网站与手册] --> B[智能助手提问 / 粘贴日志]
-    B --> C[服务端自动脱敏]
-    C --> D[混合检索与证据化诊断]
-    D --> E[确认检查方案并执行]
-    E --> F[提交操作后新结果]
-    F --> G[程序化样本核对]
-    G --> H[确认结局与归档复用]
+    A[业务探针或指标规则触发] --> B[建立告警并收集只读证据]
+    B --> C{证据与站点策略支持修复?}
+    C -->|待核实| D[保留证据供值班人员跟进]
+    C -->|支持| E[提出审批工单]
+    E -->|人工批准| F[复查目标状态与操作权限]
+    F -->|状态已变化| G[原方案失效]
+    F -->|校验通过| H[节点执行受控动作]
+    H --> I[业务复测并记录结果]
 ```
 
-- **证据优先**：诊断报告严格区分日志事实（精确到证据编号与行号）、待验证假设、缺失信息与可执行的只读检查步骤，所有引用可一键回查原文页码或日志片段。
-- **恢复以数据为准**：不会因模型口头判断或单次点击就标记恢复；程序核对自动解析带时区日志、Nginx 访问日志、原接口匹配度、HTTP 状态码/耗时/请求样本、连接池异常行与容器状态，将越权恢复结论强制收口到实测结果。
-- **人机边界清晰**：个人网站维护采用低侵入只读观测与脱敏日志分析，实际变更由运维人员执行；涉及工单创建或演练复位等写操作统一走变更前预检（Preflight）与人工审批闸门。
+- **自动排查**会按站点策略读取探针、近期变更、可用日志和容器拓扑。用户也可以在助手里指定站点、选择故障快照，或粘贴脱敏日志发起调查。
+- **审批与执行**分两步。以重启容器为例，工单绑定站点、动作、目标及状态指纹。批准后系统先复查现场，再由目标节点执行配置范围内的动作。站点静默、全局只读和节点连接状态都会影响流程。
+- **恢复核对**保留操作前后的观测。HTTP 故障看业务路径的复测，指标类告警看后续观测窗口。批准时间、执行结果和复测结果可以分别查看。
 
 ---
 
@@ -38,7 +46,7 @@ flowchart LR
 - **自然对话与手册检索**：普通问答中涉及个人系统或手册时，自动从用户已生效的私有手册召回片段并附带可点击「参考片段」溯源。
 - **对话流内证据化诊断**：直接粘贴报错日志或点击「诊断」，服务端自动脱敏后在对话流内生成结构化诊断卡片，支持确认检查方案、逐步提交复测结果与查看问题详情。
 - **流式交互与后台运行**：SSE 实时推送阶段进度、工具调用与正文增量；支持中途停止生成与断线按事件游标续传。
-- **全链路自带模型（BYOK）**：在「模型设置」中可随时切换至自有 OpenAI 兼容网关，与平台模型共用同一套 Agent 工作流（检索、脱敏、复测核对与审批继续由 OpsPilot 管理），且不消耗平台 Token 额度。
+- **全链路自带模型（BYOK）**：在「模型设置」中可随时切换至自有 OpenAI 兼容网关，与平台模型共用同一套 Agent 工作流（检索、脱敏、复测核对与审批继续由 OpsWarden 管理），且不消耗平台 Token 额度。
 
 ### 2. 维护资料库与混合检索（RAG）
 - **内置官方来源排障库**：覆盖 **16 个主流技术组件、20 篇结构化排障指南**（Docker、Kubernetes、Nginx、PostgreSQL、MySQL、Redis、Kafka、Elasticsearch、Java / JVM、Python、SQLAlchemy、FastAPI / Gunicorn、Node.js、Go、Linux、systemd），附真实官方文档链接、适用版本、只读排查命令与回退注意点；另含高频异常场景向导。
@@ -54,11 +62,11 @@ flowchart LR
 - **问题全生命周期**：状态流转、严重度与标签管理、维护时间线、同工作区交接复核、Markdown 排障报告导出与批量归档/移除。
 
 ### 4. 安全治理与受控故障演练
-- **多租户认证与权限**：JWT 服务端可撤销登录会话（退出/改密即吊销）、`admin / engineer / viewer` 角色隔离、公开注册自动分配独立私人租户、只读访客中间件拦截写操作、Nginx 按 IP 限流。
+- **多租户认证与权限**：JWT 登录会话可撤销，普通账号各自拥有独立工作区。服务端拦截访客写操作，Nginx 按 IP 限流。
 - **全链路成本与安全防护**：
   - Fail-closed Token 预算账本（支持 PostgreSQL / JSONL，按保守字节上界预留并按实际用量结算，防止死循环或异常调用打穿账单）；
   - 日志脱敏自动遮蔽密码、Token、数据库连接串、API Key 与邮箱，并提示人工核对公网 IP；
-  - BYOK 模型网关严格 SSRF 校验（生产环境强制 HTTPS 并拦截私网、回环、云元数据与重定向），凭据仅驻留单次运行内存。
+  - BYOK 模型网关严格 SSRF 校验（生产环境强制 HTTPS 并拦截私网、回环、云元数据与重定向）；后台运行仅传递加密且带 TTL 的临时配置，恢复失败时终止运行，不回退平台或租户模型。
 - **可选故障演练靶场（`DRILL_ENABLED`）**：面向内置演练服务的原生 Function Calling 多工具调查（Prometheus 指标、请求日志、历史故障与知识库）、只读 MCP 工具封装、可选检索子 Agent、LangGraph `interrupt/resume` 人工审批建单与受控复位动作（执行前后自动探针验证，支持四眼原则 `STRICT_FOUR_EYES`）。
 
 ---
@@ -116,6 +124,8 @@ flowchart TB
 │   ├── knowledge/      # 内置 20 篇官方来源排障库与异常场景指南
 │   ├── rag/            # 分块、文档解析（pypdf/MinerU）、Milvus/BM25 混合检索、重排与证据组装
 │   └── services/       # 后台运行队列、BYOK 临时模型与 SSRF 校验、预算账本、巡检与脱敏核对
+├── node_agent/         # 目标服务器上的 Node Agent、动作执行器与安装脚本
+├── dev_sandbox/        # 本地 Docker 靶站、探针与故障验收脚本
 ├── frontend/           # React + TypeScript 工作台源码与 Playwright E2E 测试
 ├── deploy/nginx/       # 生产 HTTP / HTTPS 与 SSE 反向代理配置
 ├── scripts/            # 初始化管理员、数据灌入、数据库迁移、在线验收脚本
@@ -128,13 +138,14 @@ flowchart TB
 
 ## 快速开始
 
-### 方式一：本机快速运行（离线 Mock 模式，零外部依赖）
+### 方式一：本机快速运行（SQLite 与 Mock 模型）
 
 默认使用 SQLite、进程内向量库与 Mock 模型，无需配置 API Key 即可启动完整工作台：
 
 ```bash
 uv sync --frozen
 cp .env.example .env
+mkdir -p data
 uv run python -m scripts.seed
 
 # 构建前端静态产物（需要 Node 24）
@@ -144,8 +155,9 @@ cd frontend && npm ci && npm run build && cd ..
 uv run uvicorn app.main:app --reload
 ```
 
-启动后访问：
-- 工作台：`http://127.0.0.1:8000`（离线开发默认管理员：`admin / admin123`）
+启动后可以使用以下入口。
+
+- 工作台：`http://127.0.0.1:8000`。选择「访客直接进入」；需要自己的工作区可运行 `uv run python -m scripts.init_admin operator`，按提示设置密码。
 - OpenAPI 文档：`http://127.0.0.1:8000/docs`
 - 开发模式前端热更新：在 `frontend/` 下执行 `npm run dev`（自动代理 API 至 `127.0.0.1:8000`）
 
@@ -162,17 +174,18 @@ docker compose -f compose.local.yml --profile app --profile observability up -d 
 
 ### 方式三：生产部署
 
-生产环境启用 `APP_ENV=production` 时会自动执行安全门禁（拒绝弱 `JWT_SECRET` 与默认管理员密码，要求独立初始化管理员账号）：
+生产环境启用 `APP_ENV=production` 时会检查 JWT 密钥和依赖配置。工作台账号由部署者在服务端开通。
 
 ```bash
-# 1. 准备 .env（至少 32 字符 JWT_SECRET、至少 12 字符管理员密码与模型/预算配置）
+# 1. 在 .env 设置 OPSPILOT_IMAGE=opspilot:prod、POSTGRES_PASSWORD 和至少 32 字符的 JWT_SECRET
+#    配置凭据主密钥 OPSPILOT_MASTER_KEY、HTTPS 控制台地址 MANAGED_CONSOLE_URL 和模型预算
 docker build -t opspilot:prod .
 
-# 2. 首次启动显式初始化管理员并执行 Alembic 迁移
-docker compose -f compose.demo.yml run --rm api python -m scripts.init_admin
-
-# 3. 启动服务（PostgreSQL + Redis + Milvus + API + 可选演练与 Prometheus）
+# 2. 启动服务，API 容器启动时执行迁移
 docker compose -f compose.demo.yml up -d --wait --wait-timeout 180
+
+# 3. 开通普通账号，按提示设置密码
+docker compose -f compose.demo.yml exec api python -m scripts.init_admin operator
 ```
 
 - **反向代理与 HTTPS**：使用 [deploy/nginx/opspilot.conf](deploy/nginx/opspilot.conf) 或 [deploy/nginx/opspilot-https.conf](deploy/nginx/opspilot-https.conf) 托管前端与 API 同源流量，已内置 SSE 零缓冲（`proxy_buffering off`）、300 秒长连接超时与按 IP 限流；容器以非 root 用户（UID/GID `10001`）运行，请确保挂载的数据目录具备读写权限。
@@ -194,7 +207,7 @@ docker compose -f compose.demo.yml up -d --wait --wait-timeout 180
 | `EMBEDDING_PROVIDER` / `EMBEDDING_MODEL` / `RERANK_ENABLED` | 向量嵌入与可选重排模型配置 |
 | `PDF_PARSER_MODE` / `MINERU_API_KEY` | `auto` / `pypdf` / `mineru`；配置 Key 后自动调用 MinerU 云端解析复杂 PDF |
 | `BUDGET_LEDGER_BACKEND` / `BUDGET_TOKEN_LIMIT` | Token 预算账本后端（`postgres` / `jsonl`）与上限，保护平台模型账单 |
-| `REGISTRATION_ENABLED` / `VISITOR_ENABLED` | 控制公开自助注册入口与只读访客体验入口 |
+| `VISITOR_ENABLED` | 控制免密访客体验入口 |
 | `DRILL_ENABLED` / `REMEDIATION_ENABLED` / `MCP_ENABLED` | 可选故障演练靶场、受控复位审批与只读 MCP 总开关 |
 
 ---
@@ -215,7 +228,8 @@ cd frontend && npm run build
 uv run python -m eval.offline_retrieval
 ```
 
-GitHub Actions CI 在每次推送 `main` 时自动运行两项完整作业：
+GitHub Actions 在 PR 和推送到 `main` 时运行以下作业。
+
 - `test`：前端构建 + Ruff 静态检查 + 全量 Python 自动化测试；
 - `integration`：拉起真实 PostgreSQL 16 + Milvus 2.4.15 + Redis 7，执行基础设施联调校验与 Playwright 全链路浏览器测试。
 
@@ -223,6 +237,6 @@ GitHub Actions CI 在每次推送 `main` 时自动运行两项完整作业：
 
 ## 使用边界说明
 
-- **不直连用户内网执行变更**：个人网站排障仅依赖用户脱敏提交的日志、公网只读 HTTP 探测与告警 Webhook，生产修改需由用户确认后自行操作。
+- **节点接入范围**：仅登记网址时可用 HTTP 探针、告警 Webhook 和手动提交的证据。主机指标、容器取证和受控修复需要在目标服务器安装并配置 [Node Agent](node_agent/)。
 - **PDF 解析边界**：内置 `pypdf` 仅提取文本型 PDF，不做本地 OCR，也不保证复杂多栏与表格还原；扫描件或复杂排版手册建议启用 MinerU 在线解析或附带 `content_list.json` 导入。
 - **密钥安全**：请勿将 `.env`、模型密钥、私钥或真实业务日志提交到仓库。

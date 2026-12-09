@@ -59,7 +59,7 @@ def _build_container() -> Container:
     settings = get_settings()
     embedder = get_embedding_provider(settings)
     vector_store = get_vector_store(settings)
-    bm25 = BM25Retriever()
+    bm25 = None if getattr(vector_store, "supports_native_bm25", False) is True else BM25Retriever()
     reranker = get_reranker(settings)
     cache = get_cache()
     retriever = HybridRetriever(vector_store, bm25, embedder, reranker, settings, cache=cache)

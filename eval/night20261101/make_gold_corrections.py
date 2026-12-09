@@ -16,7 +16,7 @@ BASELINE = HERE.parent / "night20261031" / "real_run"
 
 
 def corpus_lines(name):
-    return [l.rstrip("\n") for l in (BASELINE / "corpus" / name).read_text(encoding="utf-8").splitlines() if l.strip()]
+    return [line.rstrip("\n") for line in (BASELINE / "corpus" / name).read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def field(line: str, col: int) -> str:
@@ -56,15 +56,15 @@ def main():
 
     # ---- test-030：L3765007 精确消息唯一；同形式 2 条；17 条属另一模板 ----
     testD = corpus_lines("bgl_testD_L3765000_L3765034.txt")
-    anchor = [l for l in testD if l.startswith("L3765007:")]
+    anchor = [line for line in testD if line.startswith("L3765007:")]
     assert len(anchor) == 1 and "iar 001061dc dear 0244c25c" in anchor[0], anchor
-    exact = [l for l in testD if "iar 001061dc dear 0244c25c" in l]
+    exact = [line for line in testD if "iar 001061dc dear 0244c25c" in line]
     assert len(exact) == 1, len(exact)
     pat_same = re.compile(r"iar [0-9a-f]+dc dear [0-9a-f]+c[0-9a-f]+c\b")
     pat_17 = re.compile(r"iar [0-9a-f]+ dear [0-9a-f]+c[0-9a-f]+ec\b")
-    iar_lines = [l for l in testD if re.search(r"\biar [0-9a-f]+ dear [0-9a-f]+", l)]
-    n_same = sum(1 for l in iar_lines if pat_same.search(l))
-    n_17 = sum(1 for l in iar_lines if pat_17.search(l))
+    iar_lines = [line for line in testD if re.search(r"\biar [0-9a-f]+ dear [0-9a-f]+", line)]
+    n_same = sum(1 for line in iar_lines if pat_same.search(line))
+    n_17 = sum(1 for line in iar_lines if pat_17.search(line))
     assert n_same == 2 and n_17 == 17, (n_same, n_17)
     old30 = by_id["test-030"]
     new30 = {

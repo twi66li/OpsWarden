@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.router_kb import require_retrieval_allowance
-from app.auth.deps import AuthUser, get_current_user
+from app.auth.deps import AuthUser, authenticated_user, get_current_user, workspace_viewer
 from app.db.base import get_db
 from app.services.assistant_quota import model_allowance
 from app.services.budget import BudgetExceededError
@@ -34,7 +34,7 @@ class GuideIn(BaseModel):
 
 
 @router.post("/collection-guide")
-def guide(body: GuideIn, user: AuthUser = Depends(get_current_user)):
+def guide(body: GuideIn, user: AuthUser = Depends(authenticated_user)):
     try:
         return {"steps": collection_guide(body.scenario, body.deployment, body.target), "execution": "用户自行执行"}
     except ValueError as exc:
@@ -42,10 +42,10 @@ def guide(body: GuideIn, user: AuthUser = Depends(get_current_user)):
 
 
 @router.post("/evidence/file-preview")
-async def preview_file(file: UploadFile = File(...), user: AuthUser = Depends(get_current_user)):
+def preview_file(file: UploadFile = File(...), user: AuthUser = Depends(authenticated_user)):
     if not (file.filename or "").lower().endswith((".txt", ".log", ".json")):
         raise HTTPException(400, "请选择TXT、LOG或JSON日志文件")
-    raw = await file.read(65537)
+    raw = file.file.read(65537)
     if len(raw) > 65536:
         raise HTTPException(413, "日志文件过大，请导出故障附近的片段，最多64KB")
     try:
@@ -75,14 +75,21 @@ class RetrievalIn(BaseModel):
 
 
 @router.post("/retrieval-test")
-def retrieval_test(body: RetrievalIn, user: AuthUser = Depends(require_retrieval_allowance)):
+def retrieval_test(body: RetrievalIn, user: AuthUser = Depends(authenticated_user)):
     from app.container import get_container
 
     container = get_container()
+    require_retrieval_allowance(user)
+    if user.is_guest:
+        viewer = workspace_viewer(user)
+        hits = retrieve_for_case(container, viewer.tenant_id, viewer.user_id,
+                                 {"profile": {"doc_ids": body.doc_ids}, "exclude_official": not body.include_official},
+                                 body.query, 5, lexical_only=True, guest_user_id=user.user_id)
+        return {"hits": hits, "config": {"mode": "BM25", "rerank_enabled": False}, "note": "关键词检索不消耗模型 Token"}
     with container.db_session() as db:
         validate_private_docs(db, user, body.doc_ids)
     try:
-        with model_allowance(user.user_id, user.tenant_id, user.role):
+        with model_allowance(user.user_id, user.tenant_id):
             hits = retrieve_for_case(
                 container,
                 user.tenant_id,

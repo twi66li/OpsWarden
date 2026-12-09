@@ -19,7 +19,8 @@ from app.agent.retrieval_subgraph import (
 )
 from app.agent.state import reset_turn_state
 from app.agent.tools import DRILL_TOOLS, make_tool_executor, run_diagnostic_tools
-from app.services.custom_model import active_llm
+from app.services.assistant_intent import CHOOSE_SITE, CLARIFY, classifier, decide_intent, social_reply
+from app.services.custom_model import active_llm, has_custom_llm
 from app.services.observability import estimate_tokens, get_tracer
 from app.services.run_service import answer_stream, push_live
 from app.services.support_retrieval import retrieve_for_case
@@ -33,12 +34,6 @@ _STRONG_SEMANTIC_CUE = re.compile(
     r"根因|为什么|为何|怎么|如何|排查|处理|建议|影响|原因|涉及|硬件|故障|能否确认|"
     r"说明什么|反映了什么|意味着|解读|概述|诊断")
 _WEAK_SEMANTIC_CUE = re.compile(r"是什么|哪些|什么")
-_CHAT_RETRIEVAL_CUE = re.compile(
-    r"(?:我的|我们的|我司的?|本公司的?)[^，。！？\n]{0,24}(?:系统|平台|环境|网站|服务|设备|集群|手册|文档|资料)"
-    r"|(?:根据|结合|依据|参照|参考|按|查阅|查一下|查找|检索|搜索|读取)[^，。！？\n]{0,16}"
-    r"(?:手册|文档|资料|知识库|上传的文件)"
-    r"|上传(?:过|了)?的[^，。！？\n]{0,12}(?:手册|文档|资料|文件)"
-)
 
 
 def evidence_strategy(question: str, intent: str = "diagnose") -> str:
@@ -78,12 +73,16 @@ class DiagnosisNodes:
 
     def personal_support(self, state):
         if state.get("support_workflow") == "chat":
+            reply = social_reply(state["question"])
+            if reply or state.get("intent") in ("clarify", "diagnose", "review"):
+                message = reply or (CLARIFY if state["intent"] == "clarify" else CHOOSE_SITE)
+                return {"answer": message, "end_reason": "answered"}
             llm = active_llm(self.container)
             model = getattr(llm, "_api", None)
             if model is None:
                 return {"answer": "平台模型目前处于离线模式。你可以在「模型设置」连接自己的模型。"}
             history = state.get("history") or [{"role": "user", "content": state["question"]}]
-            messages = [{"role": "system", "content": "你是 OpsPilot 维护助手。自然回答并承接用户追问。涉及故障时，区分一般建议和已有证据；需要网站或日志上下文时建议使用网站排查。"}]
+            messages = [{"role": "system", "content": "你是 OpsWarden 维护助手。直接回答问题，简单问题用一两句话。涉及故障时，区分一般建议和已有证据；需要现场观测时建议使用站点排查。"}]
             messages.extend({"role": item["role"], "content": item["content"][:8000]} for item in history)
             hits = []
             if state.get("intent") == "chat_retrieve":
@@ -180,7 +179,13 @@ class DiagnosisNodes:
     # ---- 意图路由 ----
     def route_intent(self, state):
         if state.get("support_workflow") == "chat":
-            intent = "chat_retrieve" if _CHAT_RETRIEVAL_CUE.search(state["question"]) else "chat"
+            question = state["question"]
+            intent = "chat" if social_reply(question) else decide_intent(
+                question, (state.get("history") or [])[:-1],
+                get_model=lambda: classifier(self.container, state["tenant_id"], allow_fast=not has_custom_llm()),
+            )
+            if intent == "retrieve":
+                intent = "chat_retrieve"
             return {**reset_turn_state(), "intent": intent, "strategy": "hybrid"}
         intent = detect_intent(state["question"])
         # 重置上一轮残留状态（与 state.py 同源定义），保证同会话多次提问互不污染

@@ -168,6 +168,7 @@ class OpenAIChatLLM(BaseLLM):
         skip_budget: bool = False,
         allow_model_switch: bool = True,
         follow_redirects: bool = True,
+        require_public_ip: bool = False,
     ):
         from app.services.model_api import ChatAPI
 
@@ -178,6 +179,7 @@ class OpenAIChatLLM(BaseLLM):
             skip_budget=skip_budget,
             allow_model_switch=allow_model_switch,
             follow_redirects=follow_redirects,
+            require_public_ip=require_public_ip,
         )
         self.model = model
         self.strict = strict
@@ -284,8 +286,9 @@ class OpenAIChatLLM(BaseLLM):
 
 
 def get_llm(settings):
-    if settings.llm_provider == "openai" and settings.openai_api_key:
-        return OpenAIChatLLM(settings.openai_api_key, settings.openai_base_url, settings.chat_model, getattr(settings, "model_strict", False))
+    api_key, base_url = settings.chat_api_credentials
+    if settings.llm_provider == "openai" and api_key:
+        return OpenAIChatLLM(api_key, base_url, settings.chat_model, getattr(settings, "model_strict", False))
     if getattr(settings, "model_strict", False):
         raise ValueError("真实评测必须配置对话模型和密钥")
     return MockLLM()
