@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from app.services import managed_assist
 from app.services.assistant_intent import decide_intent, social_reply
+from app.services.visitor_service import VISITOR_COOKIE
 from tests.auth.test_visitor import visitor_login
 
 # 固定场景输入，旧路由取访客入口实际行为。语义结果由受控网关提供，测编排与授权，不测模型准确率。
@@ -62,6 +63,7 @@ def test_guest_greeting_bypasses_models_and_quota_and_history_is_untrusted(clien
 
     monkeypatch.setattr(managed_assist, "collect_evidence", unexpected)
     monkeypatch.setattr(managed_assist, "active_llm", unexpected)
+    client.cookies.delete(VISITOR_COOKIE)
     owner = visitor_login(client)
     endpoint = "/api/managed/sites/visitor-example-site/assist"
     headers = {**owner, "X-OpsPilot-Model-Id": "incomplete-config"}
