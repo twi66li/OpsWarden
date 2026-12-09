@@ -8,7 +8,13 @@ from app.services.kb_service import ingest_document
 from app.services.scenario_rules import SCENARIOS
 
 OFFICIAL_TENANT = "__opspilot_official__"
-CATALOG = json.loads((Path(__file__).resolve().parents[1] / "knowledge" / "official.json").read_text(encoding="utf-8"))
+KNOWLEDGE_DIR = Path(__file__).resolve().parents[1] / "knowledge"
+CATALOG = json.loads((KNOWLEDGE_DIR / "official.json").read_text(encoding="utf-8"))
+for item in CATALOG:
+    body_path = KNOWLEDGE_DIR / "official" / f"{item['id']}.md"
+    if body_path.is_file() or "content" not in item:
+        item["content"] = body_path.read_text(encoding="utf-8").strip()
+
 for guide in SCENARIOS:
     item = next(item for item in CATALOG if "official-" + item["id"] == guide["doc_id"])
     sections = [f"\n\n## 场景指南：{guide['title']}", guide["description"], "常见现象：" + "；".join(guide["symptoms"])]
@@ -18,7 +24,6 @@ for guide in SCENARIOS:
                      "以下仅为教学样例，不是用户网站的运行证据。", "处理前样例：\n" + guide["sample_before"], "处理后样例：\n" + guide["sample_after"]])
     item["content"] += "\n".join(sections)
     item["scenario_id"] = guide["id"]
-    item["checked_at"] = "2026-11-12"
 BY_ID = {"official-" + item["id"]: item for item in CATALOG}
 
 
@@ -31,16 +36,14 @@ def ensure_library(db, container):
                    f"核对日期：{item['checked_at']}\n资料性质：OpsPilot依据官方资料整理，不是官方原文。\n"
                    f"官方出处：{item['url']}\n\n{item['content']}")
         previous = db.get(Document, doc_id)
-        if previous and previous.content == content:
+        if previous and previous.content == content and previous.active_version_id is None:
             continue
-        if previous:
-            container.vector_store.delete_doc(OFFICIAL_TENANT, doc_id)
-            if getattr(container.vector_store, "supports_native_bm25", False) is not True:
-                container.bm25.remove_doc(OFFICIAL_TENANT, doc_id)
-            previous.content = content
         doc = previous or Document(id=doc_id, tenant_id=OFFICIAL_TENANT, title=item["title"],
                                    source=item["url"], content=content, created_by="platform")
-        ingest_document(db, container, doc)
+        doc.title, doc.source = item["title"], item["url"]
+        doc.content = content
+        doc.active_version_id = None
+        ingest_document(db, container, doc, structured=True)
 
 
 def catalog():

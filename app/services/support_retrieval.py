@@ -3,9 +3,12 @@
 import hashlib
 import json
 
-from app.db.models import ChatSession, Document, SupportCase, WebsiteProfile
+from sqlalchemy import tuple_
+
+from app.db.models import ChatSession, Document, DocumentParent, SupportCase, WebsiteProfile
 from app.rag.embeddings import tokenize
 from app.rag.fusion import rrf_fuse
+from app.rag.hybrid import parent_window
 from app.services.case_service import case_status, is_archived
 from app.services.knowledge_access import personal_namespace
 from app.services.official_library import BY_ID, OFFICIAL_TENANT
@@ -69,18 +72,35 @@ def retrieve_for_case(container, tenant_id, user_id, context, query, top_k, *, s
     if stats is not None:
         stats["recalled"] = len({hit.chunk_id for route in routes for hit in route})
     hits = reranker.rerank(query, candidates, top_k=top_k) if reranker else candidates[:top_k]
+    parent_keys = {(hit.tenant_id, hit.extra["parent_id"]) for hit in hits if hit.extra.get("parent_id")}
+    parents = {}
+    if parent_keys:
+        with container.db_session() as db:
+            parents = {
+                (parent.tenant_id, parent.id): parent.text
+                for parent in db.query(DocumentParent)
+                .filter(tuple_(DocumentParent.tenant_id, DocumentParent.id).in_(parent_keys))
+            }
     output = []
     for hit in hits:
         item = hit.to_dict()
+        parent = parents.get((hit.tenant_id, item.get("parent_id")))
         if hit.doc_id in BY_ID:
             source = BY_ID[hit.doc_id]
             item.update(
                 source_kind="official", applicable_version=source["applicable_version"], checked_at=source["checked_at"]
             )
-            item["parent_text"] = source["content"]
+            if parent is not None:
+                item["matched_text"] = item["text"]
+                item["text"] = parent_window(parent, item["matched_text"], limit=1800)
+                item["parent_text"] = parent
+            else:
+                item["parent_text"] = source["content"]
             item["content_hash"] = hashlib.sha256(source["content"].encode()).hexdigest()
         else:
             item["source_kind"] = "private"
+            if parent is not None:
+                item.setdefault("parent_text", parent)
         output.append(item)
     return output
 

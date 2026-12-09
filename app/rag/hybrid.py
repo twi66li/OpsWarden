@@ -18,6 +18,18 @@ from app.rag.vector_store import RetrievedChunk
 logger = logging.getLogger(__name__)
 
 
+def parent_window(parent_text: str, matched_text: str, *, limit: int = 2400) -> str:
+    fragment = matched_text.split("\n", 1)[-1]
+    offset = parent_text.find(fragment)
+    if offset < 0:
+        # 表格子块复写表头。正文的数据行比重复表头更适合定位窗口。
+        for line in reversed(fragment.splitlines()):
+            if line and (offset := parent_text.find(line)) >= 0:
+                break
+    start = max(0, offset - 500)
+    return parent_text[start:start + limit]
+
+
 def _serialize_chunk(chunk: RetrievedChunk) -> dict:
     return {
         "chunk_id": chunk.chunk_id,
@@ -194,8 +206,7 @@ class HybridRetriever:
                         if parent:
                             hit.extra["matched_text"] = hit.text
                             # 大代码/表格父块只提供命中附近的有界窗口，原文仍可按引用回查。
-                            window_start = max(0, parent.text.find(hit.text.split("\n", 1)[-1]) - 500)
-                            hit.text = parent.text[window_start : window_start + 2400]
+                            hit.text = parent_window(parent.text, hit.text)
 
             if cache_key is not None:
                 try:
