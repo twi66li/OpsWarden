@@ -57,6 +57,20 @@ class NodeLogArgs(_Args):
     lines: int = Field(default=50, ge=1, le=100)
 
 
+class ContainerLogsArgs(_Args):
+    target: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
+    lines: int = Field(default=80, ge=1, le=200)
+    since: str | None = Field(default=None, pattern=r"^\d{1,3}[smh]$")
+
+
+class OptionalContainerArgs(_Args):
+    target: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
+
+
+class ProbeUpstreamArgs(_Args):
+    target: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9._-]{1,128}(?::\d{1,5})?$")
+
+
 class TrendArgs(_Args):
     window: Literal["30m", "2h", "24h"] = "2h"
 
@@ -76,7 +90,8 @@ class RemediationProposalArgs(_Args):
 
 
 NODE_TOOLS = ("get_host_metrics", "list_containers", "tail_log", "inspect_site_topology",
-              "query_nginx_slow_summary", "query_metric_trend")
+              "query_nginx_slow_summary", "query_metric_trend", "tail_container_logs", "get_container_stats",
+              "inspect_recent_changes", "probe_upstream")
 
 
 ARGUMENTS = {
@@ -91,6 +106,10 @@ ARGUMENTS = {
     "get_host_metrics": _Args,
     "list_containers": _Args,
     "tail_log": NodeLogArgs,
+    "tail_container_logs": ContainerLogsArgs,
+    "get_container_stats": OptionalContainerArgs,
+    "inspect_recent_changes": OptionalContainerArgs,
+    "probe_upstream": ProbeUpstreamArgs,
     "inspect_site_topology": _Args,
     "query_nginx_slow_summary": _Args,
     "query_metric_trend": TrendArgs,
@@ -100,6 +119,10 @@ DESCRIPTIONS = {
     "get_host_metrics": "只读取得当前纳管站点主机 CPU、内存及磁盘使用率。",
     "list_containers": "只读取得当前纳管站点白名单容器状态、重启和 OOM 信息。",
     "tail_log": "只读取得当前纳管站点已脱敏日志片段。网关错误和访问分别使用 nginx_error、nginx_access。",
+    "tail_container_logs": "读取白名单容器最近的 stdout 和 stderr 脱敏日志，用于核对启动错误和异常堆栈。",
+    "get_container_stats": "采集指定或全部白名单容器此刻的 CPU、内存、I/O 和进程数。",
+    "inspect_recent_changes": "核查容器镜像、启停时间与 Nginx 配置指纹，用于对照最近变更。",
+    "probe_upstream": "从节点侧仅对站点 Nginx 拓扑中的上游端口做 TCP 连通性探活。",
     "inspect_site_topology": "只读取得当前纳管站点 Nginx 路由、容器和 Compose 依赖。",
     "query_nginx_slow_summary": "只读统计当前纳管站点 Nginx 请求状态、P95/P99 和上游耗时。",
     "query_metric_trend": "只读查询已绑定站点的历史主机指标和 HTTP 探针延迟，窗口可选 30m、2h、24h。",

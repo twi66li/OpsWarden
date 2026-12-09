@@ -15,20 +15,37 @@ from .remediation import digest, read_nginx, remember_nginx
 _RECORD = re.compile(r"(\S+) \S+ (/\S*) HTTP/(?:1\.[01]|2(?:\.0)?) (\d{3}) elapsed=([\d.]+)s upstream=(.+)")
 
 
-def topology(config, capture_healthy=False):
-    current = read_nginx(config) if config.nginx_configs else []
-    if capture_healthy and current:
+def topology(config, capture_healthy=False, *, routes_only=False):
+    if routes_only:
+        current = [config.checked_path(path).read_text(encoding="utf-8") for path in config.nginx_configs]
+    else:
+        current = read_nginx(config) if config.nginx_configs else []
+    if capture_healthy and current and not routes_only:
         remember_nginx(config, current)
     routes = []
     for text in current:
+        text = re.sub(r"#[^\n]*", "", text)
         variables = dict(re.findall(r"\bset\s+(\$\w+)\s+([^;\s]+);", text))
         for match in re.finditer(r"\blocation\s+(/[^\s{]*)\s*{([^{}]*)}", text):
-            target = re.search(r"\bproxy_pass\s+([^;\s]+);", match[2])
-            if target:
+            target = re.search(r"(?:^|;)\s*proxy_pass\s+([^;\s]+);", match[2])
+            if not target:
+                continue
+            try:
                 upstream = urlsplit(variables.get(target[1], target[1]))
-                if upstream.scheme in ("http", "https") and upstream.hostname:
-                    port = upstream.port
-                    routes.append({"path": match[1], "upstream": upstream.hostname + (f":{port}" if port else "")})
+                port = upstream.port
+            except ValueError:
+                continue
+            host = upstream.hostname
+            if (upstream.scheme not in ("http", "https") or not host or "$" in host or port == 0
+                    or upstream.netloc.startswith("unix:") or upstream.username is not None):
+                continue
+            label = f"[{host}]" if routes_only and ":" in host else host
+            route = {"path": match[1], "upstream": label + (f":{port}" if port is not None else "")}
+            if routes_only:
+                route.update(host=host, port=port or (443 if upstream.scheme == "https" else 80))
+            routes.append(route)
+    if routes_only:
+        return {"routes": routes}
     services = {}
     if config.compose_file:
         raw = yaml.safe_load(config.checked_path(config.compose_file).read_text(encoding="utf-8"))

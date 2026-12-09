@@ -1,11 +1,19 @@
 import errno
+import hashlib
+import json
 import os
+import socket
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
+from contextlib import nullcontext
+from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import call, patch
 
 from opspilot_agent import actions, remediation
 from opspilot_agent.config import AgentConfig
@@ -39,6 +47,170 @@ class NodeTests(unittest.TestCase):
             actions.inspect_container(self.config, "not-allowed")
         self.assertLessEqual(next_delay(300), 60)
 
+    def test_container_logs_merge_stdout_and_stderr_and_redact(self):
+        run_child = subprocess.run
+
+        def docker_logs(_args, **kwargs):
+            script = (
+                "import sys\n"
+                "print('old output', flush=True)\n"
+                "print('service starting', flush=True)\n"
+                "print('Traceback password=fixture-password', file=sys.stderr)\n"
+                "print('Authorization: Bearer fixture-bearer', file=sys.stderr)\n"
+                "print('postgresql://user:fixture-dsn@db/app', file=sys.stderr)\n"
+            )
+            return run_child((sys.executable, "-c", script), **kwargs)
+
+        with patch.object(actions.subprocess, "run", side_effect=docker_logs) as run:
+            result = actions.execute(self.config, "tail_container_logs", {"target": "web", "lines": 4, "since": "10m"})
+        self.assertEqual(run.call_args.args[0], ("docker", "logs", "--tail", "4", "--timestamps", "--since", "10m", "web"))
+        self.assertIs(run.call_args.kwargs["stderr"], subprocess.STDOUT)
+        self.assertIs(run.call_args.kwargs["shell"], False)
+        self.assertEqual(run.call_args.kwargs["timeout"], 8)
+        self.assertEqual({k: result[k] for k in ("target", "lines", "since")}, {"target": "web", "lines": 4, "since": "10m"})
+        self.assertEqual(result["text"].splitlines()[0], "service starting")
+        self.assertIn("Traceback password=[已脱敏]", result["text"])
+        self.assertIn("postgresql://user:[已脱敏]@db/app", result["text"])
+        self.assertNotIn("fixture-", result["text"])
+
+    def test_container_logs_reject_invalid_options_and_bound_text(self):
+        with patch.object(actions.subprocess, "run") as run:
+            for args in (("outside",), ("web", 0), ("web", 201), ("web", "80"), ("web", True),
+                         ("web", 80, "10m; id"), ("web", 80, "1000s")):
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    actions.tail_container_logs(self.config, *args)
+            run.assert_not_called()
+            run.return_value.stdout = "A" * 33_000 + " last line"
+            result = actions.tail_container_logs(self.config, "web")
+            self.assertEqual(result["text"], run.return_value.stdout[-32_000:])
+            run.return_value.stdout = "错" * 33_000 + " 末尾"
+            text = actions.tail_container_logs(self.config, "web")["text"]
+            self.assertLessEqual(len(json.dumps(text, ensure_ascii=False).encode()), 95_000)
+            self.assertTrue(text.endswith(" 末尾"))
+
+    def test_container_stats_preserve_partial_results(self):
+        config = replace(self.config, containers=("web", "worker", "exited"))
+        web = {"Name": "/web", "CPUPerc": "14.25%", "MemUsage": "128MiB / 1GiB", "MemPerc": "12.5%",
+               "NetIO": "2kB / 500B", "BlockIO": "1MB / 3MB", "PIDs": "7"}
+        worker = {**web, "Name": "worker", "CPUPerc": "--", "MemPerc": "NaN%", "PIDs": "--"}
+        failure = subprocess.CalledProcessError(1, "docker", output="\n".join(map(json.dumps, (web, worker))))
+        with patch.object(actions.subprocess, "run", side_effect=failure) as run:
+            result = actions.execute(config, "get_container_stats", {})
+            with self.assertRaisesRegex(ValueError, "容器不在白名单"):
+                actions.get_container_stats(config, "outside")
+            self.assertEqual(actions.get_container_stats(replace(config, containers=())), {"containers": []})
+        run.assert_called_once_with(("docker", "stats", "--no-stream", "--format", "{{json .}}", "web", "worker", "exited"),
+                                    shell=False, check=True, capture_output=True, text=True, timeout=8)
+        first, second, missing = result["containers"]
+        self.assertEqual(first, {"name": "web", "cpu_pct": 14.25, "mem_usage": "128MiB / 1GiB", "mem_pct": 12.5,
+                                 "net_io": "2kB / 500B", "block_io": "1MB / 3MB", "pids": 7})
+        self.assertEqual((second["name"], second["cpu_pct"], second["mem_pct"], second["pids"]), ("worker", None, None, "--"))
+        self.assertEqual(missing, {"name": "exited", "status": "unavailable"})
+
+    def test_recent_changes_use_fixed_fields_and_compare_nginx_baseline(self):
+        first, second = self.root / "site.conf", self.root / "extra.conf"
+        raw = b"# password=fixture-config-secret\r\n"
+        first.write_bytes(raw)
+        second.write_text("# previous\n", encoding="utf-8")
+        config = replace(self.config, nginx_configs=(first, second), nginx_container="web",
+                         stable_images={"web": "app:stable"})
+        created, started, finished = "2026-12-01T08:00:00Z", "2026-12-01T09:00:00Z", "2026-12-01T10:00:00Z"
+        row = "\t".join(("/web", "app:stable", "sha256:fixture", created, started, finished, "exited", "137", "true", "2"))
+        process = subprocess.CompletedProcess("docker", 0, stdout=row)
+        with patch.object(actions.subprocess, "run", return_value=process) as run:
+            with self.assertRaisesRegex(ValueError, "容器不在白名单"):
+                actions.inspect_recent_changes(config, "outside")
+            run.assert_not_called()
+            before = actions.inspect_recent_changes(config, "web")
+            remediation.remember_nginx(config, remediation.read_nginx(config))
+            second.write_text("# changed\n", encoding="utf-8")
+            result = actions.execute(config, "inspect_recent_changes", {})
+        command = run.call_args.args[0]
+        self.assertEqual(command[:5], ("docker", "inspect", "--type", "container", "--format"))
+        self.assertEqual(command[6:], ("web",))
+        self.assertNotIn("Env", command[5])
+        self.assertIs(run.call_args.kwargs["shell"], False)
+        self.assertEqual(run.call_args.kwargs["timeout"], 8)
+        self.assertIsNone(before["nginx_changed_from_baseline"])
+        self.assertIsNone(before["nginx_configs"][0]["changed_from_baseline"])
+        self.assertEqual(result["containers"], [{
+            "name": "web", "image_ref": "app:stable", "image_id": "sha256:fixture", "created_at": created,
+            "started_at": started, "finished_at": finished, "status": "exited", "exit_code": 137,
+            "oom_killed": True, "restarts": 2, "stable_image_ref": "app:stable", "matches_stable_ref": True,
+        }])
+        self.assertEqual(result["nginx_configs"][0], {
+            "path": "site.conf", "mtime_utc": datetime.fromtimestamp(first.stat().st_mtime, timezone.utc).isoformat(),
+            "size_bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(), "changed_from_baseline": False,
+        })
+        self.assertIs(result["nginx_configs"][1]["changed_from_baseline"], True)
+        self.assertIs(result["nginx_changed_from_baseline"], True)
+        self.assertNotIn("fixture-config-secret", json.dumps(result))
+
+    def test_probe_upstream_uses_only_nginx_routes_and_reports_tcp_outcomes(self):
+        path = self.root / "site.conf"
+        path.write_text(
+            "server {\n"
+            "  set $api http://api:8080;\n"
+            "  location /api { proxy_pass $api; }\n"
+            "  location /again { proxy_pass http://api:8080; }\n"
+            "  location /auth { proxy_pass https://auth; }\n"
+            "  location /slow { proxy_pass http://slow; }\n"
+            "  location /dns { proxy_pass http://missing:8081; }\n"
+            "  location /down { proxy_pass http://down:8082; }\n"
+            "  location /ignored { # proxy_pass http://commented;\n"
+            "  }\n"
+            "  location /local { proxy_pass http://unix:/run/site.sock:; }\n"
+            "}\n", encoding="utf-8",
+        )
+        config = replace(self.config, nginx_configs=(path,))
+        errors = {("auth", 443): ConnectionRefusedError("password=fixture-error-secret"),
+                  ("slow", 80): TimeoutError("timed out"), ("missing", 8081): socket.gaierror("no record"),
+                  ("down", 8082): OSError("no route")}
+
+        def connect(address, *, timeout):
+            self.assertEqual(timeout, 1.5)
+            if address in errors:
+                raise errors[address]
+            self.assertEqual(address, ("api", 8080))
+            return nullcontext(SimpleNamespace(getpeername=lambda: ("192.0.2.10", 8080)))
+
+        with patch.object(socket, "create_connection", side_effect=connect) as create, \
+                patch.object(socket, "getaddrinfo") as resolve, patch.object(actions.subprocess, "run") as run:
+            for target in ("169.254.169.254", "other.example:80", "api:8081", "commented", "unix"):
+                with self.subTest(target=target), self.assertRaisesRegex(ValueError, "上游目标不在站点拓扑白名单"):
+                    actions.probe_upstream(config, target)
+            self.assertEqual(actions.probe_upstream(self.config), {"targets": [], "probe_scope": "node_host"})
+            create.assert_not_called()
+            resolve.assert_not_called()
+            result = actions.execute(config, "probe_upstream", {})
+            create.assert_has_calls([call(address, timeout=1.5) for address in (("api", 8080), *errors)], any_order=True)
+            self.assertEqual(create.call_count, 5)
+            create.reset_mock()
+            refusal, = actions.probe_upstream(config, "auth:443")["targets"]
+            create.assert_called_once_with(("auth", 443), timeout=1.5)
+            run.assert_not_called()
+        self.assertEqual(result["probe_scope"], "node_host")
+        rows = result["targets"]
+        self.assertEqual([(row["target"], row["port"], row["error_type"]) for row in rows], [
+            ("api:8080", 8080, None), ("auth", 443, "connection_refused"), ("slow", 80, "timeout"),
+            ("missing:8081", 8081, "dns_error"), ("down:8082", 8082, "os_error"),
+        ])
+        self.assertIs(rows[0]["reachable"], True)
+        self.assertEqual(rows[0]["resolved_ip"], "192.0.2.10")
+        self.assertIsNone(rows[0]["error"])
+        self.assertTrue(all(not row["reachable"] and row["elapsed_ms"] >= 0 for row in rows[1:]))
+        self.assertEqual(refusal["error"], "password=[已脱敏]")
+
+    def test_probe_upstream_caps_the_number_of_targets(self):
+        path = self.root / "site.conf"
+        path.write_text("\n".join(f"location /r{i} {{ proxy_pass http://upstream-{i}:8000; }}" for i in range(12)),
+                        encoding="utf-8")
+        config = replace(self.config, nginx_configs=(path,))
+        with patch.object(socket, "create_connection", side_effect=TimeoutError) as create:
+            result = actions.probe_upstream(config)
+        self.assertEqual(create.call_count, 10)
+        self.assertEqual([row["host"] for row in result["targets"]], [f"upstream-{i}" for i in range(10)])
+
     def test_claim_is_signed_bound_and_persistent(self):
         action, params = "restart_container", {"target": "web"}
         observed = {"identity": "container-a", "status": "exited"}
@@ -58,7 +230,7 @@ class NodeTests(unittest.TestCase):
             remediation.execute(self.config, action, params, valid)
             with self.assertRaisesRegex(ValueError, "已使用"):
                 remediation.execute(self.config, action, params, valid)
-            command.assert_called_once_with("docker", "restart", "--time", "3", "web")
+            command.assert_called_once_with("docker", "restart", "--time", "3", "web", timeout=30)
 
     def test_invalid_nginx_restores_original_file(self):
         path = self.root / "site.conf"
@@ -111,12 +283,18 @@ class NodeTests(unittest.TestCase):
         config = AgentConfig("ws://local", "site", "t" * 32, "s" * 32, containers=("web",),
                              compose_file=compose, stable_images={"web": "app:stable"}, state_dir=self.config.state_dir)
         action, params = "rollback_container", {"target": "web"}
+        stable_id = "sha256:" + "a" * 64
         with patch.object(actions, "inspect_container", return_value={"image": "sha256:current"}), \
-                patch.object(actions, "command", side_effect=["web", "isolated", ""]) as cli:
+                patch.object(actions, "command", side_effect=[
+                    stable_id, stable_id, "web", "isolated", "", stable_id,
+                ]) as cli:
             state = remediation.state(config, action, params)
             signature = sign_approval(config.site_secret, self.ticket, config.site_id, action, params, state["state_hash"])
             result = remediation.execute(config, action, params, signature)
             self.assertTrue(result["reversible"])
-            self.assertIn("--pull", cli.call_args.args)
-            self.assertIn("isolated", cli.call_args.args)
-            self.assertIn("app:stable", (config.state_dir / (self.ticket + ".compose.json")).read_text())
+            cli.assert_any_call("docker", "image", "inspect", "--format", "{{.Id}}", "app:stable")
+            compose_call, = [entry for entry in cli.call_args_list if entry.args[:2] == ("docker", "compose")]
+            self.assertIn("--pull", compose_call.args)
+            self.assertIn("isolated", compose_call.args)
+            override = json.loads((config.state_dir / (self.ticket + ".compose.json")).read_text())
+            self.assertEqual(override["services"]["web"]["image"], stable_id)
