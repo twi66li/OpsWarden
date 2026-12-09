@@ -5,7 +5,7 @@
 import json
 import re
 import zipfile
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
 
 CACHE = Path(r"C:/Users/86187/Documents/Codex/2026-10-30/codex-4-codex-reviewer-gpt-6/work/public-data-source-cache")
@@ -32,7 +32,6 @@ def main():
                 continue
             label, epoch, date, node, ts, rest = parts
             rest_parts = rest.split(" ", 2)
-            node2 = rest_parts[0]
             tail = rest_parts[2] if len(rest_parts) > 2 else ""  # rest[1] 恒为 RAS
             tail_parts = tail.split(" ", 2)
             kind = tail_parts[0] if tail_parts else ""  # KERNEL/APP/LINKCARD/MMCS/...

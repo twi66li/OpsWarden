@@ -23,7 +23,7 @@ for pat in patterns:
             continue
         seen.add(p)
         raw = open(p, "rb").read()
-        rows = [json.loads(l) for l in raw.decode("utf-8").splitlines() if l.strip()]
+        rows = [json.loads(line) for line in raw.decode("utf-8").splitlines() if line.strip()]
         used = {}
         settled = {r["id"] for r in rows if r.get("type") in ("committed", "committed_unknown")}
         for r in rows:

@@ -33,10 +33,11 @@ os.environ["BUDGET_MODEL_LIMITS"] = json.dumps({
 })
 os.environ["CHAT_MODEL_CANDIDATES"] = json.dumps(["backup-fake"])
 
-from openai import APIStatusError  # noqa: E402
 import httpx  # noqa: E402
+from openai import APIStatusError  # noqa: E402
 
 from app.services.budget import BudgetExceededError, reset_budget_guard  # noqa: E402
+
 reset_budget_guard()
 from app.services.model_api import ChatAPI  # noqa: E402
 

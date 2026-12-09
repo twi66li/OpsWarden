@@ -12,7 +12,6 @@
 import json
 import os
 import sys
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -23,7 +22,7 @@ LEDGER = HERE / "eval_ledger.jsonl"
 
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT))
-from p1_budget import effective_limits, p1_shares  # noqa: E402
+from p1_budget import effective_limits  # noqa: E402
 
 MODEL_LIMITS, TOTAL_LIMIT = effective_limits(LEDGER, [HERE / "workbench" / "ledger.jsonl"])
 os.environ["BUDGET_LEDGER_PATH"] = str(LEDGER)
@@ -42,8 +41,6 @@ def log(m):
 
 def judge_once(api, qid, payload_json):
     """单次裁判调用（最多额外重试 1 次），返回 (verdict, attempts, calls, tokens, unknown)。"""
-    from app.config import get_settings
-    from app.services.model_api import ChatAPI
 
     judge_system = (
         "你是评测裁判。仅依据题目、金标要点、rubric 与编号证据评判该回答，"

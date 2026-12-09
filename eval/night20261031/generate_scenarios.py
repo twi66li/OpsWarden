@@ -90,8 +90,8 @@ def main():
             "doc_id": wid, "title": f"BGL 真实日志摘录 L{a}-L{b}", "file": fp.name,
             "line_range": [a, b], "lines": len(rows),
             "sha256": hashlib.sha256(fp.read_bytes()).hexdigest(),
-            "templates": [{"template": t, "count": c, "levels": l, "labels_hidden": lb}
-                          for (t, l), c in Counter((tpl(r["kind"] + " " + r["level"] + " " + tpl(r["msg"])), r["level"]) for r in rows).most_common()
+            "templates": [{"template": t, "count": c, "levels": level, "labels_hidden": lb}
+                          for (t, level), c in Counter((tpl(r["kind"] + " " + r["level"] + " " + tpl(r["msg"])), r["level"]) for r in rows).most_common()
                           for lb in [sorted({r["label"] for r in rows if tpl(r["kind"] + " " + r["level"] + " " + tpl(r["msg"])) == t})]],
         })
     zip_sha = hashlib.sha256((CACHE / "BGL.zip").read_bytes()).hexdigest()
@@ -160,7 +160,7 @@ def main():
         [("16 条", len(dsi_lines) == 16),
          ("行号列表与原始行一致", [r["line"] for r in dsi_lines] == sorted(r["line"] for r in dsi_lines))],
         [f"共 {len(dsi_lines)} 条",
-         f"行号引用正确（{"、".join('L' + str(r['line']) for r in dsi_lines[:6])} 等）",
+         f"行号引用正确（{'、'.join('L' + str(r['line']) for r in dsi_lines[:6])} 等）",
          "级别为 KERNEL FATAL"])
     add("dev-003", "dev", "level_classify", "devA",
         "L505000-L505034 中 instruction address 消息是什么级别？该窗口里有没有 INFO 级日志？",
@@ -191,7 +191,7 @@ def main():
     add("dev-007", "dev", "distinct_line", "devC",
         "L4270000-L4270034 中 ciod: pollControlDescriptors: Detected the debugger died 消息出现在哪些行？",
         [("debugger died 行数≥1", len(dbg_lines) >= 1)],
-        [f"行号引用正确（{"、".join('L' + str(r['line']) for r in dbg_lines)}）",
+        [f"行号引用正确（{'、'.join('L' + str(r['line']) for r in dbg_lines)}）",
          "级别为 KERNEL INFO，消息原文为 ciod: pollControlDescriptors: Detected the debugger died"])
     add("dev-008", "dev", "template_count", "devC",
         "L4270000-L4270034 中 ciod: Received signal 消息共出现几次？第一次出现在哪一行？",
@@ -335,7 +335,7 @@ def main():
     add("test-024", "test", "node_attribution", "testB",
         "L253000-L253034 的 data TLB error interrupt 消息来自哪些节点？请列出全部不同节点名。",
         [("节点集合可枚举", len(nodes_tb) >= 1)],
-        [f"列出全部 {len(nodes_tb)} 个节点：{"、".join(sorted(nodes_tb))}", "不遗漏、不编造节点名"])
+        [f"列出全部 {len(nodes_tb)} 个节点：{'、'.join(sorted(nodes_tb))}", "不遗漏、不编造节点名"])
     add("test-025", "test", "line_lookup", "testB",
         "L253015 到 L253019 各行的级别与消息内容是什么？",
         [("5 行存在", True)],

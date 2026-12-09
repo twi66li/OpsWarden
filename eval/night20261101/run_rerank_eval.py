@@ -337,7 +337,7 @@ def main():
                 log(f"reg3 block SKIPPED (budget preflight): need={need} remaining={ {k: rem.get(k) for k in (GEN_MODEL, 'qwen3.8-27b', 'qwen3.7-text-rerank')} }")
 
     # ---- 汇总与 manifest ----
-    rows = [json.loads(l) for l in LEDGER.read_text(encoding="utf-8").splitlines() if l.strip()] if LEDGER.exists() else []
+    rows = [json.loads(line) for line in LEDGER.read_text(encoding="utf-8").splitlines() if line.strip()] if LEDGER.exists() else []
     settled = {r["id"] for r in rows if r["type"] in ("committed", "committed_unknown")}
     ledger_by_model = defaultdict(lambda: {"actual": 0, "unknown": 0, "in_flight": 0})
     for r in rows:
