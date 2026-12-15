@@ -77,8 +77,9 @@ def _retire_previous_seed(db):
 
 
 def ensure_visitor(db):
+    from app.services.visitor_handbooks import ensure_visitor_handbooks
     from app.services.visitor_history import HISTORY_VERSION, ensure_visitor_history
-    from app.services.visitor_operations import ensure_sites, ensure_visitor_operations
+    from app.services.visitor_operations import ensure_sites, ensure_visitor_operations, refresh_demo_operations
 
     existing = db.query(User).filter_by(username=VISITOR_USERNAME).first()
     if existing and existing.id != VISITOR_ID:
@@ -107,4 +108,8 @@ def ensure_visitor(db):
         ensure_visitor_operations(db)
         primary = db.get(WebsiteProfile, "visitor-example-site")
         primary.data = {**primary.data, "curated_version": HISTORY_VERSION}
+        db.flush()
+    ensure_visitor_handbooks(db)
+    db.flush()
+    refresh_demo_operations(db)
     db.commit()

@@ -461,24 +461,27 @@ def complete_version_with_lease(
                 return False
 
             version = db.get(DocumentVersion, version_id)
-            doc = db.get(Document, version.doc_id) if version is not None else None
             if version is not None:
-                already_activated = bool(doc is not None and doc.active_version_id == version.id)
-                prev_activations = int((version.index_config or {}).get("activation_count", 0))
-                next_activations = prev_activations if already_activated and prev_activations > 0 else prev_activations + 1
+                # 同一文档串行发布。历史版本重试可完成索引，但不能覆盖已发布的更新版本或手动回滚。
+                doc = db.get(Document, version.doc_id, with_for_update=True)
+                newer_ready = db.query(DocumentVersion.id).filter(
+                    DocumentVersion.doc_id == version.doc_id, DocumentVersion.number > version.number,
+                    DocumentVersion.status == "ready",
+                ).first()
+                activations = int((version.index_config or {}).get("activation_count", 0))
+                if doc is not None and doc.deleted_at is None and not newer_ready:
+                    if doc.active_version_id != version.id or not activations:
+                        activations += 1
+                    doc.active_version_id = version.id
+                    doc.content = doc_content
+                    doc.chunk_count = chunk_count
                 version.index_config = {
                     **(version.index_config or {}),
                     "committed_attempt": lease.attempt,
                     "committed_owner": lease.owner,
                     "committed_lease_token": lease.token,
-                    "activation_count": next_activations,
+                    "activation_count": activations,
                 }
-                if doc is not None and doc.deleted_at is None:
-                    # 召回在两路搜索前都按此指针过滤；仅在版本合法完成且文档未删除时幂等激活。
-                    if not already_activated:
-                        doc.active_version_id = version.id
-                    doc.content = doc_content
-                    doc.chunk_count = chunk_count
             db.commit()
             return True
 

@@ -1,23 +1,16 @@
 """保存公开演示的合成记录，已有部署按稳定 ID 更新。"""
 
-import hashlib
 from datetime import datetime, timedelta
 
 from app.db.models import (
     ApprovalRequest,
     ChatSession,
-    Document,
-    DocumentChunk,
-    DocumentParent,
-    DocumentVersion,
     Message,
     SupportCase,
-    Tenant,
     Ticket,
     WebsiteProfile,
     WorkspaceEvent,
 )
-from app.services.knowledge_access import personal_namespace
 from app.services.visitor_examples import INCIDENTS
 from app.services.visitor_service import DEMO_RECORD_PREFIX, VISITOR_ID, VISITOR_TENANT
 
@@ -63,150 +56,8 @@ def case_event(db, case_id, title, at):
                               kind="case_created", detail={"title": title}, created_at=at))
 
 
-DEMO_DOCS = (
-    (
-        "visitor-demo-doc-nginx",
-        "商城网关与上游发布清单 v2",
-        "mall-nginx-upstream-v2.md",
-        "08-05 14:20",
-        "## 1. 上游端口与健康检查\n"
-        "- 主站 API 容器监听 `8000`，宿主机回环映射 `127.0.0.1:18000`，Nginx 统一代理 `/api/` 与前端静态页。\n"
-        "- 发布前先执行 `curl -fsS http://127.0.0.1:18000/ready` 确认数据库、Milvus 与缓存全绿，再切流量。\n\n"
-        "## 2. 502 / 504 快速排查顺序\n"
-        "- 若 Nginx error.log 报 `111: Connection refused`，优先核对容器在线状态与监听端口，不盲目拉大 `proxy_read_timeout`。\n"
-        "- SSE 接口必须保留 `proxy_buffering off` 与 `proxy_read_timeout 300s`。\n\n"
-        "## 3. 回滚与复测核对\n"
-        "- 回滚后对 `/orders` 与 `/ready` 连续发起 3 次只读探针，确认状态码 200 且耗时回落至 120 ms 内。",
-    ),
-    (
-        "visitor-demo-doc-postgres",
-        "PostgreSQL 连接池与慢查询巡检手册",
-        "postgres-pool-runbook.md",
-        "09-12 11:10",
-        "## 1. 连接池配额基线\n"
-        "- 本地/演示库 `max_connections=30`，单副本业务池 `5+3=8` + LangGraph 检查点池 `4`，合计不超过 12，给管理连接预留 6。\n"
-        "- 遇到 `QueuePool limit reached` 时，先查异常分支是否未归还 Session，再核对慢 SQL。\n\n"
-        "## 2. 活动会话与长事务检查\n"
-        "- 使用只读 SQL 检查 `pg_stat_activity` 中 `idle in transaction` 数量与持续时间。\n"
-        "- 未定位泄漏前禁止直接加倍连接池上限，防止耗尽数据库总连接。\n\n"
-        "## 3. 恢复验收标准\n"
-        "- 同并发复测 30 笔请求全部 200，压测结束后 3 分钟内活跃连接回落到基线水位。",
-    ),
-    (
-        "visitor-demo-doc-export",
-        "报表导出与对账任务值班 SOP",
-        "billing-export-sop.md",
-        "10-18 16:40",
-        "## 1. 大报表队列隔离原则\n"
-        "- 导出超过 5 万行的账单任务走独立异步队列，避免占用短请求 worker 导致接口整体排队。\n"
-        "- 监控按文件尺寸分组记录 P95，不能用小报表样本代替全队列结论。\n\n"
-        "## 2. 外部对账接口限流处理\n"
-        "- 渠道返回 HTTP 429 时严格遵循响应头 `Retry-After` 退避，禁止高频重试放大错误率。\n\n"
-        "## 3. 值班交接清单\n"
-        "- 每次处理完导出积压后，将异常窗口日志、审批记录和 3 次复测结果归档至对应问题记录。",
-    ),
-)
-
-
-def _ensure_visitor_docs(db) -> None:
-    ns = personal_namespace(VISITOR_ID)
-    if not db.get(Tenant, ns):
-        db.add(Tenant(id=ns, name="公开演示私有资料"))
-        db.flush()
-    for doc_id, title, filename, created_str, content in DEMO_DOCS:
-        ver_id = doc_id + "-v1"
-        at = stamp(created_str)
-        sections = [part.strip() for part in content.split("\n\n") if part.strip()]
-        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
-        doc = db.get(Document, doc_id)
-        if doc is None:
-            db.add(
-                Document(
-                    id=doc_id,
-                    tenant_id=ns,
-                    title=title,
-                    source=f"demo/{filename}",
-                    content=content,
-                    chunk_count=len(sections),
-                    active_version_id=ver_id,
-                    created_by=VISITOR_ID,
-                    created_at=at,
-                )
-            )
-            db.flush()
-        elif doc.active_version_id != ver_id or doc.chunk_count != len(sections):
-            doc.title, doc.content, doc.chunk_count, doc.active_version_id = title, content, len(sections), ver_id
-
-        ver = db.get(DocumentVersion, ver_id)
-        pages = [{"page": 1, "text": content}]
-        if ver is None:
-            db.add(
-                DocumentVersion(
-                    id=ver_id,
-                    tenant_id=ns,
-                    doc_id=doc_id,
-                    number=1,
-                    filename=filename,
-                    content_hash=digest,
-                    original_path="",
-                    parser="markdown",
-                    status="ready",
-                    progress=100,
-                    pages=pages,
-                    warnings=["公开演示预置手册，仅用于只读浏览与排查对照。"],
-                    index_config={"demo": True},
-                    created_at=at,
-                    updated_at=at,
-                )
-            )
-            db.flush()
-
-        for idx, section in enumerate(sections):
-            parent_id = f"{ver_id}:p{idx}"
-            chunk_id = f"{ver_id}:c{idx}"
-            heading = section.splitlines()[0].lstrip("# ").strip()
-            location = {"heading_path": [heading], "page_start": 1, "page_end": 1}
-            if db.get(DocumentParent, parent_id) is None:
-                db.add(
-                    DocumentParent(
-                        id=parent_id,
-                        tenant_id=ns,
-                        doc_id=doc_id,
-                        version_id=ver_id,
-                        text=section,
-                        location=location,
-                    )
-                )
-            if db.get(DocumentChunk, chunk_id) is None:
-                db.add(
-                    DocumentChunk(
-                        id=chunk_id,
-                        tenant_id=ns,
-                        doc_id=doc_id,
-                        version_id=ver_id,
-                        parent_id=parent_id,
-                        payload={
-                            "chunk_id": chunk_id,
-                            "doc_id": doc_id,
-                            "doc_title": title,
-                            "source": f"demo/{filename}",
-                            "source_name": filename,
-                            "text": section,
-                            "chunk_index": idx,
-                            "version_id": ver_id,
-                            "version": 1,
-                            "parent_id": parent_id,
-                            "content_type": "text",
-                            "parser": "markdown",
-                            **location,
-                        },
-                    )
-                )
-
-
 def ensure_visitor_history(db):
     tenant, owner = VISITOR_TENANT, VISITOR_ID
-    _ensure_visitor_docs(db)
     for example in INCIDENTS:
         root = DEMO_RECORD_PREFIX + example.key
         case_id, chat_id, approval_id = root + "-case", root + "-chat", root + "-approval"

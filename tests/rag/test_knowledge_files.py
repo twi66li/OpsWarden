@@ -90,6 +90,33 @@ def test_version_publication_failure_retry_and_rollback(client, admin_headers, m
     assert again["id"] == first["id"]
 
 
+def test_retry_old_version_respects_active_ingestion_and_newer_publication(client, admin_headers, monkeypatch):
+    from datetime import timedelta
+
+    from app.db.base import SessionLocal
+    from app.db.models import DocumentVersion, _now
+
+    with monkeypatch.context() as patch:
+        patch.setattr(get_container().embedder, "embed", lambda _: (_ for _ in ()).throw(ValueError("temporary")))
+        old = upload(client, admin_headers, b"old retry content")
+    assert old["status"] == "failed"
+    newer = upload(client, admin_headers, b"new published content", doc_id=old["doc_id"])
+    retry = f"/api/kb/versions/{old['id']}/retry"
+    with SessionLocal() as db:
+        row = db.get(DocumentVersion, newer["id"])
+        row.status, row.lease_owner, row.lease_expires_at = "indexing", "worker", _now() + timedelta(minutes=5)
+        db.commit()
+        assert client.post(retry, headers=admin_headers).status_code == 409
+        row.status, row.lease_owner, row.lease_expires_at = "ready", None, None
+        db.commit()
+    assert client.post(retry, headers=admin_headers).status_code == 202
+    ready = client.get(f"/api/kb/versions/{old['id']}", headers=admin_headers).json()
+    assert ready["status"] == "ready" and not ready["active"] and ready["index_config"]["activation_count"] == 0
+    doc = client.get(f"/api/kb/documents/{old['doc_id']}", headers=admin_headers).json()
+    assert doc["content"] == "new published content" and doc["chunk_count"] == len(newer["chunks"])
+    assert client.post(f"/api/kb/versions/{old['id']}/activate", headers=admin_headers).json()["active"]
+
+
 def test_mineru_structure_and_tenant_permissions(client, admin_headers, viewer_headers):
     version = upload(client, admin_headers, text_pdf("original source"), "ops.pdf", parsed=[
         {"type": "text", "text": "故障处理", "text_level": 1, "page_idx": 0},

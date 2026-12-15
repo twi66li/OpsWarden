@@ -22,6 +22,8 @@ from app.services.budget import BudgetExceededError
 from app.services.cache import check_rate_limit
 from app.services.ingestion_service import enqueue
 from app.services.knowledge_access import kb_fingerprint, personal_namespace, readable_namespaces
+from app.services.visitor_handbooks import HANDBOOK_IDS
+from app.services.visitor_service import VISITOR_ID
 
 router = APIRouter(prefix="/api/kb", tags=["knowledge-base"])
 UPLOADS_PER_MINUTE = 10
@@ -51,16 +53,18 @@ def _version_dict(version, doc):
         "index_config": version.index_config,
         "active": doc.active_version_id == version.id,
         "created_at": version.created_at.isoformat(),
+        "has_original_file": bool(version.original_path),
     }
 
 
-def _get_version(db, version_id, user):
-    version = (
-        db.query(DocumentVersion)
-        .filter(DocumentVersion.id == version_id, DocumentVersion.tenant_id.in_(readable_namespaces(user)))
-        .first()
+def _get_version(db, version_id, user, *, public_handbook=False):
+    version = db.get(DocumentVersion, version_id)
+    published = (
+        public_handbook and version is not None and version.doc_id in HANDBOOK_IDS
+        and version.tenant_id == personal_namespace(VISITOR_ID)
+        and version.status == "ready" and (version.index_config or {}).get("demo") is True
     )
-    if version is None:
+    if version is None or (version.tenant_id not in readable_namespaces(user) and not published):
         raise HTTPException(404, "知识版本不存在")
     return version, db.get(Document, version.doc_id)
 
@@ -98,6 +102,14 @@ def store_upload(file: UploadFile, title: str, doc_id: str, parsed_file: UploadF
     if not result.get("duplicate"):
         enqueue(version_id, container)
     return result
+
+
+def _require_idle_document(db, doc_id):
+    running = db.query(DocumentVersion.id).filter(
+        DocumentVersion.doc_id == doc_id, DocumentVersion.status.notin_(["ready", "failed"]),
+    ).first()
+    if running:
+        raise HTTPException(409, "该文档已有入库任务，请等待完成后再上传版本或重试")
 
 
 def _store_upload(file, title, doc_id, parsed_file, user, db, version_id, container, bind_site_id=None):
@@ -169,13 +181,7 @@ def _store_upload(file, title, doc_id, parsed_file, user, db, version_id, contai
         )
         if not doc:
             raise HTTPException(404, "文档不存在")
-        running = (
-            db.query(DocumentVersion)
-            .filter(DocumentVersion.doc_id == doc_id, DocumentVersion.status.notin_(["ready", "failed"]))
-            .first()
-        )
-        if running:
-            raise HTTPException(409, "该文档已有入库任务，请等待完成后再上传版本")
+        _require_idle_document(db, doc_id)
     else:
         doc = Document(tenant_id=user.tenant_id, title=title, content="", source=filename, created_by=user.user_id)
         db.add(doc)
@@ -211,7 +217,7 @@ def _store_upload(file, title, doc_id, parsed_file, user, db, version_id, contai
 @router.get("/versions/{version_id}")
 def get_version(version_id: str, user: AuthUser = Depends(authenticated_user)):
     with SessionLocal() as db:
-        version, doc = _get_version(db, version_id, user)
+        version, doc = _get_version(db, version_id, user, public_handbook=True)
         chunks = db.scalars(select(DocumentChunk).filter_by(version_id=version.id, tenant_id=version.tenant_id)).all()
         return {**_version_dict(version, doc), "pages": version.pages, "chunks": [c.payload for c in chunks]}
 
@@ -219,7 +225,7 @@ def get_version(version_id: str, user: AuthUser = Depends(authenticated_user)):
 @router.get("/versions/{version_id}/file")
 def get_original(version_id: str, user: AuthUser = Depends(authenticated_user)):
     with SessionLocal() as db:
-        version, _ = _get_version(db, version_id, user)
+        version, _ = _get_version(db, version_id, user, public_handbook=True)
         original_path = version.original_path
         filename = version.filename
     if not Path(original_path).is_file():
@@ -230,17 +236,21 @@ def get_original(version_id: str, user: AuthUser = Depends(authenticated_user)):
 @router.get("/versions/{version_id}/status")
 def version_status(version_id: str, user: AuthUser = Depends(authenticated_user)):
     with SessionLocal() as db:
-        version, doc = _get_version(db, version_id, user)
+        version, doc = _get_version(db, version_id, user, public_handbook=True)
         return _version_dict(version, doc)
 
 
 @router.post("/versions/{version_id}/retry", status_code=202)
 def retry_version(version_id: str, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
     version, doc = _get_version(db, version_id, user)
-    if doc.deleted_at is not None:
-        raise HTTPException(409, "文档已从资料库删除，不能重试或激活")
     if version.tenant_id not in (user.tenant_id, personal_namespace(user.user_id)):
         raise HTTPException(403, "无权修改共享文档")
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(update(Document).where(Document.id == doc.id).values(id=Document.id))
+    db.refresh(doc, attribute_names=["deleted_at"], with_for_update=True)
+    if doc.deleted_at is not None:
+        raise HTTPException(409, "文档已从资料库删除，不能重试或激活")
+    _require_idle_document(db, doc.id)
     updated = (
         db.query(DocumentVersion)
         .filter_by(id=version.id, status="failed")
@@ -274,20 +284,18 @@ def activate_version(version_id: str, user: AuthUser = Depends(get_current_user)
 @router.get("/chunks/{chunk_id}")
 def get_chunk(chunk_id: str, user: AuthUser = Depends(authenticated_user)):
     with SessionLocal() as db:
-        chunk = db.scalar(
-            select(DocumentChunk).where(
-                DocumentChunk.id == chunk_id, DocumentChunk.tenant_id.in_(readable_namespaces(user))
-            )
-        )
+        chunk = db.get(DocumentChunk, chunk_id)
         if chunk is None:
             raise HTTPException(404, "片段不存在")
+        version, doc = _get_version(db, chunk.version_id, user, public_handbook=True)
+        if (chunk.tenant_id, chunk.doc_id) != (version.tenant_id, version.doc_id):
+            raise HTTPException(404, "片段不存在")
         parent = db.scalar(select(DocumentParent).filter_by(id=chunk.parent_id, tenant_id=chunk.tenant_id))
-        version, doc = _get_version(db, chunk.version_id, user)
         return {
             **chunk.payload,
             "parent_text": parent.text,
             "active": version.id == doc.active_version_id,
-            "file_url": f"/api/kb/versions/{version.id}/file",
+            "file_url": f"/api/kb/versions/{version.id}/file" if version.original_path else None,
         }
 
 
@@ -435,7 +443,7 @@ def debug_search(body: DebugSearchIn, user: AuthUser = Depends(authenticated_use
         if site is not None:
             query = query.filter(Document.id.in_(site.data.get("doc_ids", [])))
     versions = dict(query.all())
-    data = {"dense": [], "bm25": [], "final": [], "reranked": False, "cache_hit": False,
+    data = {"dense": [], "bm25": [], "wiki": [], "final": [], "reranked": False, "cache_hit": False,
             "latency_ms": 0, "kb_version": kb_fingerprint(db, viewer),
             "cache_enabled": container.retriever.cache is not None and container.retriever.cache_ttl > 0,
             "vector_backend": container.settings.vector_store_backend}
@@ -448,6 +456,7 @@ def debug_search(body: DebugSearchIn, user: AuthUser = Depends(authenticated_use
     except BudgetExceededError as exc:
         raise HTTPException(429, str(exc)) from exc
     data.update(dense=[hit.to_dict() for hit in result.dense_raw[:body.top_k]],
+                wiki=[hit.to_dict() for hit in result.wiki_raw[:body.top_k]],
                 bm25=[hit.to_dict() for hit in result.bm25_raw[:body.top_k]], final=[hit.to_dict() for hit in result.hits],
                 reranked=result.reranked, cache_hit=result.cache_hit, latency_ms=round(result.latency_ms, 1))
     return data
