@@ -30,52 +30,53 @@ test('v2.3 指挥台、实时多轮规划、租户急停和检索调试',async({
   await expect(page.locator('html')).toHaveAttribute('data-theme','light');
   await expect(page.locator('.main-sidebar .brand')).toContainText('OpsWarden');
   await expect(page).toHaveTitle('OpsWarden 诊断工作台');
-  await expect(page.locator('.ops-header-status')).toContainText(/Agent [1-9]/);
+  await page.getByRole('button',{name:/系统状态：/}).click();
+  await expect(page.locator('.sys-status-panel')).toContainText(/Agent 在线 [1-9]/);
   await expect(page.getByRole('link',{name:/今日 Token/})).toBeVisible();
   try{
     const button=page.getByRole('button',{name:'全局只读急停'});
     if(!original.global_readonly){
       await button.click();
-      await page.getByRole('dialog',{name:'开启租户只读急停？'}).getByRole('button',{name:/确\s*定/}).click();
+      await page.getByRole('dialog',{name:'开启全局只读？'}).getByRole('button',{name:'开启只读'}).click();
     }
-    await expect(page.getByText(/租户处于全局只读急停/)).toBeVisible();
+    await expect(page.getByText(/全局只读已开启/)).toBeVisible();
     expect((await (await request.get(root+'/settings',{headers})).json()).global_readonly).toBe(true);
   }finally{
     await request.put(root+'/settings',{headers,data:{global_readonly:original.global_readonly}});
   }
-  await page.locator('.ops-site-card').filter({has:page.getByText('本地靶机',{exact:true})})
-    .getByRole('button',{name:'问助手'}).click();
+  await page.locator('.status-strip-row').filter({hasText:'本地靶机'}).click();
+  await page.getByRole('button',{name:'排查',exact:true}).click();
   const chat=page.getByRole('log',{name:'聊天记录'});
   await page.getByLabel('给维护助手发消息').fill('查询最近两小时的主机与探针趋势');
   await page.getByRole('button',{name:'发送',exact:true}).click();
-  const live=chat.getByRole('region',{name:'执行过程'});
+  const live=chat.getByRole('region',{name:'排查过程'});
   await expect(live.getByText('模型规划 · 第 1 轮',{exact:true})).toBeVisible({timeout:15000});
-  await expect(live.getByRole('button',{name:/思考过程/})).toHaveAttribute('aria-expanded','true');
+  await expect(live.getByRole('button',{name:/查看排查过程/})).toHaveAttribute('aria-expanded','true');
   await expect(chat.getByText('已完成',{exact:true})).toBeVisible({timeout:20000});
-  let trace=chat.getByRole('region',{name:'执行过程'}).last();
-  await trace.getByRole('button',{name:/思考过程/}).click();
+  let trace=chat.getByRole('region',{name:'排查过程'}).last();
+  await trace.getByRole('button',{name:/查看排查过程/}).click();
   await expect(trace.getByText('已加载站点热状态与运维须知')).toBeVisible();
   await expect(trace.getByText('模型规划 · 第 3 轮',{exact:true})).toBeVisible();
   await expect(trace.getByText('后验核对通过',{exact:true})).toBeVisible();
   const trendSummary=/取得 \d+ 项指标或探针趋势|当前时间范围内暂无趋势样本/;
   await trace.getByRole('button',{name:trendSummary}).click();
-  await expect(trace.locator('.ops-trace-result')).toContainText('query_metric_trend');
-  await expect(trace.locator('.ops-trace-result')).toContainText('untrusted_log_data');
-  await expect(trace.locator('.ops-trace-result')).toContainText('"window": "2h"');
+  await expect(trace.locator('.chat-trace-tool-detail')).toContainText('query_metric_trend');
+  await expect(trace.locator('.chat-trace-tool-detail')).toContainText('untrusted_log_data');
+  await expect(trace.locator('.chat-trace-tool-detail')).toContainText('"window": "2h"');
 
   await page.getByRole('button',{name:'全屏打开'}).click();
   await expect(page).toHaveURL(/\/aiops\/chat\//);
   const savedChat=new URL(page.url()).pathname;
   await page.reload();
-  trace=chat.getByRole('region',{name:'执行过程'}).last();
-  await trace.getByRole('button',{name:/思考过程/}).click();
+  trace=chat.getByRole('region',{name:'排查过程'}).last();
+  await trace.getByRole('button',{name:/查看排查过程/}).click();
   await expect(trace.getByText('模型规划 · 第 3 轮',{exact:true})).toBeVisible();
   await trace.getByRole('button',{name:trendSummary}).click();
-  await expect(trace.locator('.ops-trace-result')).toContainText('untrusted_log_data');
+  await expect(trace.locator('.chat-trace-tool-detail')).toContainText('untrusted_log_data');
 
   await page.goto('/home');
-  await page.locator('.ops-site-card').filter({has:page.getByText('本地靶机',{exact:true})})
-    .getByRole('button',{name:'问助手'}).click();
+  await page.locator('.status-strip-row').filter({hasText:'本地靶机'}).click();
+  await page.getByRole('button',{name:'排查',exact:true}).click();
   await page.getByLabel('给维护助手发消息').fill('测试中止站点诊断');
   await page.getByRole('button',{name:'发送',exact:true}).click();
   await expect(chat.getByText('模型规划 · 第 1 轮',{exact:true}).last()).toBeVisible();
@@ -116,21 +117,26 @@ test('v2.3 指挥台、实时多轮规划、租户急停和检索调试',async({
     await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(0);
   }
   await expect(page.getByText(/61\.67%/)).toBeVisible();
-  await page.getByRole('button',{name:'切换为深色模式'}).click();
+  await page.getByRole('button',{name:/^账号：/}).click();
+  await page.getByRole('menuitem',{name:'深色模式'}).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(0);
-  await page.getByRole('button',{name:'切换为浅色模式'}).click();
+  await page.getByRole('button',{name:/^账号：/}).click();
+  await page.getByRole('menuitem',{name:'浅色模式'}).click();
   await page.setViewportSize({width:390,height:844});
   for(const theme of ['light','dark']){
-    if(theme==='dark')await page.getByRole('button',{name:'切换为深色模式'}).click();
+    if(theme==='dark'){
+      await page.getByRole('button',{name:/^账号：/}).click();
+      await page.getByRole('menuitem',{name:'深色模式'}).click();
+    }
     for(const path of ['/home',savedChat,'/nodes','/alerts/rules','/backups','/observability/collect','/aiops/config','/knowledge?tab=hybrid','/evaluation']){
       await page.goto(path);
       await expect(page.locator('html')).toHaveAttribute('data-theme',theme);
       if(path===savedChat) {
-        const replay=page.getByRole('region',{name:'执行过程'}).last();
-        await replay.getByRole('button',{name:/思考过程/}).click();
+        const replay=page.getByRole('region',{name:'排查过程'}).last();
+        await replay.getByRole('button',{name:/查看排查过程/}).click();
         await replay.getByRole('button',{name:trendSummary}).click();
-        await expect(replay.locator('.ops-trace-result')).toContainText('untrusted_log_data');
+        await expect(replay.locator('.chat-trace-tool-detail')).toContainText('untrusted_log_data');
       }
       await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),{message:path}).toBeLessThanOrEqual(0);
     }
@@ -141,6 +147,7 @@ test('v2.3 指挥台、实时多轮规划、租户急停和检索调试',async({
     const base=process.env.OPSPILOT_TEST_URL||'http://127.0.0.1:8002';
     await view.goto(base+'/home');
     await view.getByRole('button',{name:'访客直接进入',exact:true}).click();
+    await view.getByRole('button',{name:/系统状态：/}).click();
     await expect(view.getByRole('button',{name:'全局只读急停'})).toHaveCount(0);
     await expect(view.getByRole('button',{name:'接入新服务器'})).toHaveCount(0);
     await view.goto(base+'/aiops/chat');

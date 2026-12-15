@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Alert, App, Button, Form, Input, Modal, Select, Space, Spin, Tabs, Tag, Typography } from 'antd';
 import {
-  CheckCircleOutlined,
   CodeOutlined,
   CopyOutlined,
   KeyOutlined,
@@ -9,9 +8,9 @@ import {
   MailOutlined,
   ReloadOutlined,
   RobotOutlined,
-  SafetyCertificateOutlined,
 } from '@ant-design/icons';
 import { api, copyText } from './api';
+import StatusTag from './StatusTag';
 import { MANAGED_API, type TenantCredentials } from './managedTypes';
 
 export const SYSTEMD_UNIT_TEMPLATE = `[Unit]
@@ -62,8 +61,7 @@ export function formatAgentYaml(rawJson: string): string {
       nginx_access: '/var/log/nginx/access.log',
     };
     const quote = (v: string) => JSON.stringify(v);
-    const listLine = (items?: string[]) =>
-      items && items.length ? `[${items.map(quote).join(', ')}]` : '[]';
+    const listLine = (items?: string[]) => (items && items.length ? `[${items.map(quote).join(', ')}]` : '[]');
 
     const logLines = Object.entries(logSources)
       .map(([k, v]) => `    ${k}: ${quote(v)}`)
@@ -132,7 +130,9 @@ export function TenantCredentialsModal({
         method: 'PUT',
         body: JSON.stringify(values),
       });
-      setCredentials(prev => (prev ? { ...prev, [key]: data } : { model: { configured: false }, smtp: { configured: false }, [key]: data }));
+      setCredentials(prev =>
+        prev ? { ...prev, [key]: data } : { model: { configured: false }, smtp: { configured: false }, [key]: data },
+      );
       reset();
       message.success('凭据已使用 AES-256-GCM 独立信封加密落库');
     } catch (e) {
@@ -170,30 +170,31 @@ export function TenantCredentialsModal({
           <span>正在读取凭据配置状态</span>
         </div>
       ) : (
-        <div className="ops-cred-wrap">
-          <div className="ops-cred-security-bar">
+        <div className="sys-cred-wrap">
+          <div className="sys-cred-security-bar">
             <Space size={8} wrap>
-              <Tag icon={<LockOutlined />} color="cyan" className="mono">
+              <Tag icon={<LockOutlined />} className="mono">
                 AES-256-GCM 信封加密
               </Tag>
               <span className="muted">主密钥由环境变量注入，凭据仅调用瞬间内存解密，接口永不回显明文</span>
             </Space>
           </div>
 
-          <div className="ops-cred-cards">
+          <div className="sys-cred-cards">
             <button
               type="button"
-              className={`ops-cred-card ${activeTab === 'model' ? 'is-active' : ''}`}
+              className={`sys-cred-card ${activeTab === 'model' ? 'is-active' : ''}`}
               onClick={() => setActiveTab('model')}
             >
-              <div className="ops-cred-card-head">
+              <div className="sys-cred-card-head">
                 <Space size={6}>
                   <KeyOutlined />
                   <strong>模型网关 (BYOK)</strong>
                 </Space>
-                <Tag color={credentials?.model.configured ? 'green' : 'default'}>
-                  {credentials?.model.configured ? '已加密落库' : '走平台默认'}
-                </Tag>
+                <StatusTag
+                  status={credentials?.model.configured ? 'ok' : 'closed'}
+                  label={credentials?.model.configured ? '已加密落库' : '走平台默认'}
+                />
               </div>
               <div className="mono muted">
                 {credentials?.model.configured ? 'enc_v1: •••••• (AAD 租户隔离)' : '未配置自定义网关'}
@@ -202,17 +203,18 @@ export function TenantCredentialsModal({
 
             <button
               type="button"
-              className={`ops-cred-card ${activeTab === 'smtp' ? 'is-active' : ''}`}
+              className={`sys-cred-card ${activeTab === 'smtp' ? 'is-active' : ''}`}
               onClick={() => setActiveTab('smtp')}
             >
-              <div className="ops-cred-card-head">
+              <div className="sys-cred-card-head">
                 <Space size={6}>
                   <MailOutlined />
                   <strong>SMTP 告警邮件</strong>
                 </Space>
-                <Tag color={credentials?.smtp.configured ? 'green' : 'default'}>
-                  {credentials?.smtp.configured ? '已加密落库' : '未配置'}
-                </Tag>
+                <StatusTag
+                  status={credentials?.smtp.configured ? 'ok' : 'closed'}
+                  label={credentials?.smtp.configured ? '已加密落库' : '未配置'}
+                />
               </div>
               <div className="mono muted">
                 {credentials?.smtp.configured ? 'enc_v1: •••••• (告警/审批自动投递)' : '配置后发送审批与复测通知'}
@@ -229,7 +231,7 @@ export function TenantCredentialsModal({
                 label: (
                   <Space size={6}>
                     <span>模型网关</span>
-                    {credentials?.model.configured && <Tag color="green">已配置</Tag>}
+                    {credentials?.model.configured && <StatusTag status="ok" label="已配置" />}
                   </Space>
                 ),
                 children: (
@@ -250,7 +252,7 @@ export function TenantCredentialsModal({
                       <Input placeholder="deepseek-v4.1-flash" />
                     </Form.Item>
                     <Form.Item label="API Key" name="api_key" rules={[{ required: true, message: '请输入 API Key' }]}>
-                      <Input.Password autoComplete="off" placeholder="sk-..." />
+                      <Input.Password autoComplete="off" spellCheck={false} placeholder="sk-…" />
                     </Form.Item>
                     <Space>
                       <Button htmlType="submit" type="primary" loading={saving === 'model'}>
@@ -270,7 +272,7 @@ export function TenantCredentialsModal({
                 label: (
                   <Space size={6}>
                     <span>SMTP 告警邮件</span>
-                    {credentials?.smtp.configured && <Tag color="green">已配置</Tag>}
+                    {credentials?.smtp.configured && <StatusTag status="ok" label="已配置" />}
                   </Space>
                 ),
                 children: (
@@ -288,14 +290,14 @@ export function TenantCredentialsModal({
                     <Form.Item label="SMTP 主机" name="host" rules={[{ required: true, message: '请输入 SMTP 主机' }]}>
                       <Input placeholder="smtp.example.com" />
                     </Form.Item>
-                    <Space style={{ width: '100%' }} size={12}>
-                      <Form.Item label="端口" name="port" rules={[{ required: true }]} style={{ flex: 1 }}>
+                    <div className="sys-cred-smtp-row">
+                      <Form.Item label="端口" name="port" rules={[{ required: true }]} className="sys-cred-smtp-field">
                         <Input inputMode="numeric" />
                       </Form.Item>
-                      <Form.Item label="加密方式" name="mode" style={{ flex: 1 }}>
+                      <Form.Item label="加密方式" name="mode" className="sys-cred-smtp-field">
                         <Select options={['starttls', 'tls', 'plain'].map(value => ({ value, label: value.toUpperCase() }))} />
                       </Form.Item>
-                    </Space>
+                    </div>
                     <Form.Item label="账号（可选）" name="username">
                       <Input />
                     </Form.Item>
@@ -362,7 +364,15 @@ export function AgentConfigModal({ config, onClose }: { config: string; onClose:
       onCancel={onClose}
       footer={
         <Space wrap>
-          <Button icon={<CopyOutlined />} onClick={() => void copy(activeContent, fileTab === 'yaml' ? ' agent.yaml' : fileTab === 'systemd' ? ' systemd 配置' : ' JSON 配置')}>
+          <Button
+            icon={<CopyOutlined />}
+            onClick={() =>
+              void copy(
+                activeContent,
+                fileTab === 'yaml' ? ' agent.yaml' : fileTab === 'systemd' ? ' systemd 配置' : ' JSON 配置',
+              )
+            }
+          >
             复制当前文件
           </Button>
           <Button type="primary" onClick={onClose}>
@@ -371,7 +381,7 @@ export function AgentConfigModal({ config, onClose }: { config: string; onClose:
         </Space>
       }
     >
-      <div className="ops-agent-modal-stack">
+      <div className="sys-agent-modal-stack">
         <Alert
           type="warning"
           showIcon
@@ -379,22 +389,16 @@ export function AgentConfigModal({ config, onClose }: { config: string; onClose:
           description="请将 agent.yaml 写入目标机 /etc/opspilot-agent/agent.yaml（chmod 600），核对白名单后经 --check-config 自检启动。"
         />
 
-        {/* 安全基线徽章 */}
-        <div className="ops-security-badges mono">
-          <Tag icon={<CheckCircleOutlined />} color="green">
-            零入站端口 · 主动出站 WSS
-          </Tag>
-          <Tag icon={<SafetyCertificateOutlined />} color="cyan">
-            独立 venv + systemd
-          </Tag>
-          <Tag>OOMScoreAdjust=-500</Tag>
-          <Tag>MemoryMax=128M</Tag>
-          <Tag color="orange">shell=False 白名单</Tag>
+        <div className="sys-security-badges mono">
+          <StatusTag status="ok" label="不用开放服务器端口 · 主动出站 WSS" />
+          <StatusTag status="info" label="独立 venv + systemd" />
+          <Tag className="mono">OOMScoreAdjust=-500</Tag>
+          <Tag className="mono">MemoryMax=128M</Tag>
+          <StatusTag status="warn" label="shell=False 白名单" />
         </div>
 
-        {/* 一键安装命令 */}
-        <div className="ops-cmd-box">
-          <div className="ops-cmd-head">
+        <div className="sys-cmd-box">
+          <div className="sys-cmd-head">
             <span>目标服务器安装命令（自动创建独立 venv 与权限自检）</span>
             <Button size="small" icon={<CopyOutlined />} onClick={() => void copy(INSTALL_CMD_SNIPPET, '安装命令')}>
               复制命令
@@ -403,8 +407,7 @@ export function AgentConfigModal({ config, onClose }: { config: string; onClose:
           <code className="mono">{INSTALL_CMD_SNIPPET}</code>
         </div>
 
-        {/* 配置文件多标签预览 */}
-        <div className="ops-code-tabs">
+        <div className="sys-code-tabs">
           <Tabs
             size="small"
             activeKey={fileTab}
@@ -419,7 +422,7 @@ export function AgentConfigModal({ config, onClose }: { config: string; onClose:
                     readOnly
                     rows={13}
                     value={yamlText}
-                    className="ops-code-textarea mono"
+                    className="sys-code-textarea mono"
                   />
                 ),
               },
@@ -432,7 +435,7 @@ export function AgentConfigModal({ config, onClose }: { config: string; onClose:
                     readOnly
                     rows={13}
                     value={SYSTEMD_UNIT_TEMPLATE}
-                    className="ops-code-textarea mono"
+                    className="sys-code-textarea mono"
                   />
                 ),
               },
@@ -445,7 +448,7 @@ export function AgentConfigModal({ config, onClose }: { config: string; onClose:
                     readOnly
                     rows={13}
                     value={config}
-                    className="ops-code-textarea mono"
+                    className="sys-code-textarea mono"
                   />
                 ),
               },
@@ -532,11 +535,11 @@ export function RemoteLogsModal({
         </Space>
       }
     >
-      <Space wrap style={{ marginBottom: 12 }}>
+      <Space wrap className="sys-remote-log-bar">
         <Select
           aria-label="日志源"
           value={sourceId}
-          style={{ width: 170 }}
+          className="sys-remote-log-source"
           options={[
             { value: 'nginx_error', label: 'nginx_error（错误日志）' },
             { value: 'nginx_access', label: 'nginx_access（访问日志）' },
@@ -549,7 +552,7 @@ export function RemoteLogsModal({
         <Select
           aria-label="拉取行数"
           value={lines}
-          style={{ width: 110 }}
+          className="sys-remote-log-lines"
           options={[50, 100, 200].map(n => ({ value: n, label: `近 ${n} 行` }))}
           onChange={val => {
             setLines(val);
@@ -561,14 +564,14 @@ export function RemoteLogsModal({
         </Button>
         <Typography.Text type="secondary">经出站 WSS 通道只读拉取，出口已强制脱敏</Typography.Text>
       </Space>
-      {error && <Alert type="error" showIcon title={error} style={{ marginBottom: 12 }} />}
+      {error && <Alert type="error" showIcon title={error} className="sys-remote-log-error" />}
       {loading ? (
         <div className="site-loading">
           <Spin />
           <span>正在经 Node Agent 拉取远端日志…</span>
         </div>
       ) : (
-        <pre className="v2-log-viewer">{text || '暂无日志内容'}</pre>
+        <pre className="sys-remote-log-viewer mono">{text || '暂无日志内容'}</pre>
       )}
     </Modal>
   );

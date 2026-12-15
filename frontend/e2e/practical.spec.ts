@@ -30,7 +30,7 @@ for(const width of [1440,1024,390]){
   await diagram.getByRole('button',{name:'在旁边询问此组件',exact:true}).click();
   const side=page.getByRole('complementary',{name:'OpsWarden 运维助手'});await expect(side.getByLabel('给维护助手发消息')).toHaveValue(/app/);
   await expect(page).toHaveURL('/websites/'+siteId+'?tab=config');
-  await expect(side.locator('.assistant-site-tools .ant-select')).toContainText('订单网站 '+width);
+  await expect(side.locator('.chat-site-select')).toContainText('订单网站 '+width);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
   const query='请解释 app 和数据库的关系';await side.getByLabel('给维护助手发消息').fill(query);
   const streamed=page.waitForRequest(r=>r.url().endsWith('/api/managed/sites/'+siteId+'/assist'));
@@ -41,7 +41,7 @@ for(const width of [1440,1024,390]){
   const audit=await (await request.get('/api/managed/audit',{headers,params:{site_id:siteId}})).json();
   expect(audit.items).toContainEqual(expect.objectContaining({mode:'site_assist',status:'completed'}));
   await expect(page).toHaveURL('/websites/'+siteId+'?tab=config');
-  await side.getByRole('button',{name:/思考过程/}).click();
+  await side.getByRole('button',{name:/查看排查过程/}).click();
   await page.screenshot({path:info.outputPath('side-assistant.png'),fullPage:true,animations:'disabled'});
   await side.getByRole('button',{name:'关闭运维助手'}).click();
   await page.getByRole('tab',{name:'维护历史',exact:true}).click();
@@ -58,12 +58,15 @@ for(const width of [1440,1024,390]){
   expect(text.indexOf('发布结算服务 v2')).toBeLessThan(text.indexOf('结算现场日志'));
   await page.screenshot({path:info.outputPath('change-timeline.png'),fullPage:true,animations:'disabled'});
   await page.goto('/websites');
+  if(width<=768)await page.getByRole('button',{name:/^筛选/}).click();
   await page.getByLabel('按运行环境筛选网站').click();await page.locator('.ant-select-dropdown:visible').getByText('生产',{exact:true}).click();
   const filterRequest=page.waitForRequest(r=>r.url().includes('/api/workspace/sites?')&&new URL(r.url()).searchParams.get('group')==='订单');
   await page.getByLabel('按业务分组筛选网站').fill('订单');await page.getByLabel('按业务分组筛选网站').press('Enter');await filterRequest;
-  await expect(page.locator('.home-cards .ant-card-head-title')).toContainText('订单网站 '+width);
-  if(width>=1024)await page.getByRole('button',{name:'查看能力状态',exact:true}).click();
-  else{await page.locator('.account-button').click();await page.getByRole('menuitem',{name:'查看能力状态',exact:true}).click();}
+  await expect(page.locator('.site-row .site-row-name')).toContainText('订单网站 '+width);
+  if(width>=1024){
+    await page.getByRole('button',{name:/^系统状态：/}).click();
+    await page.getByRole('button',{name:'查看能力状态',exact:true}).click();
+  }else{await page.locator('.account-button').click();await page.getByRole('menuitem',{name:'查看能力状态',exact:true}).click();}
   await expect(page.locator('.capability-panel')).toContainText(/离线模式.*(?:手动提交|定时 HTTP 巡检)/s);
   await page.screenshot({path:info.outputPath('capabilities.png'),fullPage:true,animations:'disabled'});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();

@@ -1,0 +1,621 @@
+/* 6.5 告警详情（ManagedIncidentDetail + IncidentWorkflow） */
+
+.managed-tabs .ant-tabs-nav {
+  margin-bottom: var(--space-3);
+}
+
+.managed-tabs .ant-tabs-tab {
+  padding-top: 6px;
+  padding-bottom: 8px;
+}
+
+.inc-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.inc-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.inc-back-btn {
+  padding-left: 0;
+  color: var(--ink-2);
+}
+
+.inc-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.inc-text-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--accent);
+}
+
+.inc-header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--rule);
+}
+
+.inc-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.inc-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink);
+}
+
+.inc-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.inc-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+/* 窄屏待审批置顶条（桌面端右栏已直接首屏可见，仅在 <= 1024px 显示） */
+.inc-mobile-approval-bar {
+  display: none;
+}
+
+/* 主体 8/12 + 4/12 */
+.inc-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 8fr) minmax(300px, 4fr);
+  gap: var(--space-7);
+  align-items: start;
+}
+
+.inc-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+/* 桌面端右侧与底部留出悬浮助手安全距离（48px 球 + 24px 边距），避免遮挡执行记录 */
+.inc-side {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding-right: 76px;
+  padding-bottom: 88px;
+}
+
+.inc-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--rule);
+}
+
+.inc-main .case-thread-item {
+  padding-bottom: var(--space-3);
+}
+
+.inc-main .case-hypotheses {
+  margin-top: 6px;
+  gap: 6px;
+}
+
+.inc-main > .inc-section:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+.inc-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.inc-sec-title {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.inc-conclusion {
+  margin: 0;
+  padding: 2px 0 2px 14px;
+  border-left: 3px solid var(--ink);
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.65;
+  color: var(--ink);
+}
+
+.inc-note-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.inc-investigation-status {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.inc-reads-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.inc-reads-time {
+  color: var(--ink-3);
+  margin-right: 6px;
+}
+
+.inc-reads-tool {
+  margin-right: 6px;
+  padding: 1px 5px;
+  border-radius: var(--r-tag);
+  background: var(--paper-2);
+  color: var(--ink);
+}
+
+.inc-reads-excerpt {
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: var(--r-control);
+  background: var(--paper-2);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.inc-quoted-evidence {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+/* 现场脱敏证据沙箱（语义变量，无需深色特例） */
+.inc-sandbox-tag,
+.inc-sandbox-meta {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.inc-evidence-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.inc-sandbox {
+  border: 1px solid var(--rule);
+  border-radius: var(--r-panel);
+  background: var(--paper-2);
+  overflow: hidden;
+}
+
+.inc-sandbox-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--rule);
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.inc-sandbox-code {
+  padding: 8px 0;
+  font-size: 12px;
+  line-height: 1.65;
+  overflow-x: auto;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.inc-sandbox-line {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  gap: 10px;
+  padding: 1px 12px;
+}
+
+.inc-sandbox-ln {
+  text-align: right;
+  color: var(--ink-3);
+  user-select: none;
+}
+
+.inc-sandbox-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+
+/* 右栏审批区扩展 */
+.inc-proposal-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.inc-approval-kv {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+}
+
+.inc-approval-kv dt {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.inc-approval-kv dd {
+  margin: 2px 0 0;
+  font-size: 13px;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.inc-approval-cond {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.inc-hash-fold {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.inc-hash-fold summary {
+  cursor: pointer;
+}
+
+.inc-hash-text {
+  display: block;
+  margin-top: 6px;
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.inc-approval-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.inc-approval-hint {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.inc-drift-box {
+  font-size: 12px;
+  word-break: break-all;
+}
+
+/* 右栏紧凑执行记录列表 */
+.inc-trace-sec {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--rule);
+}
+
+.inc-trace-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.inc-trace-item {
+  border-bottom: 1px solid var(--rule);
+}
+
+.inc-trace-item:last-child {
+  border-bottom: none;
+}
+
+.inc-trace-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 6px;
+  border: none;
+  border-radius: var(--r-control);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.inc-trace-row:hover,
+.inc-trace-row.is-open {
+  background: var(--sheet-2);
+}
+
+.inc-trace-dot {
+  flex-shrink: 0;
+  margin-top: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--info);
+}
+
+.inc-trace-dot.is-err {
+  background: var(--err);
+}
+
+.inc-trace-dot.is-warn {
+  background: var(--warn);
+}
+
+.inc-trace-dot.is-ok {
+  background: var(--ok);
+}
+
+.inc-trace-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.inc-trace-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.inc-trace-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.inc-trace-time {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.inc-trace-summary {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.inc-trace-json {
+  margin: 0 0 10px 17px;
+  padding: 10px 12px;
+  border-radius: var(--r-control);
+  background: var(--paper-2);
+  color: var(--ink-2);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-x: auto;
+  max-height: 240px;
+}
+
+/* 证据快照与通知记录 */
+.inc-workflow {
+  margin-top: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.inc-snapshot-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: 13px;
+}
+
+.inc-snapshot-meta {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.inc-snapshot-rows {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--rule);
+}
+
+.inc-snapshot-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.inc-snapshot-gap {
+  width: 100%;
+  font-size: 12px;
+  color: var(--warn);
+}
+
+.inc-snapshot-codes {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.inc-snapshot-rule {
+  padding: 8px 12px;
+  border-left: 3px solid var(--warn);
+  border-radius: var(--r-control);
+  background: var(--warn-soft);
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.inc-snapshot-logs,
+.inc-notice-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.inc-snapshot-logs li,
+.inc-notice-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--rule);
+  font-size: 13px;
+}
+
+.inc-notice-phase {
+  color: var(--ink);
+}
+
+.inc-notice-meta {
+  font-size: 12px;
+}
+
+@media (max-width: 1024px) {
+  .inc-mobile-approval-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    border: 1px solid var(--rule-strong);
+    border-left: 3px solid var(--err);
+    border-radius: var(--r-panel);
+    background: var(--sheet);
+  }
+
+  .inc-mobile-approval-copy {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 13px;
+    color: var(--ink);
+  }
+
+  .inc-mobile-approval-copy code {
+    padding: 1px 5px;
+    border-radius: var(--r-tag);
+    background: var(--paper-2);
+    font-size: 12px;
+    color: var(--ink-2);
+  }
+
+  .inc-mobile-approval-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .inc-mobile-approval-jump {
+    font-size: 13px;
+    color: var(--accent);
+  }
+
+  .inc-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-5);
+  }
+
+  .inc-side {
+    padding-right: 0;
+    padding-bottom: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .managed-tabs .ant-tabs-nav {
+    margin-bottom: var(--space-2);
+  }
+
+  .inc-detail {
+    gap: var(--space-3);
+  }
+
+  .inc-header {
+    gap: 6px;
+    padding-bottom: var(--space-2);
+  }
+
+  .inc-title {
+    font-size: 19px;
+    line-height: 1.3;
+  }
+
+  .inc-meta {
+    gap: 4px 12px;
+  }
+
+  .inc-approval-kv {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* 390px 下防止 Tab 文字被腰斩截断 */
+  .managed-tabs .ant-tabs-tab {
+    font-size: 13px;
+    padding-left: 2px;
+    padding-right: 2px;
+  }
+}

@@ -59,8 +59,7 @@ test('普通用户用自带模型聊天、改名并查看本日额度', async ({
     await page.setViewportSize({width: 1440, height: 900});
     await page.goto('/aiops/chat');
     await expect(page.getByLabel('给维护助手发消息')).toBeEnabled();
-    await expect(page.locator('.plain-assistant-greeting .plain-assistant-avatar')).toBeVisible();
-    await expect(page.getByRole('heading', {name: '有什么运维问题，交给我来排查'})).toBeVisible();
+    await expect(page.getByRole('heading', {name: '从一条告警或一段日志开始'})).toBeVisible();
     await page.getByRole('button', {name: '模型设置', exact: true}).click();
     await expect(page.getByLabel('Base URL')).toHaveValue('https://api.deepseek.com');
     await expect(page.getByLabel('模型 ID')).toHaveValue('deepseek-flash');

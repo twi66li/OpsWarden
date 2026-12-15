@@ -9,7 +9,7 @@ type ResizeEdge = 'n' | 's' | 'e' | 'w' | 'se' | 'sw';
 
 const FAB_KEY = 'opspilot.assistant-fab-pos';
 const WIN_KEY = 'opspilot.assistant-win-rect';
-const FAB_SIZE = 54;
+const FAB_SIZE = 48;
 const MARGIN = 12;
 
 function viewport() {
@@ -27,6 +27,15 @@ function clampFab(pos: Point): Point {
 function defaultFab(): Point {
   const { vw, vh } = viewport();
   return clampFab({ x: vw - FAB_SIZE - 24, y: vh - FAB_SIZE - 26 });
+}
+
+function hasSavedFab(): boolean {
+  try {
+    const raw = JSON.parse(localStorage.getItem(FAB_KEY) || 'null');
+    return Boolean(raw && typeof raw.x === 'number' && typeof raw.y === 'number');
+  } catch {
+    return false;
+  }
 }
 
 function loadFab(): Point {
@@ -120,9 +129,11 @@ export default function FloatingAssistant({
     origin: Rect;
   } | null>(null);
 
+  const userPositionedFab = useRef(hasSavedFab());
+
   useEffect(() => {
     const onResize = () => {
-      setFabPos(prev => clampFab(prev));
+      setFabPos(prev => (userPositionedFab.current ? clampFab(prev) : defaultFab()));
       setWinRect(prev => clampWin(prev));
     };
     window.addEventListener('resize', onResize);
@@ -165,6 +176,7 @@ export default function FloatingAssistant({
     }
     setDraggingFab(false);
     if (state.moved) {
+      userPositionedFab.current = true;
       const finalPos = clampFab({
         x: state.originX + (e.clientX - state.startX),
         y: state.originY + (e.clientY - state.startY),
@@ -281,7 +293,7 @@ export default function FloatingAssistant({
     <>
       {!hideLauncher && <button
         type="button"
-        className={`ops-assistant-fab ${open ? 'is-open' : ''} ${draggingFab ? 'is-dragging' : ''}`}
+        className={`shell-fab ${open ? 'is-open' : ''} ${draggingFab ? 'is-dragging' : ''}`}
         style={{ left: `${fabPos.x}px`, top: `${fabPos.y}px` }}
         aria-label="智能维护助手"
         aria-expanded={open}
@@ -297,13 +309,13 @@ export default function FloatingAssistant({
 
       {(mounted || open) && (
         <aside
-          className={`assistant-surface ops-assistant-window ${maximized ? 'is-maximized' : ''} ${mobile ? 'is-mobile' : ''} ${interactingWin ? 'is-dragging' : ''}`}
+          className={`assistant-surface shell-assistant-win ${maximized ? 'is-maximized' : ''} ${mobile ? 'is-mobile' : ''} ${interactingWin ? 'is-dragging' : ''}`}
           style={windowStyle}
           aria-label="OpsWarden 运维助手"
           hidden={!open}
         >
           <div
-            className="ops-assistant-window-head"
+            className="shell-assistant-head"
             onPointerDown={startWindowMove}
             onPointerMove={onWindowPointerMove}
             onPointerUp={finishWindowInteract}
@@ -314,11 +326,11 @@ export default function FloatingAssistant({
               setMaximized(v => !v);
             }}
           >
-            <span className="ops-assistant-window-brand">
-              {!mobile && !maximized && <HolderOutlined className="ops-win-drag-grip" aria-hidden="true" />}
-              <BrandMark size={22} />
-              <strong>OpsWarden AI 助手</strong>
-              {!mobile && !maximized && <small className="ops-win-drag-hint">拖拽移动 · 边角缩放</small>}
+            <span className="shell-assistant-brand">
+              {!mobile && !maximized && <HolderOutlined className="shell-win-grip" aria-hidden="true" />}
+              <BrandMark size={20} />
+              <strong>OpsWarden 助手</strong>
+              {!mobile && !maximized && <small className="shell-win-hint">拖拽移动 · 边角缩放</small>}
             </span>
             <Space size={4}>
               {!mobile && (
@@ -342,12 +354,12 @@ export default function FloatingAssistant({
             </Space>
           </div>
 
-          <div className="ops-assistant-window-body">{children}</div>
+          <div className="shell-assistant-body">{children}</div>
 
           {!mobile && !maximized && (
             <>
               <div
-                className="ops-win-resize ops-win-resize-n"
+                className="shell-win-resize shell-win-resize-n"
                 aria-hidden="true"
                 onPointerDown={e => startWindowResize('n', e)}
                 onPointerMove={onWindowPointerMove}
@@ -355,7 +367,7 @@ export default function FloatingAssistant({
                 onPointerCancel={finishWindowInteract}
               />
               <div
-                className="ops-win-resize ops-win-resize-e"
+                className="shell-win-resize shell-win-resize-e"
                 aria-hidden="true"
                 onPointerDown={e => startWindowResize('e', e)}
                 onPointerMove={onWindowPointerMove}
@@ -363,7 +375,7 @@ export default function FloatingAssistant({
                 onPointerCancel={finishWindowInteract}
               />
               <div
-                className="ops-win-resize ops-win-resize-s"
+                className="shell-win-resize shell-win-resize-s"
                 aria-hidden="true"
                 onPointerDown={e => startWindowResize('s', e)}
                 onPointerMove={onWindowPointerMove}
@@ -371,7 +383,7 @@ export default function FloatingAssistant({
                 onPointerCancel={finishWindowInteract}
               />
               <div
-                className="ops-win-resize ops-win-resize-w"
+                className="shell-win-resize shell-win-resize-w"
                 aria-hidden="true"
                 onPointerDown={e => startWindowResize('w', e)}
                 onPointerMove={onWindowPointerMove}
@@ -379,7 +391,7 @@ export default function FloatingAssistant({
                 onPointerCancel={finishWindowInteract}
               />
               <div
-                className="ops-win-resize ops-win-resize-sw"
+                className="shell-win-resize shell-win-resize-sw"
                 aria-hidden="true"
                 onPointerDown={e => startWindowResize('sw', e)}
                 onPointerMove={onWindowPointerMove}
@@ -387,7 +399,7 @@ export default function FloatingAssistant({
                 onPointerCancel={finishWindowInteract}
               />
               <div
-                className="ops-win-resize ops-win-resize-se"
+                className="shell-win-resize shell-win-resize-se"
                 title="拖拽调整窗口大小"
                 aria-hidden="true"
                 onPointerDown={e => startWindowResize('se', e)}

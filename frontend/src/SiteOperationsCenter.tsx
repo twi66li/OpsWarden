@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, App, Button, Card, Col, Descriptions, Form, Input, InputNumber, Modal, Row, Select, Space, Switch, Table, Tag } from 'antd';
+import { Alert, App, Button, Col, Descriptions, Form, Input, InputNumber, Modal, Row, Select, Space, Switch, Table } from 'antd';
 import { Link } from 'react-router-dom';
 import { api, downloadFile, formatTime, post } from './api';
 import SiteHistoryPanel from './SiteHistoryPanel';
 import VisitorSiteOperations from './VisitorSiteOperations';
+import StatusTag from './StatusTag';
 import { useControl } from './controlState';
 import type { ManagedIncident } from './managedTypes';
 
@@ -43,26 +44,28 @@ function WebhookSettings({root}: {root: string}) {
     } catch (err) { message.error((err as Error).message); }
     finally { setBusy(false); }
   }
-  return <Card title="出站 Webhook">
+  return <section className="site-ops-section" aria-label="出站 Webhook">
+    <div className="site-ops-sec-head"><h3>出站 Webhook</h3></div>
     <Space wrap>
       <Switch checked={enabled} aria-label="启用出站 Webhook" onChange={setEnabled}/>
       <Input.Password aria-label="通知 HTTPS 地址" placeholder="HTTPS 地址，留空沿用" value={url} onChange={e => setUrl(e.target.value)}/>
       <Input.Password aria-label="通知令牌" placeholder="可选 Bearer 令牌" value={token} onChange={e => setToken(e.target.value)}/>
       <Button loading={busy} onClick={() => void save()}>保存通知设置</Button>
     </Space>
-  </Card>;
+  </section>;
 }
 
 function RuleEditor({root, skills, saved}: {root: string; skills: Skill[]; saved: () => void}) {
   const {message} = App.useApp(), [form] = Form.useForm<Rule>();
   const metric = Form.useWatch('metric', form), skill = Form.useWatch('skill', form);
-  const [rows, setRows] = useState<Rule[]>([]), [editing, setEditing] = useState<Rule>();
+  const [rows, setRows] = useState<Rule[]>([]), [editing, setEditing] = useState<Rule>(), [editMode, setEditMode] = useState(false);
   const [preview, setPreview] = useState<Preview>(), [end, setEnd] = useState(''), [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const load = useCallback(() => api<Rule[]>(root + '/rules').then(setRows).catch(err => setError(err.message)), [root]);
   useEffect(() => { void load(); }, [load]);
   const isRoute = metric === 'http_5xx' || metric === 'latency_p95';
   function edit(row: Rule) {
+    setEditMode(Boolean(row.id));
     setEditing(row); setPreview(undefined); setEnd('');
     form.resetFields();
     form.setFieldsValue({...row, muted_until: row.muted_until ? toLocalInput(row.muted_until) : undefined});
@@ -85,16 +88,20 @@ function RuleEditor({root, skills, saved}: {root: string; skills: Skill[]; saved
     } catch (err) { message.error((err as Error).message); }
     finally { setBusy(false); }
   }
-  return <Card title="告警规则" extra={<Button type="primary" onClick={() => edit(defaultRule)}>新增规则</Button>}>
+  return <section className="site-ops-section" aria-label="告警规则">
+    <div className="site-ops-sec-head">
+      <h3>告警规则</h3>
+      <Button type="primary" onClick={() => edit(defaultRule)}>新增规则</Button>
+    </div>
     {error && <Alert type="error" title={error}/>}
-    <Table size="small" scroll={{x: 590}} rowKey={row => row.id!} dataSource={rows} pagination={{pageSize: 8}}
+    <Table className="case-table" size="small" scroll={{x: 590}} rowKey={row => row.id!} dataSource={rows} pagination={{pageSize: 8}}
       columns={[
         {title: '规则', dataIndex: 'name'},
         {title: '触发条件', render: (_, row) => (row.path ? row.path + ' · ' : '') + metricLabels[row.metric as keyof typeof metricLabels] + ' ≥ ' + row.threshold},
-        {title: '状态', render: (_, row) => <Tag color={row.enabled ? 'green' : 'default'}>{row.enabled ? '启用' : '停用'}</Tag>},
+        {title: '状态', render: (_, row) => <StatusTag status={row.enabled ? 'ok' : 'closed'} label={row.enabled ? '启用' : '停用'}/>},
         {title: '操作', render: (_, row) => <Button type="link" onClick={() => edit(row)}>编辑规则</Button>},
       ]}/>
-    <Modal title={editing?.id ? '编辑告警规则' : '新增告警规则'} open={!!editing} onCancel={() => setEditing(undefined)}
+    <Modal title={editMode ? '编辑告警规则' : '新增告警规则'} open={!!editing} onCancel={() => setEditing(undefined)}
       onOk={() => void apply(false)} confirmLoading={busy} okText="保存规则" forceRender>
       <Form form={form} layout="vertical" initialValues={defaultRule} onValuesChange={() => setPreview(undefined)}>
         <Form.Item name="name" label="规则名称" rules={[{required: true}]}><Input maxLength={100}/></Form.Item>
@@ -103,10 +110,10 @@ function RuleEditor({root, skills, saved}: {root: string; skills: Skill[]; saved
         </Form.Item>
         {isRoute && <Form.Item name="path" label="业务路径"><Input placeholder="/orders，留空匹配所有路径"/></Form.Item>}
         <Row gutter={12}>
-          <Col span={12}><Form.Item name="threshold" label="触发阈值" rules={[{required: true}]}><InputNumber min={0.01} style={{width: '100%'}}/></Form.Item></Col>
-          <Col span={12}><Form.Item name="recover_below" label="恢复阈值" rules={[{required: true}]}><InputNumber min={0} style={{width: '100%'}}/></Form.Item></Col>
-          <Col span={12}><Form.Item name="window_minutes" label="窗口（分钟）" rules={[{required: true}]}><InputNumber min={1} max={60} style={{width: '100%'}}/></Form.Item></Col>
-          <Col span={12}><Form.Item name="min_samples" label="最少样本" rules={[{required: true}]}><InputNumber min={1} max={10000} style={{width: '100%'}}/></Form.Item></Col>
+          <Col span={12}><Form.Item name="threshold" label="触发阈值" rules={[{required: true}]}><InputNumber min={0.01} className="full-width"/></Form.Item></Col>
+          <Col span={12}><Form.Item name="recover_below" label="恢复阈值" rules={[{required: true}]}><InputNumber min={0} className="full-width"/></Form.Item></Col>
+          <Col span={12}><Form.Item name="window_minutes" label="窗口（分钟）" rules={[{required: true}]}><InputNumber min={1} max={60} className="full-width"/></Form.Item></Col>
+          <Col span={12}><Form.Item name="min_samples" label="最少样本" rules={[{required: true}]}><InputNumber min={1} max={10000} className="full-width"/></Form.Item></Col>
         </Row>
         <Form.Item name="skill" label="关联技能">
           <Select allowClear placeholder="不预设动作，由助手调查" options={skills.filter(row => row.rule && (isRoute || !row.approval))
@@ -122,7 +129,7 @@ function RuleEditor({root, skills, saved}: {root: string; skills: Skill[]; saved
         title={ruleStatuses[preview.status]} description={formatTime(preview.from) + ' 至 ' + formatTime(preview.until)
           + ' · ' + preview.samples + ' 条样本 · 实测 ' + (preview.value ?? '—')}/>}
     </Modal>
-  </Card>;
+  </section>;
 }
 
 function toLocalInput(value: string) {
@@ -132,11 +139,11 @@ function toLocalInput(value: string) {
 
 function ScheduleEditor({root, skills, refresh}: {root: string; skills: Skill[]; refresh: () => void}) {
   const {message} = App.useApp(), [form] = Form.useForm<Schedule>();
-  const [rows, setRows] = useState<Schedule[]>([]), [editing, setEditing] = useState<Schedule>();
+  const [rows, setRows] = useState<Schedule[]>([]), [editing, setEditing] = useState<Schedule>(), [editMode, setEditMode] = useState(false);
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
   const load = useCallback(() => api<Schedule[]>(root + '/schedules').then(setRows).catch(err => setError(err.message)), [root]);
   useEffect(() => { void load(); }, [load]);
-  function edit(row: Schedule) { setEditing(row); form.setFieldsValue(row); }
+  function edit(row: Schedule) { setEditMode(Boolean(row.id)); setEditing(row); form.setFieldsValue(row); }
   async function save() {
     let values: Schedule;
     try { values = await form.validateFields(); } catch { return; }
@@ -151,17 +158,21 @@ function ScheduleEditor({root, skills, refresh}: {root: string; skills: Skill[];
     try { await post(root + '/schedules/' + row.id + '/run'); refresh(); message.success('已加入执行队列'); }
     catch (err) { message.error((err as Error).message); }
   }
-  return <Card title="定时任务" extra={<Button type="primary" onClick={() => edit(defaultSchedule)}>新增定时任务</Button>}>
+  return <section className="site-ops-section" aria-label="定时任务">
+    <div className="site-ops-sec-head">
+      <h3>定时任务</h3>
+      <Button type="primary" onClick={() => edit(defaultSchedule)}>新增定时任务</Button>
+    </div>
     {error && <Alert type="error" title={error}/>}
-    <Table rowKey={row => row.id!} size="small" scroll={{x: 660}} dataSource={rows} pagination={{pageSize: 8}}
+    <Table className="case-table" rowKey={row => row.id!} size="small" scroll={{x: 660}} dataSource={rows} pagination={{pageSize: 8}}
       columns={[
-        {title: '计划', render: (_, row) => <>{row.name}<br/><span className="muted">{row.expression} · {row.timezone}</span></>},
+        {title: '计划', render: (_, row) => <>{row.name}<br/><span className="muted mono">{row.expression} · {row.timezone}</span></>},
         {title: '技能', render: (_, row) => skills.find(skill => skill.id === row.skill)?.title ?? row.skill},
         {title: '下次运行', render: (_, row) => row.next_at ? formatTime(row.next_at) : '停用'},
         {title: '操作', render: (_, row) => <Space wrap><Button type="link" onClick={() => edit(row)}>编辑</Button>
           <Button type="link" onClick={() => void now(row)}>立即运行</Button></Space>},
       ]}/>
-    <Modal title={editing?.id ? '编辑定时任务' : '新增定时任务'} open={!!editing} onCancel={() => setEditing(undefined)}
+    <Modal title={editMode ? '编辑定时任务' : '新增定时任务'} open={!!editing} onCancel={() => setEditing(undefined)}
       confirmLoading={busy} okText="保存计划" onOk={() => void save()} forceRender>
       <Form form={form} layout="vertical" initialValues={defaultSchedule}>
         <Form.Item name="name" label="任务名称" rules={[{required: true}]}><Input maxLength={100}/></Form.Item>
@@ -173,7 +184,7 @@ function ScheduleEditor({root, skills, refresh}: {root: string; skills: Skill[];
         <Form.Item name="enabled" label="启用计划" valuePropName="checked"><Switch/></Form.Item>
       </Form>
     </Modal>
-  </Card>;
+  </section>;
 }
 
 export default function SiteOperationsCenter({siteId, readOnly, incidents, section}: {
@@ -228,7 +239,7 @@ export default function SiteOperationsCenter({siteId, readOnly, incidents, secti
     finally { setBusy(false); }
   }
   function taskSelector(options: {key: string; label: string}[]) {
-    return <Select aria-label="站点任务类别" value={tab} onChange={setTab} style={{width: 175}}
+    return <Select aria-label="站点任务类别" value={tab} onChange={setTab} className="site-ops-task-select"
       options={options.map(({key,label}) => ({value:key,label}))}/>;
   }
   if (readOnly) {
@@ -239,11 +250,11 @@ export default function SiteOperationsCenter({siteId, readOnly, incidents, secti
     return <div className="page-stack">{taskSelector(choices.map(([key,label])=>({key,label})))}
       <VisitorSiteOperations siteId={siteId} section={selected[0]}/></div>;
   }
-  const backlog = <Table rowKey="id" size="small" scroll={{x: 650}} dataSource={runs} pagination={{pageSize: 8}}
+  const backlog = <Table className="case-table" rowKey="id" size="small" scroll={{x: 650}} dataSource={runs} pagination={{pageSize: 8}}
     columns={[
-      {title: '运行时间', render: (_, row) => formatTime(row.scheduled_at)},
+      {title: '运行时间', render: (_, row) => <span className="mono">{formatTime(row.scheduled_at)}</span>},
       {title: '技能', render: (_, row) => names[row.skill] ?? (row.skill === 'restore_check' ? '隔离恢复校验' : row.skill)},
-      {title: '状态', render: (_, row) => <Tag color={row.status === 'succeeded' ? 'green' : row.status === 'failed' ? 'red' : 'default'}>{runStatuses[row.status]}</Tag>},
+      {title: '状态', render: (_, row) => <StatusTag status={row.status === 'succeeded' ? 'ok' : row.status === 'failed' || row.status === 'interrupted' ? 'err' : 'closed'} label={runStatuses[row.status] || row.status}/>},
       {title: '操作', render: (_, row) => <Space wrap><Button type="link" onClick={() => setSelectedRun(row)}>运行详情</Button>
         {['failed', 'interrupted'].includes(row.status) && <Button type="link" onClick={() => void invoke('/runs/' + row.id + '/retry')}>重试</Button>}
       </Space>},
@@ -253,34 +264,39 @@ export default function SiteOperationsCenter({siteId, readOnly, incidents, secti
       {key: 'rules', label: '告警规则', children: <div className="page-stack">
         <RuleEditor root={root} skills={skills} saved={refresh}/><WebhookSettings root={root}/>
       </div>},
-      {key: 'skills', label: '技能', children: <Card title="技能目录">
-        {skills.some(row => row.id === 'mcp_read') && <Space wrap>
+      {key: 'skills', label: '技能', children: <section className="site-ops-section" aria-label="技能目录">
+        <div className="site-ops-sec-head"><h3>技能目录</h3></div>
+        {skills.some(row => row.id === 'mcp_read') && <Space wrap className="site-ops-toolbar">
           <Input.Password aria-label="MCP 令牌" placeholder="已登记服务的令牌" value={mcpToken} onChange={e => setMcpToken(e.target.value)}/>
           <Button loading={busy} onClick={() => void saveMcpToken()}>保存 MCP 令牌</Button>
         </Space>}
-        <Table rowKey="id" size="small" scroll={{x: 540}} dataSource={skills} pagination={false} columns={[
+        <Table className="case-table" rowKey="id" size="small" scroll={{x: 540}} dataSource={skills} pagination={false} columns={[
           {title: '名称', dataIndex: 'title'},
-          {title: '执行方式', render: (_, row) => row.approval ? <Tag color="gold">需故障审批</Tag> : <Tag>独立任务</Tag>},
+          {title: '执行方式', render: (_, row) => row.approval ? <StatusTag status="warn" label="需故障审批"/> : <StatusTag status="closed" label="独立任务"/>},
           {title: '操作', render: (_, row) => <Button type="link" loading={busy} disabled={row.approval&&locked} onClick={() => {
             if (row.approval) {setIncidentId('');setTarget('');setSkill(row);}
             else void invoke('/runs', {skill: row.id});
           }}>{row.approval ? '发起审批' : '运行技能'}</Button>},
         ]}/>
-      </Card>},
-      {key: 'runs', label: '操作记录', children: <Card title="运行历史">{backlog}</Card>},
+      </section>},
+      {key: 'runs', label: '操作记录', children: <section className="site-ops-section" aria-label="运行历史"><div className="site-ops-sec-head"><h3>运行历史</h3></div>{backlog}</section>},
       {key: 'schedules', label: '定时任务', children: <div className="page-stack">
-        <ScheduleEditor root={root} skills={skills} refresh={refresh}/><Card title="运行历史">{backlog}</Card>
+        <ScheduleEditor root={root} skills={skills} refresh={refresh}/>
+        <section className="site-ops-section" aria-label="运行历史"><div className="site-ops-sec-head"><h3>运行历史</h3></div>{backlog}</section>
       </div>},
-      {key: 'backups', label: '备份与恢复', children: <Card title="站点备份" extra={
-        <Button type="primary" loading={busy} onClick={() => void invoke('/runs', {skill: 'backup'})}>立即备份</Button>}>
-        <Space wrap><label>保留（天） <InputNumber aria-label="备份保留天数" min={1} max={30} value={days} onChange={value => value && setDays(value)}/></label>
+      {key: 'backups', label: '备份与恢复', children: <section className="site-ops-section" aria-label="站点备份">
+        <div className="site-ops-sec-head">
+          <h3>站点备份</h3>
+          <Button type="primary" loading={busy} onClick={() => void invoke('/runs', {skill: 'backup'})}>立即备份</Button>
+        </div>
+        <Space wrap className="site-ops-toolbar"><label>保留（天） <InputNumber aria-label="备份保留天数" min={1} max={30} value={days} onChange={value => value && setDays(value)}/></label>
           <Button loading={busy} onClick={() => void saveRetention()}>保存保留期</Button></Space>
         <p className="muted">备份包含站点日志、指标、故障证据及已绑定手册。恢复校验会写入隔离数据库。</p>
-        <Table rowKey="id" size="small" scroll={{x: 640}} dataSource={runs.filter(row => ['backup', 'restore_check'].includes(row.skill))}
+        <Table className="case-table" rowKey="id" size="small" scroll={{x: 640}} dataSource={runs.filter(row => ['backup', 'restore_check'].includes(row.skill))}
           pagination={{pageSize: 8}} columns={[
-            {title: '时间', render: (_, row) => formatTime(row.scheduled_at)},
+            {title: '时间', render: (_, row) => <span className="mono">{formatTime(row.scheduled_at)}</span>},
             {title: '类型', render: (_, row) => row.skill === 'backup' ? '备份' : '隔离恢复'},
-            {title: '状态', render: (_, row) => <Tag color={row.status === 'succeeded' ? 'green' : 'default'}>{runStatuses[row.status]}</Tag>},
+            {title: '状态', render: (_, row) => <StatusTag status={row.status === 'succeeded' ? 'ok' : 'closed'} label={runStatuses[row.status] || row.status}/>},
             {title: '操作', render: (_, row) => <Space wrap>
               <Button type="link" onClick={() => setSelectedRun(row)}>详情</Button>
               {row.skill === 'backup' && row.status === 'succeeded' && <>
@@ -290,7 +306,7 @@ export default function SiteOperationsCenter({siteId, readOnly, incidents, secti
               </>}
             </Space>},
           ]}/>
-      </Card>},
+      </section>},
   ];
   return <div className="page-stack">
     {error && <Alert type="error" title={error} closable onClose={() => setError('')}/>}
@@ -299,9 +315,9 @@ export default function SiteOperationsCenter({siteId, readOnly, incidents, secti
     <Modal title={skill?.title} open={!!skill} onCancel={() => setSkill(undefined)} okText="提交审批"
       confirmLoading={busy} okButtonProps={{disabled: !incidentId || (skill?.needs_target && !target.trim())}}
       onOk={() => void invoke('/runs', {skill: skill?.id, incident_id: incidentId, target: target.trim() || null})}>
-      <Space orientation="vertical" style={{width: '100%'}}>
+      <Space orientation="vertical" className="full-width">
         <Select aria-label="关联故障" placeholder="选择本站点待处置告警" value={incidentId || undefined} onChange={setIncidentId}
-          style={{width: '100%'}} options={incidents.filter(row => row.site_id === siteId && row.status === 'open')
+          className="full-width" options={incidents.filter(row => row.site_id === siteId && row.status === 'open')
             .map(row => ({value: row.id, label: row.classification}))}/>
         {skill?.needs_target && <Input aria-label="目标容器" placeholder="白名单容器名" value={target} onChange={e => setTarget(e.target.value)}/>}
       </Space>
@@ -310,7 +326,7 @@ export default function SiteOperationsCenter({siteId, readOnly, incidents, secti
       {selectedRun && <><Descriptions size="small" items={[
         {key: 'status', label: '状态', children: runStatuses[selectedRun.status]},
         {key: 'start', label: '提交时间', children: formatTime(selectedRun.scheduled_at)},
-      ]}/><pre style={{whiteSpace: 'pre-wrap', overflowWrap: 'anywhere'}}>{JSON.stringify(selectedRun.result, null, 2)}</pre></>}
+      ]}/><pre className="mono-pre">{JSON.stringify(selectedRun.result, null, 2)}</pre></>}
     </Modal>
   </div>;
 }

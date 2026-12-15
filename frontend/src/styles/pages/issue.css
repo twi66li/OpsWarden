@@ -1,0 +1,619 @@
+/* 6.4 问题中心（Issues）与问题详情（PersonalSupport） */
+
+.issues-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.issues-filter-fields {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.issues-filter-fields .ant-input-search {
+  width: 220px;
+}
+
+.issues-filter-fields .ant-select {
+  min-width: 112px;
+}
+
+.issues-bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 8px 12px;
+  border-radius: var(--r-control);
+  background: var(--paper-2);
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+/* 表格行高 52px + 第一列左 3px 严重度竖条 */
+.issues-table .ant-table-thead > tr > th {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-3);
+  background: var(--paper-2);
+}
+
+.issues-table .ant-table-tbody > tr > td {
+  min-height: 52px;
+  padding-top: 10px;
+  padding-bottom: 10px;
+  cursor: pointer;
+}
+
+.issues-table .ant-table-tbody > tr.issues-row.is-sev-err > td.issues-first-col {
+  box-shadow: inset 3px 0 0 0 var(--err);
+}
+
+.issues-table .ant-table-tbody > tr.issues-row.is-sev-warn > td.issues-first-col {
+  box-shadow: inset 3px 0 0 0 var(--warn);
+}
+
+.issues-table .ant-table-tbody > tr.issues-row.is-sev-info > td.issues-first-col {
+  box-shadow: inset 3px 0 0 0 var(--info);
+}
+
+.issue-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.issue-cell-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.4;
+}
+
+.issue-cell-detail {
+  font-size: 12px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 290px;
+}
+
+.issues-time {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+/* 问题详情与排查工作台：严格 flex 三段式，底部输入框永不遮挡正文 */
+.issue-shell {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  height: calc(100vh - 56px - 48px);
+  min-height: 520px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-panel);
+  background: var(--paper);
+  overflow: hidden;
+}
+
+/* 问题详情页恢复整页自然滚动，解除 .support-content 的固定视口高度裁剪 */
+.support-content:has(.issue-shell.is-detail) {
+  height: auto;
+  overflow: visible;
+  display: block;
+}
+
+.issue-shell.is-detail {
+  display: block;
+  height: auto;
+  min-height: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+.issue-shell.is-detail .issue-main {
+  display: block;
+}
+
+.issue-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.issue-topbar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--paper);
+}
+
+.issue-shell.is-detail .issue-topbar {
+  padding: 0 0 10px;
+  margin-bottom: var(--space-2);
+}
+
+.issue-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.issue-topbar-title {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.issue-topbar-title.is-subtle {
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+.issue-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.issue-site-select {
+  min-width: 140px;
+}
+
+.issue-list-footer {
+  padding: 8px 12px;
+  border-top: 1px solid var(--rule);
+  display: flex;
+  justify-content: center;
+}
+
+.issue-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-5) var(--space-6) var(--space-7);
+}
+
+.issue-shell.is-detail .issue-scroll {
+  overflow: visible;
+  padding: var(--space-4) 0 var(--space-6);
+}
+
+.issue-canvas {
+  max-width: 1040px;
+  margin: 0 auto;
+}
+
+.issue-single-col {
+  max-width: 760px;
+}
+
+.issue-doc-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.issue-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+/* 问题详情头部：宋体 h2 + 标签 + 元信息 + 摘要 */
+.issue-doc-header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--rule);
+}
+
+.issue-doc-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.issue-doc-h2 {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink);
+}
+
+.issue-doc-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.issue-doc-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.issue-doc-meta code {
+  padding: 1px 5px;
+  border-radius: var(--r-tag);
+  background: var(--paper-2);
+  color: var(--ink-2);
+}
+
+.issue-doc-lead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-top: var(--space-2);
+  padding: 4px 0 4px 14px;
+  border-left: 3px solid var(--ink);
+}
+
+.issue-doc-lead p {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.6;
+  color: var(--ink);
+}
+
+.issue-doc-lead-action {
+  flex-shrink: 0;
+}
+
+.issue-running-phase {
+  color: var(--info);
+  font-size: 12px;
+}
+
+.issue-link {
+  font-size: 13px;
+  color: var(--accent);
+}
+
+.issue-thread-sec {
+  padding-bottom: var(--space-2);
+}
+
+/* 空态 */
+.issue-greeting {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+}
+
+.issue-greeting-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.issue-greeting-desc {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink-2);
+}
+
+.issue-suggestions {
+  display: flex;
+  flex-direction: column;
+}
+
+.issue-guide-bar {
+  padding-top: var(--space-2);
+}
+
+.issue-conv-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+/* 问题详情页“当前判断”与上方脉络/对话折叠条之间加清晰分隔线与呼吸感 */
+.issue-shell.is-detail .support-report-flow {
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--rule);
+}
+
+.issue-shell.is-detail .diag-doc-title {
+  font-family: var(--font-serif);
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.issue-history-summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--ink-3);
+  padding: 6px 0;
+}
+
+.issue-related-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.issue-related-item {
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--rule);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.issue-related-item p {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink-2);
+}
+
+/* 底部输入框：与滚动区对齐版心，绝不悬浮遮挡正文 */
+.issue-composer {
+  flex-shrink: 0;
+  padding: var(--space-3) var(--space-6) var(--space-4);
+  border-top: 1px solid var(--rule);
+  background: var(--paper);
+}
+
+.issue-shell.is-detail .issue-composer {
+  position: static;
+  margin-top: var(--space-4);
+  padding: var(--space-4) 0 var(--space-2);
+  box-shadow: none;
+}
+
+.issue-composer-inner {
+  max-width: 1040px;
+  margin: 0 auto;
+}
+
+/* 证据摘要（EvidenceSummary） */
+.evidence-summary {
+  margin: var(--space-3) 0;
+  padding: 10px 12px;
+  border-radius: var(--r-control);
+  background: var(--paper-2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.ev-summary-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.ev-summary-line,
+.ev-summary-meta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.ev-summary-meta {
+  color: var(--ink-3);
+}
+
+.ev-summary-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ev-summary-btn,
+.ev-summary-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-tag);
+  background: var(--sheet);
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.ev-summary-btn {
+  cursor: pointer;
+}
+
+.ev-summary-btn:hover {
+  border-color: var(--rule-strong);
+  background: var(--sheet-2);
+}
+
+.ev-summary-lines {
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+.ev-summary-sub {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.ev-summary-scenario-name {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+/* 维护时间线与分析过程折叠 */
+.issue-timeline-sec {
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--rule);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.issue-timeline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.issue-timeline-filter {
+  margin-bottom: var(--space-1);
+}
+
+.timeline-tags-select {
+  min-width: 180px;
+}
+
+.timeline-extra p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.process-fold-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.process-fold-time {
+  margin: 0;
+  font-size: 12px;
+}
+
+.process-fold-thread {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.support-details-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.support-phase {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ink-3);
+}
+
+.support-phase.failed {
+  color: var(--err);
+}
+
+.issue-drawer-site {
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--rule);
+}
+
+.issue-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.issue-doc-fallback {
+  margin: var(--space-1) 0 0;
+  font-size: 14px;
+  color: var(--ink-2);
+}
+
+@media (max-width: 980px) {
+  .issue-shell {
+    grid-template-columns: minmax(0, 1fr);
+    height: calc(100vh - 56px - 32px);
+    min-height: 440px;
+  }
+
+  .issue-shell.is-detail {
+    height: auto;
+    min-height: 0;
+  }
+
+  .issue-shell .support-conversations {
+    display: none;
+  }
+
+  .issue-scroll {
+    padding: var(--space-4) var(--space-4) var(--space-6);
+  }
+
+  .issue-shell.is-detail .issue-scroll {
+    padding: var(--space-3) 0 var(--space-6);
+  }
+
+  .issue-composer {
+    padding: var(--space-2) var(--space-4) var(--space-3);
+  }
+
+  .issue-shell.is-detail .issue-composer {
+    padding: var(--space-2) 0 0;
+  }
+
+  .issue-doc-h2 {
+    font-size: 20px;
+  }
+
+  .issue-topbar {
+    padding: 8px 12px;
+    flex-wrap: wrap;
+  }
+
+  .issue-shell:not(.is-detail) .issue-topbar-actions {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .issue-shell:not(.is-detail) .issue-topbar-actions .ant-select {
+    width: 100%;
+  }
+
+  .issues-filter-fields {
+    width: 100%;
+  }
+
+  .issues-filter-fields .ant-input-search {
+    width: 100%;
+  }
+}

@@ -72,10 +72,9 @@ function edgeToneOf(a: NodeTone, b: NodeTone): NodeTone {
 }
 
 function strokeForTone(tone: NodeTone) {
-  if (tone === 'err') return '#ef4444';
-  if (tone === 'warn') return '#f59e0b';
-  if (tone === 'muted') return '#94a3b8';
-  return '#14b8a6';
+  if (tone === 'err') return 'var(--err)';
+  if (tone === 'warn') return 'var(--warn)';
+  return 'var(--rule-strong)';
 }
 
 function layerIcon(layer: LayerKind) {
@@ -383,12 +382,12 @@ export function SiteTopologyGraph({
   const headerH = 30;
   const rowGap = 76;
   const vbH = Math.max(210, headerH + maxRows * rowGap + 24);
-  const nodeW = activeCols.length === 4 ? 192 : 220;
+  const nodeW = activeCols.length === 4 ? 204 : 236;
   const nodeH = 58;
 
   const positions = useMemo(() => {
     const map = new Map<string, { x: number; y: number }>();
-    const padX = 16;
+    const padX = 12;
     const usableW = vbW - padX * 2 - nodeW;
     const stepX = activeCols.length > 1 ? usableW / (activeCols.length - 1) : 0;
     colGroups.forEach((group, colIdx) => {
@@ -413,27 +412,27 @@ export function SiteTopologyGraph({
   const runningCount = containers.filter(c => c.status === 'running').length;
 
   return (
-    <div className="ops-topo-wrap">
+    <div className="topo-wrap">
       {/* 顶部架构图例与摘要 */}
-      <div className="ops-topo-toolbar">
-        <div className="ops-topo-stats">
+      <div className="topo-toolbar">
+        <div className="topo-stats mono">
           <span>{activeCols.length} 层架构</span>
           <span>·</span>
           <span>{graphNodes.length} 个节点</span>
           <span>·</span>
           <span>{graphEdges.length} 条链路</span>
         </div>
-        <div className="ops-topo-legend">
-          <span><i className="ops-topo-dot is-ok" /> 正常</span>
-          <span><i className="ops-topo-dot is-warn" /> 慢退化</span>
-          <span><i className="ops-topo-dot is-err" /> 异常</span>
+        <div className="topo-legend">
+          <span><i className="topo-dot is-ok" /> 正常</span>
+          <span><i className="topo-dot is-warn" /> 慢退化</span>
+          <span><i className="topo-dot is-err" /> 异常</span>
         </div>
       </div>
 
       {/* 多层 SVG 贝塞尔连线 + 精确定位节点画布 */}
-      <div className="ops-topo-stage" role="group" aria-label="多层服务架构拓扑图">
-        <div className="ops-topo-stage-inner" style={{ aspectRatio: `${vbW} / ${vbH}` }}>
-          <svg viewBox={`0 0 ${vbW} ${vbH}`} className="ops-topo-svg-layer" aria-hidden="true">
+      <div className="topo-stage" role="group" aria-label="多层服务架构拓扑图">
+        <div className="topo-stage-inner" style={{ aspectRatio: `${vbW} / ${vbH}` }}>
+          <svg viewBox={`0 0 ${vbW} ${vbH}`} className="topo-svg-layer" aria-hidden="true">
             <defs>
               {(['ok', 'warn', 'err', 'muted'] as NodeTone[]).map(tone => (
                 <marker
@@ -464,9 +463,9 @@ export function SiteTopologyGraph({
                     width={nodeW + 16}
                     height={vbH - 8}
                     rx={12}
-                    className="ops-topo-lane-bg"
+                    className="topo-lane-bg"
                   />
-                  <text x={x + nodeW / 2} y={22} textAnchor="middle" className="ops-topo-lane-title">
+                  <text x={x + nodeW / 2} y={22} textAnchor="middle" className="topo-lane-title">
                     {header}
                   </text>
                 </g>
@@ -492,7 +491,7 @@ export function SiteTopologyGraph({
                     fill="none"
                     stroke={strokeForTone(edge.tone)}
                     strokeWidth={highlighted ? 2.1 : 1.5}
-                    className={`ops-topo-bezier ${edge.tone === 'err' ? 'is-err' : ''}`}
+                    className={`topo-bezier ${edge.tone === 'err' ? 'is-err' : ''}`}
                     markerEnd={`url(#arrow-${edge.tone})`}
                   />
                 </g>
@@ -510,7 +509,7 @@ export function SiteTopologyGraph({
                 key={item.id}
                 type="button"
                 aria-pressed={isSelected}
-                className={`ops-topo-card is-${item.tone} ${isSelected ? 'is-selected' : ''}`}
+                className={`topo-card is-${item.tone} ${isSelected ? 'is-selected' : ''}`}
                 style={{
                   left: `${(pos.x / vbW) * 100}%`,
                   top: `${(pos.y / vbH) * 100}%`,
@@ -519,14 +518,14 @@ export function SiteTopologyGraph({
                 }}
                 onClick={() => setSelectedId(item.id)}
               >
-                <div className="ops-topo-card-top">
-                  <span className="ops-topo-card-icon">{layerIcon(item.layer)}</span>
+                <div className="topo-card-top">
+                  <span className="topo-card-icon">{layerIcon(item.layer)}</span>
                   <strong title={item.title}>{item.title}</strong>
-                  <span className={`ops-topo-dot is-${item.tone}`} />
+                  <span className={`topo-dot is-${item.tone}`} />
                 </div>
-                <div className="ops-topo-card-sub mono">
+                <div className="topo-card-sub mono">
                   <span title={item.subtitle}>{item.subtitle}</span>
-                  {item.badge && <em className={`ops-topo-mini-badge is-${item.tone}`}>{item.badge}</em>}
+                  {item.badge && <em className={`topo-mini-badge is-${item.tone}`}>{item.badge}</em>}
                 </div>
               </button>
             );
@@ -536,15 +535,15 @@ export function SiteTopologyGraph({
 
       {/* 选中节点实时检视面板 */}
       {selectedNode && (
-        <div className="ops-topo-inspector">
-          <div className="ops-topo-inspector-head">
+        <div className="topo-inspector">
+          <div className="topo-inspector-head">
             <Space size={8} wrap>
-              <span className={`ops-topo-dot is-${selectedNode.tone}`} />
+              <span className={`topo-dot is-${selectedNode.tone}`} />
               <span>
                 节点详情 · <strong>{selectedNode.title}</strong>
               </span>
               {topology?.state_hash && (
-                <Typography.Text code className="ops-hash-pill" copyable={{ text: topology.state_hash }}>
+                <Typography.Text code className="topo-hash-pill" copyable={{ text: topology.state_hash }}>
                   state_hash: {topology.state_hash.slice(0, 18)}…
                 </Typography.Text>
               )}
@@ -561,9 +560,9 @@ export function SiteTopologyGraph({
               </Button>
             )}
           </div>
-          <div className="ops-meta-grid">
+          <div className="topo-meta-grid">
             {selectedNode.meta.map(cell => (
-              <div key={cell.label} className="ops-meta-cell">
+              <div key={cell.label} className="topo-meta-cell">
                 <span>{cell.label}</span>
                 <strong className="mono">{cell.value}</strong>
               </div>
@@ -574,21 +573,21 @@ export function SiteTopologyGraph({
 
       {/* 常驻白名单容器速览 */}
       {showContainerList && containers.length > 0 && (
-        <div className="ops-topo-containers">
-          <div className="v2-sub-title">
-            <CloudServerOutlined style={{ marginRight: 6 }} />
+        <div className="topo-containers">
+          <div className="topo-sub-title">
+            <CloudServerOutlined />
             容器运行态总览 ({runningCount}/{containers.length} 运行中)
           </div>
-          <div className="v2-container-grid">
+          <div className="topo-container-grid">
             {containers.map(c => {
               const ok = c.status === 'running';
               return (
-                <div key={c.name} className={`v2-container-card ${ok ? 'is-ok' : 'is-err'}`}>
-                  <div className="v2-container-top">
+                <div key={c.name} className={`topo-container-card ${ok ? 'is-ok' : 'is-err'}`}>
+                  <div className="topo-container-top">
                     <span className="mono">{c.name}</span>
                     <Tag color={ok ? 'green' : 'red'}>{c.status}</Tag>
                   </div>
-                  <div className="v2-container-meta">
+                  <div className="topo-container-meta">
                     <span>重启 {c.restarts ?? 0} 次</span>
                     {c.oom_killed && <Tag color="red">OOM</Tag>}
                     {typeof c.exit_code === 'number' && c.exit_code !== 0 && <span>Exit {c.exit_code}</span>}
@@ -615,8 +614,8 @@ export function SlowRoutesBarList({
   const maxP95 = Math.max(...slowRoutes.map(r => r.p95_seconds), 0.1);
 
   return (
-    <div className="v2-perf-wrap">
-      <Space wrap size={6} style={{ marginBottom: 12 }}>
+    <div className="slow-routes-wrap">
+      <Space wrap size={6}>
         {typeof httpStats?.p95_seconds === 'number' && (
           <Tag color="blue" className="mono">全局 P95 {Math.round(httpStats.p95_seconds * 1000)} ms</Tag>
         )}
@@ -632,12 +631,12 @@ export function SlowRoutesBarList({
           ))}
       </Space>
 
-      <div className="ops-slow-legend">
-        <span><i className="ops-slow-swatch is-upstream" /> 上游应用 / DB 耗时</span>
-        <span><i className="ops-slow-swatch is-gateway" /> 网关 / 网络耗时</span>
+      <div className="slow-routes-legend">
+        <span><i className="slow-swatch is-upstream" /> 上游应用 / DB 耗时</span>
+        <span><i className="slow-swatch is-gateway" /> 网关 / 网络耗时</span>
       </div>
 
-      <div className="ops-slow-list">
+      <div className="slow-list">
         {slowRoutes.slice(0, 8).map(row => {
           const widthPct = Math.max(12, Math.round((row.p95_seconds / maxP95) * 100));
           const tone = row.p95_seconds >= 1 ? 'err' : row.p95_seconds >= 0.4 ? 'warn' : 'ok';
@@ -654,9 +653,9 @@ export function SlowRoutesBarList({
                   ? `上游占 ${upPct}% · 建议排查网关与网络层`
                   : `上游占 ${upPct}% · 网关与上游均衡分担`;
           return (
-            <div key={row.path} className="ops-slow-item">
-              <div className="ops-slow-top">
-                <div className="ops-slow-path">
+            <div key={row.path} className="slow-item">
+              <div className="slow-top">
+                <div className="slow-path">
                   <code>{row.path}</code>
                   <span className="muted mono">{row.samples} 次</span>
                 </div>
@@ -677,11 +676,11 @@ export function SlowRoutesBarList({
                   )}
                 </Space>
               </div>
-              <div className="ops-slow-track" aria-hidden="true">
-                <div className={`ops-slow-seg-up is-${tone}`} style={{ width: `${upWidth}%` }} />
-                {gwWidth > 0 && <div className="ops-slow-seg-gw" style={{ width: `${gwWidth}%` }} />}
+              <div className="slow-track" aria-hidden="true">
+                <div className={`slow-seg-up is-${tone}`} style={{ width: `${upWidth}%` }} />
+                {gwWidth > 0 && <div className="slow-seg-gw" style={{ width: `${gwWidth}%` }} />}
               </div>
-              <div className="ops-slow-foot mono">
+              <div className="slow-foot mono">
                 <span>{hint}</span>
                 {upPct !== null && <span>upstream {upPct}%</span>}
               </div>

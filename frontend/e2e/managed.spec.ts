@@ -68,8 +68,8 @@ test('Docker 纳管站点审批修复及性能诊断', async ({page, request}) =
     await expect(page).toHaveURL(/\/observability\/logs\?.*incident=/);
     await expect(page.getByText('故障证据快照',{exact:true})).toBeVisible();
     await page.goto(approvalLink);
-    await page.getByRole('button',{name:'批准修复',exact:true}).click();
-    await page.getByRole('button',{name:'确认批准',exact:true}).click();
+    await page.getByRole('button',{name:'批准执行',exact:true}).click();
+    await page.getByRole('dialog').getByRole('button',{name:'批准执行',exact:true}).click();
     await expect(page.getByText('复测通过',{exact:true})).toBeVisible({timeout:25000});
     await expect.poll(async()=> (await details()).notices.find((row:{phase:string})=>row.phase==='recovery')?.status).toBe('sent');
     await page.getByRole('button',{name:'生成 Runbook 草稿',exact:true}).click();

@@ -1,35 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
-import {
-  Alert,
-  App,
-  Button,
-  Card,
-  Empty,
-  Form,
-  Select,
-  Space,
-  Tag,
-  Typography,
-} from 'antd';
-import {
-  ArrowLeftOutlined,
-  CheckCircleOutlined,
-  ClockCircleOutlined,
-  CloseCircleOutlined,
-  CodeOutlined,
-  ExclamationCircleOutlined,
-  FileSearchOutlined,
-  LoadingOutlined,
-  MailOutlined,
-  RobotOutlined,
-  SafetyCertificateOutlined,
-} from '@ant-design/icons';
+import { Alert, App, Button, Empty, Form, Select, Skeleton, Space, Typography } from 'antd';
+import { ArrowLeftOutlined, FileSearchOutlined, RobotOutlined } from '@ant-design/icons';
 import { Link } from 'react-router-dom';
 import { formatTime } from './api';
 import { useControl } from './controlState';
+import StatusTag, { SeverityTag } from './StatusTag';
+import CaseThread, { type CaseHypothesis, type CaseThreadItem } from './ui/CaseThread';
+import EvidenceMark from './ui/EvidenceMark';
+import CitationRef from './ui/CitationRef';
 import {
   MANAGED_ACTIONS,
-  managedStateColor,
   managedStateLabel,
   type ManagedContainer,
   type ManagedIncident,
@@ -50,7 +30,7 @@ type TimelineItem = {
 };
 
 const TRACE_META: Record<string, { title: string; tone: TimelineItem['tone'] }> = {
-  precheck: { title: 'Pre-check 防漂移重检', tone: 'info' },
+  precheck: { title: '状态核对（防漂移重检）', tone: 'info' },
   stale: { title: '防漂移拦截（状态变化）', tone: 'warn' },
   execution: { title: '白名单动作执行', tone: 'info' },
   retest: { title: '自动健康复测', tone: 'ok' },
@@ -61,13 +41,25 @@ const TRACE_META: Record<string, { title: string; tone: TimelineItem['tone'] }> 
 
 const DANGER_LINE_RE = /(502|503|504|error|oom|oomkilled|exitcode|exited|refused|timeout|failed|killed|critical)/i;
 
+function formatDuration(openedAt?: string, resolvedAt?: string) {
+  if (!openedAt) return '';
+  const start = Date.parse(openedAt);
+  if (!Number.isFinite(start)) return '';
+  const end = resolvedAt ? Date.parse(resolvedAt) : Date.now();
+  const mins = Math.max(1, Math.round((end - start) / 60000));
+  if (mins < 60) return `${mins} 分钟`;
+  const hours = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem ? `${hours} 小时 ${rem} 分钟` : `${hours} 小时`;
+}
+
 function summarizeTrace(entry: TraceEntry): string {
   const phase = String(entry.phase || 'event');
   if (typeof entry.message === 'string' && entry.message) return entry.message;
   if (phase === 'precheck') {
-    const hash = typeof entry.state_hash === 'string' ? entry.state_hash.slice(0, 18) + '…' : '无';
+    const hash = typeof entry.state_hash === 'string' ? entry.state_hash.slice(0, 14) + '…' : '无';
     const probe = (entry.probe || {}) as Record<string, unknown>;
-    return `重检探针 ${probe.status || probe.state || '未知'} · 当前 Hash ${hash}`;
+    return `重检探针 ${probe.status || probe.state || '未知'} · 指纹 ${hash}`;
   }
   if (phase === 'execution') {
     const snap = entry.snapshot_id ? `快照 ${String(entry.snapshot_id).slice(0, 12)}` : '无需快照';
@@ -81,9 +73,14 @@ function summarizeTrace(entry: TraceEntry): string {
         return rec.status ? `HTTP ${rec.status}` : String(rec.state || '未知');
       })
       .join(' / ');
-    const health = entry.health_probe as {status?:number}|undefined;
+    const health = entry.health_probe as { status?: number } | undefined;
     const comparison = health ? ` · 对照 ${entry.health_path} HTTP ${health.status || '未知'}` : '';
-    const version = typeof entry.image_verified === 'boolean' ? (entry.image_verified ? ' · 稳定镜像已核对' : ' · 镜像未匹配') : '';
+    const version =
+      typeof entry.image_verified === 'boolean'
+        ? entry.image_verified
+          ? ' · 稳定镜像已核对'
+          : ' · 镜像未匹配'
+        : '';
     return `${entry.path || ''} 双次复测：${statuses || '已完成'} · 容器${entry.containers_healthy ? '运行正常' : '未完全恢复'}${version}${comparison}`;
   }
   if (phase === 'rollback') {
@@ -127,7 +124,7 @@ export default function ManagedIncidentDetail({
       key: 'opened',
       seq: seq++,
       kind: 'incident_opened',
-      title: '双通道异常定性',
+      title: '告警触发与异常定性',
       summary: `${incident.site_name} · ${incident.classification}（${incident.severity}）`,
       at: incident.opened_at,
       tone: 'err',
@@ -145,7 +142,7 @@ export default function ManagedIncidentDetail({
         seq: seq++,
         kind: 'evidence_collected',
         title: '只读采集脱敏证据',
-        summary: `已采集 ${incident.evidence.length} 段受控脱敏观测数据`,
+        summary: `已采集 ${incident.evidence.length} 段脱敏观测数据`,
         tone: 'info',
         payload: incident.evidence.map(e => ({
           id: e.id,
@@ -160,7 +157,7 @@ export default function ManagedIncidentDetail({
         key: 'diagnosed',
         seq: seq++,
         kind: 'ai_diagnosis',
-        title: 'AI 根因诊断结论',
+        title: '根因诊断结论',
         summary: incident.report.summary,
         tone: 'info',
         payload: incident.report,
@@ -171,7 +168,7 @@ export default function ManagedIncidentDetail({
         key: 'ticket_created',
         seq: seq++,
         kind: 'approval_gate',
-        title: '生成受控自愈审批单',
+        title: '生成受控审批单',
         summary: `${MANAGED_ACTIONS[ticket.action] || ticket.action}${ticket.params.target ? ` (${ticket.params.target})` : ''}`,
         tone: ticket.status === 'pending' ? 'warn' : 'info',
         payload: {
@@ -189,7 +186,7 @@ export default function ManagedIncidentDetail({
           key: 'decision',
           seq: seq++,
           kind: rejected ? 'ticket_rejected' : 'ticket_approved',
-          title: rejected ? '人工拒绝自愈方案' : '人工批准执行自愈',
+          title: rejected ? '人工拒绝操作' : '人工批准执行',
           summary: rejected ? '已关闭自动处置并转入人工核查' : '已解除审批挂起，进入防漂移执行队列',
           at: typeof decisionAt === 'string' ? decisionAt : undefined,
           tone: rejected ? 'warn' : 'ok',
@@ -217,303 +214,470 @@ export default function ManagedIncidentDetail({
   }, [incident, ticket, traces]);
 
   useEffect(() => {
-    const last = timeline[timeline.length - 1];
-    if (last) {
-      setExpandedKeys(prev => (Object.keys(prev).length ? prev : { [last.key]: true }));
-    }
-  }, [timeline]);
+    setExpandedKeys({});
+  }, [incident?.id]);
 
   if (!incident) {
     return (
       <div className="page-stack">
-        <Button icon={<ArrowLeftOutlined />} style={{ width: 'fit-content' }} onClick={onBack}>
+        <Button type="text" icon={<ArrowLeftOutlined />} className="inc-back-btn" onClick={onBack}>
           返回告警列表
         </Button>
-        <Card loading />
+        <Skeleton active paragraph={{ rows: 6 }} />
       </div>
     );
   }
 
-  // 5 步自愈闭环状态推导
-  const hasEvidence = Boolean(incident.evidence?.length);
-  const hasReport = Boolean(incident.report?.summary);
-  const approvalState = !ticket
-    ? incident.status === 'resolved'
-      ? 'done'
-      : 'idle'
-    : ticket.status === 'pending'
-      ? 'active'
-      : ticket.status === 'rejected' || ticket.status === 'expired'
-        ? 'warn'
-        : 'done';
-  const executionState = !ticket
-    ? incident.status === 'resolved'
-      ? 'done'
-      : 'idle'
-    : ticket.status === 'queued' || ticket.status === 'running' || ticket.status === 'awaiting_metric'
-      ? 'active'
-      : ticket.status === 'succeeded'
-        ? 'done'
-        : ticket.status === 'stale' || ticket.status === 'rolled_back'
-          ? 'warn'
-          : ticket.status === 'failed' || ticket.status === 'uncertain'
-            ? 'err'
-            : 'idle';
-
-  const pipelineSteps = [
-    { num: '1', label: '双通道定性', sub: incident.severity, state: 'done' },
-    { num: '2', label: '证据脱敏采集', sub: hasEvidence ? `${incident.evidence!.length} 段证据` : '等待采集', state: hasEvidence ? 'done' : 'idle' },
-    { num: '3', label: 'AI 根因诊断', sub: hasReport ? '已生成报告' : '分析中', state: hasReport ? 'done' : 'active' },
-    {
-      num: '4',
-      label: '人工审批闸门',
-      sub: !ticket
-        ? '未发起提案'
-        : approvalState === 'done'
-          ? '已批准'
-          : managedStateLabel(ticket.status),
-      state: approvalState,
-    },
-    {
-      num: '5',
-      label: '防漂移与复测',
-      sub:
-        executionState === 'done'
-          ? '已恢复 ✓'
-          : executionState === 'active'
-            ? (ticket?.status==='awaiting_metric'?'等待原指标恢复':'执行中')
-            : executionState === 'warn'
-              ? managedStateLabel(ticket?.status)
-              : executionState === 'err'
-                ? '需人工复核'
-                : '待触发',
-      state: executionState,
-    },
-  ];
-
-  // 受控自愈执行步进器（基于真实 trace 渲染）
   const precheckTrace = traces.find(t => t.phase === 'precheck');
   const staleTrace = traces.find(t => t.phase === 'stale');
   const execTrace = traces.find(t => t.phase === 'execution');
   const retestTrace = traces.find(t => t.phase === 'retest');
   const rollbackTrace = traces.find(t => t.phase === 'rollback');
   const errorTrace = traces.find(t => t.phase === 'error' || t.phase === 'interrupted');
-  const showStepper =
-    ticket && !['pending', 'rejected', 'expired'].includes(ticket.status);
 
-  const stepperRows = showStepper
-    ? [
-        {
-          title: 'Pre-check 防漂移重检',
-          status: staleTrace ? 'warn' : precheckTrace ? 'done' : 'active',
-          detail: staleTrace
-            ? String(staleTrace.message || '检测到线上状态 Hash 变化，已中止写操作')
-            : precheckTrace
-              ? `现场 Hash 校验一致（${String(precheckTrace.state_hash || ticket.expected_state_hash).slice(0, 22)}…）`
-              : '正在向 Node Agent 复核现场状态 Hash…',
-        },
-        ...(!staleTrace
-          ? [
-              {
-                title: `签发短期令牌并执行 ${MANAGED_ACTIONS[ticket.action] || ticket.action}`,
-                status: execTrace ? 'done' : precheckTrace && !errorTrace ? 'active' : 'idle',
-                detail: execTrace
-                  ? `Node Agent 验签执行完成${execTrace.snapshot_id ? ` · 快照 ${String(execTrace.snapshot_id).slice(0, 12)}` : ''}`
-                  : '等待执行白名单动作…',
-              },
-              {
-                title: '自动健康复测（双次外部探针 + 容器核验）',
-                status:
-                  ticket.status === 'succeeded'
-                    ? 'done'
-                    : retestTrace
-                      ? 'warn'
-                      : execTrace && !errorTrace
-                        ? 'active'
-                        : 'idle',
-                detail: retestTrace
-                  ? summarizeTrace(retestTrace)
-                  : '执行完成后将自动连续两次探测健康状态…',
-              },
-            ]
-          : []),
-        ...(rollbackTrace
-          ? [
-              {
-                title: '异常自动快照回滚',
-                status: rollbackTrace.restored ? 'warn' : 'err',
-                detail: summarizeTrace(rollbackTrace),
-              },
-            ]
-          : []),
-        ...(errorTrace
-          ? [
-              {
-                title: '执行过程异常中断',
-                status: 'err',
-                detail: String(errorTrace.message || '请人工核对目标机最终运行状态'),
-              },
-            ]
-          : []),
-      ]
-    : [];
+  // 构造左栏纵向案卷时间线（告警 → 取证 → 假设 → 结论 → 审批与复测）
+  const proposalEvidence = ticket?.result?.proposal?.evidence || [];
+  const rawHypotheses = (
+    incident.report as
+      | (typeof incident.report & {
+          hypotheses?: Array<
+            | string
+            | { cause: string; supporting: unknown[]; contradicting: unknown[]; missing: string[] }
+          >;
+        })
+      | undefined
+  )?.hypotheses;
+  const hypotheses: CaseHypothesis[] = (rawHypotheses || []).map(h => {
+    if (typeof h === 'string') {
+      const excludedMatch = h.match(/^(.*?)[（(]\s*(?:已排除|排除)(?:[：:]\s*([^）)]*))?[）)]\s*$/);
+      if (excludedMatch) {
+        return { text: excludedMatch[1].trim() || h, status: 'ruled_out', note: excludedMatch[2]?.trim() || undefined };
+      }
+      const confirmedMatch = h.match(/^(.*?)[（(]\s*(?:已证实|证实|成立|确认|高可能)(?:[：:]\s*([^）)]*))?[）)]\s*$/);
+      if (confirmedMatch) {
+        return { text: confirmedMatch[1].trim() || h, status: 'confirmed', note: confirmedMatch[2]?.trim() || undefined };
+      }
+      if (/已排除|排除[：:]/.test(h)) return { text: h, status: 'ruled_out' };
+      return { text: h, status: 'pending' };
+    }
+    const status =
+      h.contradicting.length > 0 && h.supporting.length === 0
+        ? 'ruled_out'
+        : h.supporting.length > 0 && h.contradicting.length === 0 && h.missing.length === 0
+          ? 'confirmed'
+          : 'pending';
+    return {
+      text: h.cause,
+      status,
+      note: h.missing.length ? `待补充：${h.missing[0]}` : undefined,
+    };
+  });
+
+  const hasEvidence = Boolean(incident.evidence?.length);
+  const hasReport = Boolean(incident.report?.summary);
+
+  const threadItems: CaseThreadItem[] = [
+    {
+      key: 'alert',
+      label: '告警',
+      status: 'done',
+      time: incident.opened_at ? formatTime(incident.opened_at) : undefined,
+      summary: `${incident.site_name} · ${incident.classification}`,
+    },
+    {
+      key: 'evidence',
+      label: '取证',
+      status: hasEvidence ? 'done' : 'pending',
+      summary: hasEvidence
+        ? `已采集 ${incident.evidence!.length} 份只读脱敏日志（${incident.evidence!.map(e => e.label).join('、')}）`
+        : '等待采集现场日志与容器状态',
+      detail:
+        incident.investigation?.reads?.length ? (
+          <ul className="inc-reads-list">
+            {incident.investigation.reads.map((r, i) => (
+              <li key={i}>
+                <span className="mono inc-reads-time">{formatTime(r.at)}</span>
+                <code className="mono inc-reads-tool">{r.tool}</code>
+                <span>{r.message}</span>
+                {r.excerpt && (
+                  <div className="inc-reads-excerpt mono">
+                    <EvidenceMark>{r.excerpt.slice(0, 180)}</EvidenceMark>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : undefined,
+    },
+  ];
+
+  if (hypotheses.length > 0) {
+    threadItems.push({
+      key: 'hypotheses',
+      label: '假设',
+      status: hypotheses.some(h => h.status === 'confirmed') ? 'done' : 'active',
+      summary: `已评估 ${hypotheses.length} 项候选原因`,
+      hypotheses,
+    });
+  }
+
+  threadItems.push({
+    key: 'conclusion',
+    label: '结论',
+    status: hasReport ? 'done' : 'active',
+    summary:
+      incident.report?.summary ||
+      '系统已完成异常观测收敛，暂未生成文字结论，可结合下方现场证据或交给助手深入分析。',
+    detail:
+      proposalEvidence.length > 0 ? (
+        <ul className="inc-quoted-evidence">
+          {proposalEvidence.map((ev, idx) => {
+            const refId = `E${idx + 1}`;
+            return (
+              <li key={`${ev.evidence_id}-${idx}`}>
+                <EvidenceMark>{ev.quote}</EvidenceMark>{' '}
+                <CitationRef id={ev.evidence_id || refId} label={refId} />
+              </li>
+            );
+          })}
+        </ul>
+      ) : undefined,
+  });
+
+  const needsReview = ticket?.status === 'uncertain' || !!errorTrace;
+  const verifyStatus: CaseThreadItem['status'] = needsReview
+    ? 'failed'
+    : incident.status === 'resolved' || ticket?.status === 'succeeded'
+      ? 'done'
+      : ticket?.status === 'failed'
+        ? 'failed'
+        : ticket && ['pending', 'queued', 'running', 'awaiting_metric'].includes(ticket.status)
+          ? 'active'
+          : 'pending';
+
+  function verifySummary() {
+    if (needsReview) return String(errorTrace?.message || '执行结果未确认，请人工核对现场');
+    if (incident?.status === 'resolved' || ticket?.status === 'succeeded') {
+      const at = incident?.resolved_at;
+      return `${ticket?.status === 'succeeded' ? '处置复测通过' : '监控已恢复'}${at ? ' · ' + formatTime(at) : ''}`;
+    }
+    if (!ticket) return '尚未发起自动处置';
+    if (ticket.status === 'awaiting_metric') return '动作已执行，等待原告警指标窗口复测。';
+    if (staleTrace) return String(staleTrace.message || '现场状态指纹已变化，已中止执行');
+    if (rollbackTrace) return summarizeTrace(rollbackTrace);
+    if (retestTrace) return summarizeTrace(retestTrace);
+    const action = MANAGED_ACTIONS[ticket.action] || ticket.action;
+    if (execTrace && ticket.status === 'running') return `已执行 ${action}，等待双次外部复测`;
+    if (ticket.status === 'pending') return `等待审批：${action}${ticket.params.target ? `（${ticket.params.target}）` : ''}`;
+    return managedStateLabel(ticket.status);
+  }
+
+  threadItems.push({
+    key: 'retest',
+    label: '复测',
+    status: verifyStatus,
+    time: incident.resolved_at ? formatTime(incident.resolved_at) : undefined,
+    summary: verifySummary(),
+  });
+
+  const durationText = formatDuration(incident.opened_at, incident.resolved_at || undefined);
+  const approvalTone = !ticket
+    ? 'muted'
+    : ticket.status === 'succeeded'
+      ? 'ok'
+      : ticket.status === 'failed' || ticket.status === 'uncertain' || ticket.action === 'rollback_container'
+        ? 'err'
+        : ticket.status === 'rejected' || ticket.status === 'expired'
+          ? 'muted'
+          : 'warn';
+
+  const commandPreview = ticket
+    ? ticket.params.target
+      ? `${ticket.action} --target ${ticket.params.target}`
+      : ticket.action
+    : '';
 
   return (
-    <div className="page-stack ops-incident-detail">
-      <div className="ops-detail-topbar">
-        <Button icon={<ArrowLeftOutlined />} onClick={onBack}>
+    <div className="inc-detail">
+      {/* 顶部导航行 */}
+      <div className="inc-topbar">
+        <Button type="text" size="small" icon={<ArrowLeftOutlined />} className="inc-back-btn" onClick={onBack}>
           返回告警列表
         </Button>
-        <Space wrap size={8}>
-          {incident.related_threads?.[0] && <Link to={'/aiops/chat/'+incident.related_threads[0]}>回到关联对话</Link>}
-          {incident.case_id && (
-            <Link to={`/issues/${incident.case_id}`}>
-              <Button icon={<FileSearchOutlined />}>查看诊断报告与引用</Button>
+        <div className="inc-topbar-actions">
+          {incident.related_threads?.[0] && (
+            <Link className="inc-text-link" to={'/aiops/chat/' + incident.related_threads[0]}>
+              关联对话
             </Link>
           )}
-          <Button type="primary" ghost icon={<RobotOutlined />} onClick={onAskAssistant}>
-            交给助手深度分析
+          {incident.case_id && (
+            <Link className="inc-text-link" to={`/issues/${incident.case_id}`}>
+              <FileSearchOutlined aria-hidden="true" /> 诊断报告
+            </Link>
+          )}
+          <Button size="small" type="primary" ghost icon={<RobotOutlined />} onClick={onAskAssistant}>
+            交给助手分析
           </Button>
-        </Space>
+        </div>
       </div>
 
-      {/* 顶部工单头部与 5 步闭环流水线 */}
-      <Card className="ops-incident-hero">
-        <div className="ops-incident-hero-head">
-          <div className="ops-incident-title-block">
-            <Space wrap size={8}>
-              <Tag color={incident.severity === 'P0' ? 'red' : 'orange'} className="mono">
-                {incident.severity}
-              </Tag>
-              <h2 className="ops-incident-title">
-                {incident.site_name} · {incident.classification}
-              </h2>
-              <Tag color={managedStateColor(incident.status)}>{managedStateLabel(incident.status)}</Tag>
-              {incident.demo&&<Tag color="cyan">演示数据 · 只读</Tag>}
-              {incident.email_sent && (
-                <Tag icon={<MailOutlined />} color="blue">
-                  已发 SMTP 通知
-                </Tag>
-              )}
-            </Space>
-            <div className="ops-incident-meta mono">
-              <span>工单 ID: {incident.id.slice(0, 12)}</span>
-              {incident.opened_at && <span>触发时间: {formatTime(incident.opened_at)}</span>}
-              {incident.kind && <span>分类通道: {incident.kind}</span>}
-            </div>
+      {/* 告警头部：h2 宋体 + SeverityTag + StatusTag + 元信息 */}
+      <header className="inc-header">
+        <div className="inc-title-row">
+          <h2 className="inc-title">
+            {incident.site_name} · {incident.classification}
+          </h2>
+          <div className="inc-badges">
+            <SeverityTag value={incident.severity} />
+            <StatusTag status={incident.status} label={managedStateLabel(incident.status)} />
+            {incident.demo && <StatusTag status="info" label="演示数据" />}
+            {incident.email_sent && <StatusTag status="info" label="已发邮件通知" />}
           </div>
         </div>
-
-        <div className="ops-pipeline-grid" aria-label="自愈闭环流水线">
-          {pipelineSteps.map(step => (
-            <div key={step.num} className={`ops-pipeline-step is-${step.state}`}>
-              <div className="ops-pipeline-label">
-                <span className="ops-pipeline-num mono">{step.num}</span>
-                <strong>{step.label}</strong>
-              </div>
-              <div className="ops-pipeline-sub mono">{step.sub}</div>
-            </div>
-          ))}
+        <div className="inc-meta">
+          <span>站点：{incident.site_name}</span>
+          {incident.opened_at && <span className="mono">首次发生：{formatTime(incident.opened_at)}</span>}
+          {durationText && (
+            <span className="mono">
+              {incident.status === 'resolved' ? `历时 ${durationText}` : `已持续 ${durationText}`}
+            </span>
+          )}
+          <span className="mono" title={incident.id}>
+            编号 {incident.demo ? incident.id.replace(/^visitor-demo-/, '').replace(/-incident$/, '').toUpperCase() : incident.id.slice(0, 12)}
+          </span>
         </div>
-      </Card>
+      </header>
 
-      {/* 左右双栏主体：左处置证据工作区，右全链路执行时间线 */}
-      <div className="ops-incident-split">
-        <div className="ops-incident-main">
-          {/* 诊断摘要 */}
-          <Card size="small" title={incident.status==='resolved'?(incident.metric==='mem_pct'?'内存水位已回落':'服务已恢复'):'AI 诊断摘要与定性结论'}>
-            {incident.memory_below_since && <p>{formatTime(incident.memory_below_since)} 起，内存样本低于恢复阈值。
-              {incident.status==='resolved'?'已跨过规则观察窗口，内存泄漏的根因仍需结合应用数据核对。':'正在等待后续采样确认。'}</p>}
-            {incident.status==='resolved' ? <>
-              <p>{ticket?.status==='succeeded'?'处置复测通过':'监控已恢复'}{incident.resolved_at && ' · '+formatTime(incident.resolved_at)}</p>
-              {incident.report?.summary && <details><summary>查看此前的 AI 诊断</summary><p>{incident.report.summary}</p></details>}
-              {incident.case_id && <Link to={'/issues/'+incident.case_id}>继续根因复盘</Link>}
-            </> :
-            <p className="ops-diagnosis-text">
-              {incident.report?.summary || '系统已完成异常观测收敛，暂未生成文字诊断报告，可结合下方脱敏证据或交由运维助手分析。'}
-            </p>}
-            {incident.investigation && <>
-              <p>{incident.investigation.reason === 'diagnosis_stalled' ? '研判连续三分钟无进展，已停止。已取得的证据可在此查看。'
-                : incident.investigation.status === 'running' ? '后台正在调查，关闭页面后仍会继续。'
-                : incident.investigation.status === 'failed' ? '本次后台调查未能完成，请查看调查记录。'
-                : !ticket && ['answered','completed'].includes(incident.investigation.status) ? '本次调查未生成可执行的审批方案。' : null}</p>
-              {!ticket && !!incident.report?.missing_info?.length && <p>还需核对　{incident.report.missing_info.join('；')}</p>}
-              {!!incident.investigation.reads.length && <details><summary>查看工具读取记录</summary>
-                {incident.investigation.reads.map((r,i)=><div key={i}><p>{formatTime(r.at)} · {r.tool} · {r.message}</p>
-                  {r.excerpt && <pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{r.excerpt}</pre>}</div>)}</details>}
-            </>}
-          </Card>
-
-          {/* 受控自愈审批卡片 / 手动发起表单 */}
-          {ticket ? (
-            <Card
+      {/* 窄屏置顶待审批提示条：让移动端首屏即可看到待审批动作并直接操作或跳转详情 */}
+      {ticket?.status === 'pending' && (
+        <div className="inc-mobile-approval-bar" role="region" aria-label="快捷审批入口">
+          <div className="inc-mobile-approval-copy">
+            <strong>待审批：{MANAGED_ACTIONS[ticket.action] || ticket.action}</strong>
+            {ticket.params.target && <code className="mono">{ticket.params.target}</code>}
+          </div>
+          <div className="inc-mobile-approval-actions">
+            <Button
+              type="primary"
               size="small"
-              className="ops-approval-card"
-              title={
-                <Space size={8}>
-                  <SafetyCertificateOutlined />
-                  <span>修复审批与防漂移控制</span>
-                </Space>
+              disabled={locked}
+              onClick={() =>
+                modal.confirm({
+                  title: '批准执行此操作？',
+                  content: '执行前系统会重新核对故障和现场版本指纹，若已人工修改将自动拦截。',
+                  okText: '批准执行',
+                  onOk: () => onDecide(ticket, true),
+                })
               }
-              extra={<Tag color={managedStateColor(ticket.status)}>{managedStateLabel(ticket.status)}</Tag>}
             >
-              {ticket.result?.proposal && <div>
-                <p><strong>AI 提案依据</strong>　{ticket.result.proposal.reason}</p>
-                <p>影响　{ticket.action === 'rollback_container' ? '将重建目标容器并切回稳定镜像' : '将重新启动目标容器'}，期间请求可能中断。</p>
-                <p>复测　从站点外部访问 {ticket.result.proposal.path}，并检查目标容器运行状态。</p>
-                <details><summary>查看提案引用的现场证据</summary>{ticket.result.proposal.evidence.map((e,i)=>
-                  <p key={i}>{e.evidence_id} · {e.quote}</p>)}</details>
-              </div>}
-              <div className="ops-approval-grid">
-                <div className="ops-meta-cell">
-                  <span>白名单动作</span>
-                  <strong className="mono">
-                    {MANAGED_ACTIONS[ticket.action] || ticket.action} ({ticket.action})
-                  </strong>
+              批准执行
+            </Button>
+            <a className="inc-mobile-approval-jump" href="#inc-approval-card">
+              查看详情
+            </a>
+          </div>
+        </div>
+      )}
+
+      {/* 主体两栏：左 8/12 案卷主线 + 诊断说明 + 脱敏证据；右 4/12 审批卡片 + 紧凑轨迹 */}
+      <div className="inc-grid">
+        <div className="inc-main">
+          {/* 案卷纵向时间线 */}
+          <section className="inc-section" aria-label="案卷排查时间线">
+            <h3 className="inc-sec-title">排查脉络</h3>
+            <CaseThread items={threadItems} size="full" />
+          </section>
+
+          {/* 补充核对与恢复说明（仅在存在补充信息时显示，避免与上方排查脉络重复） */}
+          {(incident.memory_below_since ||
+            incident.status === 'resolved' ||
+            incident.investigation?.reason === 'diagnosis_stalled' ||
+            incident.investigation?.status === 'running' ||
+            incident.investigation?.status === 'failed' ||
+            (!ticket && ['answered', 'completed'].includes(incident.investigation?.status || '')) ||
+            (!ticket && !!incident.report?.missing_info?.length)) && (
+            <section className="inc-section" aria-label="补充说明与核对要点">
+              <h3 className="inc-sec-title">
+                {incident.status === 'resolved'
+                  ? incident.metric === 'mem_pct'
+                    ? '内存水位已回落'
+                    : '恢复确认'
+                  : '补充核对要点'}
+              </h3>
+              {incident.memory_below_since && (
+                <p className="inc-note-text">
+                  {formatTime(incident.memory_below_since)} 起，内存样本低于恢复阈值。
+                  {incident.status === 'resolved'
+                    ? '已跨过规则观察窗口，内存泄漏的根因仍需结合应用数据核对。'
+                    : '正在等待后续采样确认。'}
+                </p>
+              )}
+              {incident.status === 'resolved' && incident.case_id && (
+                <Link className="inc-text-link" to={'/issues/' + incident.case_id}>
+                  前往问题记录继续复盘 →
+                </Link>
+              )}
+              {incident.investigation && (
+                <div className="inc-investigation-status">
+                  {incident.investigation.reason === 'diagnosis_stalled' && (
+                    <p className="inc-note-text">研判连续三分钟无进展，已停止；已取得的证据见下方。</p>
+                  )}
+                  {incident.investigation.status === 'running' && (
+                    <p className="inc-note-text">后台正在继续调查，离开此页面不会中断。</p>
+                  )}
+                  {incident.investigation.status === 'failed' && (
+                    <p className="inc-note-text">本次后台调查未能完成，请核对下方现场证据。</p>
+                  )}
+                  {!ticket && ['answered', 'completed'].includes(incident.investigation.status) && (
+                    <p className="inc-note-text">本次调查未生成可执行的自动修复提案，建议按结论人工核查。</p>
+                  )}
+                  {!ticket && !!incident.report?.missing_info?.length && (
+                    <p className="inc-note-text">
+                      <strong>还需核对：</strong>
+                      {incident.report.missing_info.join('；')}
+                    </p>
+                  )}
                 </div>
-                <div className="ops-meta-cell">
-                  <span>执行目标</span>
-                  <strong className="mono">
-                    {ticket.params.target || (ticket.params.use_previous ? '恢复上一版 Nginx 配置' : '站点级动作')}
-                  </strong>
-                </div>
-                <div className="ops-meta-cell is-wide">
-                  {incident.metric && <p>复测条件：{incident.metric} · {incident.check_path || '原规则指标窗口'}</p>}
-                  <details><summary>核对审批时的状态指纹</summary>
-                  <Typography.Text code copyable className="assistant-state-hash">
-                    {ticket.expected_state_hash}
-                  </Typography.Text></details>
-                </div>
-                <div className="ops-meta-cell">
-                  <span>令牌有效期</span>
-                  <strong className="mono">{ticket.expires_at ? formatTime(ticket.expires_at) : '—'}</strong>
-                </div>
-                <div className="ops-meta-cell">
-                  <span>审批人</span>
-                  <strong className="mono">{ticket.decided_by || (ticket.status==='pending'?'等待租户确认':'—')}</strong>
+              )}
+            </section>
+          )}
+
+          {/* 现场脱敏证据：只读沙箱隔离，高亮关键日志行 */}
+          <section className="inc-section" aria-label="现场脱敏证据">
+            <div className="inc-sec-head">
+              <h3 className="inc-sec-title">现场脱敏证据</h3>
+              <span className="inc-sandbox-tag mono">只读隔离 · 出口已脱敏</span>
+            </div>
+            {incident.evidence?.length ? (
+              <div className="inc-evidence-stack">
+                {incident.evidence.map(item => {
+                  const lines = item.text.split(/\r?\n/);
+                  return (
+                    <div key={item.id} className="inc-sandbox" data-evidence-id={item.id}>
+                      <div className="inc-sandbox-head">
+                        <strong>{item.label}</strong>
+                        <span className="mono inc-sandbox-meta">{lines.length} 行</span>
+                      </div>
+                      <div className="inc-sandbox-code mono">
+                        {lines.map((line, i) => {
+                          const hit = DANGER_LINE_RE.test(line);
+                          return (
+                            <div key={i} className={`inc-sandbox-line${hit ? ' is-hit' : ''}`}>
+                              <span className="inc-sandbox-ln">{i + 1}</span>
+                              <span className="inc-sandbox-text">
+                                {hit ? <EvidenceMark>{line || ' '}</EvidenceMark> : line || ' '}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="该告警暂无附带日志证据切片" />
+            )}
+          </section>
+        </div>
+
+        {/* 右栏 4/12：审批卡片 + 紧凑执行记录 */}
+        <aside className="inc-side" id="inc-approval-card">
+          {ticket ? (
+            <section className={`approval-card is-${approvalTone}`} aria-label="修复审批与防漂移控制">
+              <div className="approval-card-head">
+                <div className="approval-card-title-group">
+                  <strong className="approval-card-title">操作审批</strong>
+                  <StatusTag
+                    status={ticket.status === 'succeeded' ? 'healthy' : ticket.status}
+                    label={managedStateLabel(ticket.status)}
+                  />
                 </div>
               </div>
+
+              {ticket.result?.proposal && (
+                <div className="inc-proposal-summary">
+                  <p className="approval-card-reason">
+                    <strong>依据：</strong>
+                    {ticket.result.proposal.reason}
+                  </p>
+                  <p className="approval-card-reason">
+                    <strong>影响：</strong>
+                    {ticket.action === 'rollback_container'
+                      ? '将重建目标容器并切回稳定镜像'
+                      : '将重新启动目标容器'}
+                    ，期间请求可能短暂中断。
+                  </p>
+                  <p className="approval-card-reason">
+                    <strong>复测：</strong>外部访问 <code className="mono">{ticket.result.proposal.path}</code>{' '}
+                    并核验容器状态。
+                  </p>
+                </div>
+              )}
+
+              <div className="approval-card-cmd">
+                <code className="mono">{commandPreview}</code>
+              </div>
+
+              <dl className="inc-approval-kv">
+                <div>
+                  <dt>操作动作</dt>
+                  <dd>{MANAGED_ACTIONS[ticket.action] || ticket.action}</dd>
+                </div>
+                <div>
+                  <dt>执行目标</dt>
+                  <dd className="mono">
+                    {ticket.params.target || (ticket.params.use_previous ? '恢复上一版 Nginx 配置' : '站点级动作')}
+                  </dd>
+                </div>
+                <div>
+                  <dt>审批人</dt>
+                  <dd>{ticket.decided_by || (ticket.status === 'pending' ? '等待确认' : '—')}</dd>
+                </div>
+                <div>
+                  <dt>有效期至</dt>
+                  <dd className="mono">{ticket.expires_at ? formatTime(ticket.expires_at) : '—'}</dd>
+                </div>
+              </dl>
+
+              {incident.metric && (
+                <p className="inc-approval-cond">
+                  复测条件：{incident.metric} · {incident.check_path || '原规则指标窗口'}
+                </p>
+              )}
+
+              <details className="inc-hash-fold">
+                <summary>核对审批时的状态指纹</summary>
+                <Typography.Text code copyable className="inc-hash-text mono">
+                  {ticket.expected_state_hash}
+                </Typography.Text>
+              </details>
 
               {ticket.status === 'pending' && (
-                <div className="ops-approval-actions">
-                  <Button
-                    type="primary"
-                    disabled={locked}
-                    onClick={() =>
-                      modal.confirm({
-                        title: '批准此修复动作？',
-                        content: '执行前系统会重新核对故障和现场版本（expected_state_hash），若已人工修改将自动拦截。',
-                        okText: '确认批准',
-                        onOk: () => onDecide(ticket, true),
-                      })
-                    }
-                  >
-                    批准修复
-                  </Button>
-                  <Button disabled={readOnly} onClick={() => void onDecide(ticket, false)}>
-                    拒绝
-                  </Button>
-                  <span className="muted">批准后签发 10 分钟单次 HMAC 令牌并下发 Node Agent</span>
+                <div className="inc-approval-actions">
+                  {guard.global_readonly && (
+                    <div className="approval-card-locked">全局只读已开启，远程变更暂时锁定。</div>
+                  )}
+                  <Space wrap size={8}>
+                    <Button
+                      type="primary"
+                      size="small"
+                      disabled={locked}
+                      onClick={() =>
+                        modal.confirm({
+                          title: '批准执行此操作？',
+                          content: '执行前系统会重新核对故障和现场版本指纹，若已人工修改将自动拦截。',
+                          okText: '批准执行',
+                          onOk: () => onDecide(ticket, true),
+                        })
+                      }
+                    >
+                      批准执行
+                    </Button>
+                    <Button size="small" disabled={readOnly} onClick={() => void onDecide(ticket, false)}>
+                      拒绝
+                    </Button>
+                  </Space>
+                  <span className="inc-approval-hint">批准后签发单次短期令牌并下发执行</span>
                 </div>
               )}
 
@@ -521,65 +685,32 @@ export default function ManagedIncidentDetail({
                 <Alert
                   type="warning"
                   showIcon
-                  style={{ marginTop: 12 }}
-                  title="安全拦截：检测到现场环境已变化，已中止写操作"
+                  title="现场状态已变化，已中止写操作"
                   description={
-                    <div className="mono ops-drift-box">
-                      <div>expected_state_hash: {ticket.expected_state_hash}</div>
+                    <div className="mono inc-drift-box">
+                      <div>预期指纹：{ticket.expected_state_hash}</div>
                       {typeof precheckTrace?.state_hash === 'string' && (
-                        <div>current_state_hash:  {precheckTrace.state_hash} (MISMATCH)</div>
+                        <div>当前指纹：{precheckTrace.state_hash}</div>
                       )}
                     </div>
                   }
                 />
               )}
-
-              {stepperRows.length > 0 && (
-                <div className="ops-stepper-box">
-                  <div className="ops-stepper-title mono">受控自愈执行流水线</div>
-                  <div className="ops-stepper-list">
-                    {stepperRows.map((row, idx) => (
-                      <div key={idx} className={`ops-stepper-item is-${row.status}`}>
-                        <span className="ops-stepper-icon">
-                          {row.status === 'done' ? (
-                            <CheckCircleOutlined />
-                          ) : row.status === 'active' ? (
-                            <LoadingOutlined />
-                          ) : row.status === 'warn' ? (
-                            <ExclamationCircleOutlined />
-                          ) : row.status === 'err' ? (
-                            <CloseCircleOutlined />
-                          ) : (
-                            <ClockCircleOutlined />
-                          )}
-                        </span>
-                        <div className="ops-stepper-body">
-                          <strong>
-                            {idx + 1}. {row.title}
-                          </strong>
-                          <div className="mono muted">{row.detail}</div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </Card>
+            </section>
           ) : (
             ['application', 'rule'].includes(incident.kind ?? '') &&
             incident.status === 'open' && (
-              <Card size="small" title="手动发起白名单自愈审批">
+              <section className="approval-card is-muted" aria-label="手动发起审批">
+                <strong className="approval-card-title">手动发起白名单操作</strong>
                 <Form
                   form={proposalForm}
                   disabled={locked}
-                  layout="inline"
+                  layout="vertical"
                   initialValues={{ action: 'restart_container' }}
                   onFinish={values => void onPropose(values)}
-                  style={{ rowGap: 10 }}
                 >
-                  <Form.Item name="action" rules={[{ required: true }]}>
+                  <Form.Item name="action" label="白名单动作" rules={[{ required: true }]}>
                     <Select
-                      style={{ minWidth: 220 }}
                       options={Object.entries(MANAGED_ACTIONS).map(([value, label]) => ({
                         value,
                         label: `${label} (${value})`,
@@ -591,107 +722,58 @@ export default function ManagedIncidentDetail({
                       const act = getFieldValue('action');
                       if (act !== 'restart_container' && act !== 'rollback_container') return null;
                       return (
-                        <Form.Item name="target" rules={[{ required: true, message: '请选择目标容器' }]}>
+                        <Form.Item name="target" label="目标容器" rules={[{ required: true, message: '请选择目标容器' }]}>
                           <Select
                             placeholder="选择目标容器"
-                            style={{ minWidth: 180 }}
                             options={containers.map(c => ({ value: c.name, label: `${c.name} (${c.status})` }))}
                           />
                         </Form.Item>
                       );
                     }}
                   </Form.Item>
-                  <Form.Item>
-                    <Button type="primary" htmlType="submit" loading={proposing}>
-                      生成审批单
-                    </Button>
-                  </Form.Item>
+                  <Button type="primary" size="small" htmlType="submit" loading={proposing}>
+                    生成审批单
+                  </Button>
                 </Form>
-              </Card>
+              </section>
             )
           )}
 
-          {/* 脱敏证据隔离查看盒 */}
-          <Card
-            size="small"
-            title={
-              <Space size={8}>
-                <CodeOutlined />
-                <span>现场脱敏证据（只读沙箱隔离）</span>
-              </Space>
-            }
-            extra={
-              <Tag icon={<SafetyCertificateOutlined />} color="cyan">
-                &lt;untrusted_log_data&gt;
-              </Tag>
-            }
-          >
-            {incident.evidence?.length ? (
-              <div className="ops-evidence-stack">
-                {incident.evidence.map(item => {
-                  const lines = item.text.split(/\r?\n/);
-                  return (
-                    <div key={item.id} className="ops-sandbox-box">
-                      <div className="ops-sandbox-head">
-                        <strong>{item.label}</strong>
-                        <span className="mono muted">{lines.length} 行 · 出口已脱敏</span>
+          {/* 紧凑执行记录列表（非卡片墙） */}
+          <section className="inc-trace-sec" aria-label="执行与观测记录">
+            <div className="inc-sec-head">
+              <h3 className="inc-sec-title">执行记录</h3>
+              <span className="mono inc-sandbox-meta">{timeline.length} 条</span>
+            </div>
+            <ul className="inc-trace-list">
+              {timeline.map(ev => {
+                const isOpen = !!expandedKeys[ev.key];
+                return (
+                  <li key={ev.key} className="inc-trace-item">
+                    <button
+                      type="button"
+                      className={`inc-trace-row${isOpen ? ' is-open' : ''}`}
+                      aria-expanded={isOpen}
+                      onClick={() => setExpandedKeys(prev => ({ ...prev, [ev.key]: !prev[ev.key] }))}
+                    >
+                      <span className={`inc-trace-dot is-${ev.tone}`} aria-hidden="true" />
+                      <div className="inc-trace-content">
+                        <div className="inc-trace-head">
+                          <span className="inc-trace-title">{ev.title}</span>
+                          {ev.at && <time className="inc-trace-time mono">{formatTime(ev.at)}</time>}
+                        </div>
+                        <div className="inc-trace-summary">{ev.summary}</div>
                       </div>
-                      <div className="ops-sandbox-code mono">
-                        {lines.map((line, i) => (
-                          <div key={i} className={`ops-sandbox-line ${DANGER_LINE_RE.test(line) ? 'is-danger' : ''}`}>
-                            <span className="ops-sandbox-ln">{i + 1}</span>
-                            <code>{line || ' '}</code>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="该告警暂无附带日志证据切片" />
-            )}
-          </Card>
-        </div>
-
-        {/* 右栏：全链路事件与 Trace 时间线 */}
-        <Card
-          size="small"
-          className="ops-trace-panel"
-          title="全链路执行与观测时间线"
-          extra={<Tag className="mono">{timeline.length} events</Tag>}
-        >
-          <div className="ops-trace-list">
-            {timeline.map(ev => {
-              const isOpen = !!expandedKeys[ev.key];
-              return (
-                <div key={ev.key} className="ops-trace-row">
-                  <span className={`ops-trace-dot is-${ev.tone}`} aria-hidden="true" />
-                  <button
-                    type="button"
-                    className={`ops-trace-card ${isOpen ? 'is-open' : ''}`}
-                    onClick={() => setExpandedKeys(prev => ({ ...prev, [ev.key]: !prev[ev.key] }))}
-                  >
-                    <div className="ops-trace-head">
-                      <Space size={6} wrap>
-                        <span className="mono muted">#{ev.seq}</span>
-                        <Tag className="mono" color={ev.tone === 'err' ? 'red' : ev.tone === 'warn' ? 'orange' : ev.tone === 'ok' ? 'green' : 'blue'}>
-                          {ev.kind}
-                        </Tag>
-                      </Space>
-                      {ev.at && <span className="mono muted">{formatTime(ev.at)}</span>}
-                    </div>
-                    <div className="ops-trace-title">{ev.title}</div>
-                    <div className="ops-trace-summary">{ev.summary}</div>
+                    </button>
                     {isOpen && ev.payload !== undefined && (
-                      <pre className="ops-trace-json">{JSON.stringify(ev.payload, null, 2)}</pre>
+                      <pre className="inc-trace-json mono">{JSON.stringify(ev.payload, null, 2)}</pre>
                     )}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </Card>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        </aside>
       </div>
     </div>
   );

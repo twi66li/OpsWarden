@@ -28,6 +28,7 @@ export interface ChatMessage {
   meta?: {
     run_id?: string;
     managed_site_id?: string;
+    allow_actions?: boolean;
     incident_id?:string;
     incident_snapshot?:boolean;
     citations?: string[];
@@ -99,7 +100,8 @@ export interface KnowledgeDoc { id: string; title: string; source: string; chunk
 export interface Version {
   id: string; version_id: string; doc_id: string; number: number; filename: string; content_hash: string;
   parser: string; status: string; progress: number; error: string; warnings: string[]; active: boolean;
-  index_config: { chunk_count?: number }; pages?: {page: number | null; text: string}[]; chunks?: Hit[];
+  index_config: { chunk_count?: number; demo?: boolean }; pages?: {page: number | null; text: string}[]; chunks?: Hit[];
+  has_original_file?: boolean;
 }
 export interface Ticket { id: string; title: string; severity: string; status: string; description?: string; created_at: string }
 export interface Remediation {

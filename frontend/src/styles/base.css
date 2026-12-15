@@ -1,0 +1,238 @@
+/* 基础重置、字体角色与全局可读性规则（方案第 3.3～3.4 节） */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+:root {
+  font-size: 14px;
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-synthesis: none;
+  color: var(--ink);
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  caret-color: var(--accent);
+}
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--rule-strong) transparent;
+}
+
+button,
+a,
+[role="button"] {
+  touch-action: manipulation;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+h2,
+h3,
+h4,
+p {
+  margin-top: 0;
+}
+
+p {
+  line-height: 1.7;
+}
+
+pre {
+  max-height: 450px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.ant-drawer-body,
+.ant-modal-body,
+.command-results {
+  overscroll-behavior: contain;
+}
+
+small,
+.muted {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.page-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  width: 100%;
+  max-width: 1600px;
+  margin: 0 auto;
+}
+
+.section-gap {
+  margin-top: var(--space-4);
+}
+
+.section-bottom {
+  margin-bottom: var(--space-4);
+}
+
+.preserve-wrap {
+  white-space: pre-wrap;
+}
+
+.page-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 220px;
+  padding: var(--space-6);
+}
+
+.form-field {
+  margin: var(--space-4) 0;
+}
+
+.form-field label {
+  display: block;
+  margin-bottom: var(--space-2);
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.form-field input[type="file"] {
+  width: 100%;
+  padding: var(--space-3);
+  border: 1px dashed var(--rule-strong);
+  border-radius: var(--r-control);
+  background: var(--paper-2);
+}
+
+@media (max-width: 680px) {
+  .page-stack {
+    gap: var(--space-3);
+  }
+}
+
+code,
+pre,
+kbd,
+.mono {
+  font-family: var(--font-mono);
+}
+
+/* 宋体仅用于 >= 20px 的标题角色 */
+.type-display {
+  font-family: var(--font-serif);
+  font-weight: 600;
+  font-size: 34px;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+}
+
+.type-h1 {
+  font-family: var(--font-serif);
+  font-weight: 600;
+  font-size: 26px;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+}
+
+.type-h2 {
+  font-family: var(--font-serif);
+  font-weight: 600;
+  font-size: 20px;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+}
+
+.type-h3 {
+  font-family: var(--font-sans);
+  font-weight: 600;
+  font-size: 16px;
+  line-height: 1.45;
+}
+
+.type-body-lg {
+  font-family: var(--font-sans);
+  font-weight: 400;
+  font-size: 16px;
+  line-height: 1.75;
+}
+
+.type-body {
+  font-family: var(--font-sans);
+  font-weight: 400;
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.type-small {
+  font-family: var(--font-sans);
+  font-weight: 400;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.type-caption {
+  font-family: var(--font-sans);
+  font-weight: 400;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.reading-prose {
+  max-width: 72ch;
+}
+
+/* 阶段 1 起让页面主标题统一落实为 26px 宋体 600，避免旧样式压小到 19px 失去宋体笔锋 */
+h1 {
+  font-family: var(--font-serif);
+  font-weight: 600;
+  font-size: 26px;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto;
+    /* 系统开启减少动态效果时，强制覆盖组件内联或局部声明的过渡与动画 */
+    transition: none !important;
+    /* 同上：强制关闭所有关键帧动画（含证据高亮划出动效） */
+    animation: none !important;
+  }
+}

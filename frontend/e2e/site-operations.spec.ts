@@ -67,8 +67,8 @@ test('Docker 业务路由告警、审批复测和定时备份恢复', async ({pa
     expect(snapshot.rule.path).toBe('/orders');
     expect(snapshot.logs.some((log: {lines: {text: string}[]}) => log.lines.some(line => line.text.includes('/orders')))).toBeTruthy();
     await page.goto('/managed?incident=' + incidentId);
-    await page.getByRole('button', {name: '批准修复', exact: true}).click();
-    await page.getByRole('button', {name: '确认批准', exact: true}).click();
+    await page.getByRole('button', {name: '批准执行', exact: true}).click();
+    await page.getByRole('dialog').getByRole('button', {name: '批准执行', exact: true}).click();
     await expect(page.getByText('复测通过', {exact: true})).toBeVisible({timeout: 65_000});
     expect((await request.get(orderUrl)).status()).toBe(200);
     const detail = await (await request.get('/api/managed/incidents/' + incidentId, {headers})).json();

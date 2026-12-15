@@ -3,9 +3,9 @@ import {
   Alert,
   App,
   Button,
-  Card,
   Checkbox,
   Descriptions,
+  Dropdown,
   Empty,
   Input,
   Modal,
@@ -21,10 +21,10 @@ import {
 import {
   ApiOutlined,
   CloudServerOutlined,
-  CodeOutlined,
-  DeploymentUnitOutlined,
   ExperimentOutlined,
   FileTextOutlined,
+  MoreOutlined,
+  PlusOutlined,
   RobotOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -39,14 +39,29 @@ import SiteDependencies, { siteEnvironments } from './SiteDependencies';
 import SiteEditor from './SiteEditor';
 import { SiteTopologyGraph, SlowRoutesBarList } from './SiteTopologyView';
 import StatusTag, { SeverityTag } from './StatusTag';
-import {
-  MANAGED_API,
-  type ManagedNode,
-  type ManagedTopology,
-} from './managedTypes';
+import PageHeader from './ui/PageHeader';
+import StatusStrip, { probesToStripSlots } from './ui/StatusStrip';
+import { MANAGED_API, type ManagedNode, type ManagedTopology } from './managedTypes';
 
 type Detail = Site & { documents: KnowledgeDoc[]; cases: PersonalCase[] };
 const tabKeys = ['monitor', 'replay', 'issues', 'config', 'manuals', 'history'];
+
+function siteStatusInfo(site: Site): { status: string; label: string; points: ProbePoint[] } {
+  const points = [...(site.probe_history || []), ...(site.http_monitor?.probe_history || [])].slice(-24);
+  const latest = site.http_monitor?.last_result || points.at(-1) || site.health_check;
+  const timedOut = Boolean(latest && 'timed_out' in latest && latest.timed_out);
+  const elapsed = latest && 'elapsed_ms' in latest ? latest.elapsed_ms : undefined;
+  if (latest?.state === 'abnormal' || timedOut || (latest?.http_status && latest.http_status >= 500)) {
+    return { status: 'err', label: '故障', points };
+  }
+  if ((site.open_count || 0) > 0 || (typeof elapsed === 'number' && elapsed >= 1000)) {
+    return { status: 'warn', label: '待处理', points };
+  }
+  if (latest?.state === 'normal') {
+    return { status: 'healthy', label: '正常', points };
+  }
+  return { status: 'info', label: '待采样', points };
+}
 
 export default function Websites({
   assist,
@@ -64,17 +79,32 @@ export default function Websites({
   knowledge: () => void;
 }) {
   const guest = !!savedAuth()?.is_guest;
-  const { message } = App.useApp(), navigate = useNavigate(), [params, setParams] = useSearchParams();
-  const [sites, setSites] = useState<Site[]>([]), [detail, setDetail] = useState<Detail | null>(null);
-  const [node, setNode] = useState<ManagedNode>(), [topology, setTopology] = useState<ManagedTopology['data']>();
+  const { message } = App.useApp();
+  const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  const [sites, setSites] = useState<Site[]>([]);
+  const [detail, setDetail] = useState<Detail | null>(null);
+  const [node, setNode] = useState<ManagedNode>();
+  const [topology, setTopology] = useState<ManagedTopology['data']>();
   const [topologyUpdatedAt, setTopologyUpdatedAt] = useState<string>();
-  const [editing, setEditing] = useState<Site | undefined>(), [editor, setEditor] = useState(false), [busy, setBusy] = useState(false);
-  const [loading, setLoading] = useState(false), [loadError, setLoadError] = useState('');
-  const [page, setPage] = useState(1), [total, setTotal] = useState(0), [search, setSearch] = useState('');
-  const [environment, setEnvironment] = useState<string>(), [group, setGroup] = useState(''), [owner, setOwner] = useState('');
-  const [deleting, setDeleting] = useState<Site | null>(null), [deleteRecords, setDeleteRecords] = useState(false);
+  const [editing, setEditing] = useState<Site | undefined>();
+  const [editor, setEditor] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [search, setSearch] = useState('');
+  const [environment, setEnvironment] = useState<string>();
+  const [group, setGroup] = useState('');
+  const [owner, setOwner] = useState('');
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const activeFilterCount = Number(Boolean(environment)) + Number(Boolean(group.trim())) + Number(Boolean(owner.trim()));
+  const [deleting, setDeleting] = useState<Site | null>(null);
+  const [deleteRecords, setDeleteRecords] = useState(false);
   const [freshToken, setFreshToken] = useState<{ siteId: string; token: string; endpoint: string } | null>(null);
-  const currentId = useRef(initialId), request = useRef(0);
+  const currentId = useRef(initialId);
+  const request = useRef(0);
   currentId.current = initialId;
   const rawTab = params.get('tab') || 'monitor';
   const normalizedTab = rawTab === 'overview' ? 'monitor' : rawTab;
@@ -97,16 +127,19 @@ export default function Websites({
     if (!guest && !initialId && params.get('create') === '1') {
       setEditing(undefined);
       setEditor(true);
-      setParams(previous => {
-        const next = new URLSearchParams(previous);
-        next.delete('create');
-        return next;
-      }, { replace: true });
+      setParams(
+        previous => {
+          const next = new URLSearchParams(previous);
+          next.delete('create');
+          return next;
+        },
+        { replace: true },
+      );
     }
   }, [params, guest, initialId, setParams]);
 
   const refresh = useCallback(async () => {
-    const query = new URLSearchParams({ page: String(page), page_size: '6', q: search });
+    const query = new URLSearchParams({ page: String(page), page_size: '10', q: search });
     if (environment) query.set('environment', environment);
     if (group) query.set('group', group);
     if (owner) query.set('owner', owner);
@@ -115,30 +148,33 @@ export default function Websites({
     setTotal(r.total);
   }, [page, search, environment, group, owner]);
 
-  const loadSite = useCallback(async (id: string) => {
-    if (currentId.current !== id) return;
-    const sequence = ++request.current;
-    setLoading(true);
-    setLoadError('');
-    try {
-      const [result, agentData, topoData] = await Promise.all([
-        api<Detail>(`/api/support/sites/${id}`),
-        api<ManagedNode>(`${MANAGED_API}/sites/${id}/agent`).catch(() => undefined),
-        api<ManagedTopology>(`${MANAGED_API}/sites/${id}/topology`).catch(() => ({} as ManagedTopology)),
-      ]);
-      if (request.current === sequence && currentId.current === id) {
-        setDetail(result);
-        setNode(agentData);
-        setTopology(topoData?.data);
-        setTopologyUpdatedAt(topoData?.updated_at);
-        onTitle?.(result.id, result.name);
+  const loadSite = useCallback(
+    async (id: string) => {
+      if (currentId.current !== id) return;
+      const sequence = ++request.current;
+      setLoading(true);
+      setLoadError('');
+      try {
+        const [result, agentData, topoData] = await Promise.all([
+          api<Detail>(`/api/support/sites/${id}`),
+          api<ManagedNode>(`${MANAGED_API}/sites/${id}/agent`).catch(() => undefined),
+          api<ManagedTopology>(`${MANAGED_API}/sites/${id}/topology`).catch(() => ({}) as ManagedTopology),
+        ]);
+        if (request.current === sequence && currentId.current === id) {
+          setDetail(result);
+          setNode(agentData);
+          setTopology(topoData?.data);
+          setTopologyUpdatedAt(topoData?.updated_at);
+          onTitle?.(result.id, result.name);
+        }
+      } catch (error) {
+        if (request.current === sequence && currentId.current === id) setLoadError((error as Error).message);
+      } finally {
+        if (request.current === sequence && currentId.current === id) setLoading(false);
       }
-    } catch (error) {
-      if (request.current === sequence && currentId.current === id) setLoadError((error as Error).message);
-    } finally {
-      if (request.current === sequence && currentId.current === id) setLoading(false);
-    }
-  }, [onTitle]);
+    },
+    [onTitle],
+  );
 
   useEffect(() => {
     const timer = setTimeout(() => refresh().catch(e => message.error(e.message)), 200);
@@ -256,176 +292,362 @@ export default function Websites({
   }, [probePoints]);
   const slowRoutes = topology?.http?.slow_routes || [];
 
+  const hasFilters = Boolean(search || environment || group || owner);
+  const sitesWithIssue = sites.filter(s => (s.open_count || 0) > 0 || siteStatusInfo(s).status !== 'healthy').length;
+  const listSummary = guest
+    ? '示例站点的运行记录，可查看指标趋势、架构拓扑与排查记录。'
+    : total > 0
+      ? `${total} 个站点${sitesWithIssue > 0 ? `，其中 ${sitesWithIssue} 个需关注或有待处理问题。` : '，目前均运行平稳。'}`
+      : hasFilters
+        ? '当前筛选条件下没有匹配的网站。'
+        : '尚未添加网站，登记后可开始巡检与排查。';
+
   return (
-    <div className="page-stack websites-page">
+    <div className="page-stack sites-page">
       {!initialId ? (
         <>
-          <div className="page-title">
-            <div>
-              <h2>
-                纳管站点 <InfoTip label="网站运行状态说明">网站运行状态以实时 Agent 心跳、外部探针或实测回放样本为准。</InfoTip>
-              </h2>
-              <p>{guest ? '三个网站的模拟业务记录，可查看故障当时的指标、排查对话与审批结果。' : '管理已纳管的业务网站、资源曲线、架构拓扑与关联排障资料'}</p>
-            </div>
-            {!guest && (
-              <Button
-                type="primary"
-                onClick={() => {
-                  setEditing(undefined);
-                  setEditor(true);
+          <PageHeader
+            title="纳管站点"
+            description={
+              <span className="sites-heading-inline">
+                {listSummary}
+                <InfoTip label="网站运行状态说明">
+                  网站运行状态以实时 Agent 心跳、外部探针或实测回放样本为准。
+                </InfoTip>
+              </span>
+            }
+            actions={
+              !guest ? (
+                <Button
+                  type="primary"
+                  icon={<PlusOutlined />}
+                  onClick={() => {
+                    setEditing(undefined);
+                    setEditor(true);
+                  }}
+                >
+                  添加网站
+                </Button>
+              ) : undefined
+            }
+          />
+
+          <div className={`sites-filter-bar${mobileFiltersOpen ? ' is-open' : ''}`}>
+            <div className="sites-filter-primary">
+              <Input.Search
+                aria-label="搜索网站"
+                placeholder="搜索网站或环境"
+                onSearch={v => {
+                  setSearch(v);
+                  setPage(1);
                 }}
+                allowClear
+              />
+              <Button
+                className="sites-filter-toggle"
+                aria-expanded={mobileFiltersOpen}
+                onClick={() => setMobileFiltersOpen(prev => !prev)}
               >
-                添加网站
+                筛选{activeFilterCount > 0 ? `（${activeFilterCount}）` : ''}
               </Button>
-            )}
+            </div>
+            <div className="sites-filter-extra">
+              <Select
+                aria-label="按运行环境筛选网站"
+                allowClear
+                placeholder="全部环境"
+                value={environment}
+                onChange={value => {
+                  setEnvironment(value);
+                  setPage(1);
+                }}
+                options={Object.entries(siteEnvironments).map(([value, label]) => ({ value, label }))}
+              />
+              <Input
+                aria-label="按业务分组筛选网站"
+                placeholder="业务分组"
+                allowClear
+                value={group}
+                onChange={e => {
+                  setGroup(e.target.value);
+                  setPage(1);
+                }}
+              />
+              <Input
+                aria-label="按负责人筛选网站"
+                placeholder="负责人"
+                allowClear
+                value={owner}
+                onChange={e => {
+                  setOwner(e.target.value);
+                  setPage(1);
+                }}
+              />
+            </div>
           </div>
-          <div className="site-filters">
-            <Input.Search aria-label="搜索网站" placeholder="搜索网站或环境" onSearch={v => { setSearch(v); setPage(1); }} allowClear />
-            <Select
-              aria-label="按运行环境筛选网站"
-              allowClear
-              placeholder="全部环境"
-              value={environment}
-              onChange={value => { setEnvironment(value); setPage(1); }}
-              options={Object.entries(siteEnvironments).map(([value, label]) => ({ value, label }))}
-            />
-            <Input aria-label="按业务分组筛选网站" placeholder="业务分组" allowClear value={group} onChange={e => { setGroup(e.target.value); setPage(1); }} />
-            <Input aria-label="按负责人筛选网站" placeholder="负责人" allowClear value={owner} onChange={e => { setOwner(e.target.value); setPage(1); }} />
-          </div>
-          {!sites.length && (
-            <Card>
-              <Empty description="还没有符合条件的网站">
-                {!guest && (
-                  <Button onClick={() => { setEditing(undefined); setEditor(true); }}>
-                    添加我的网站
+
+          {!sites.length ? (
+            <div className="sites-empty">
+              <Empty description={hasFilters ? '还没有符合条件的网站' : '尚未登记网站，添加后可开启定时巡检与故障排查'}>
+                {hasFilters ? (
+                  <Button
+                    onClick={() => {
+                      setSearch('');
+                      setEnvironment(undefined);
+                      setGroup('');
+                      setOwner('');
+                      setPage(1);
+                    }}
+                  >
+                    重置筛选
                   </Button>
+                ) : (
+                  !guest && (
+                    <Button
+                      type="primary"
+                      onClick={() => {
+                        setEditing(undefined);
+                        setEditor(true);
+                      }}
+                    >
+                      添加网站
+                    </Button>
+                  )
                 )}
               </Empty>
-            </Card>
+            </div>
+          ) : (
+            <div className="sites-table-wrap" role="region" aria-label="纳管站点列表">
+              <div className="sites-list-head" aria-hidden="true">
+                <span>站点</span>
+                <span>技术栈</span>
+                <span>最近 24 小时</span>
+                <span>问题</span>
+                <span className="sites-col-actions">操作</span>
+              </div>
+              <ul className="sites-list">
+                {sites.map(s => {
+                  const info = siteStatusInfo(s);
+                  const stack = [s.framework, s.deployment, s.database].filter(Boolean).join(' · ');
+                  const subtitle = s.url || [s.group, s.owner].filter(Boolean).join(' · ') || '未填写网址';
+                  const moreMenuItems = guest
+                    ? []
+                    : [
+                        {
+                          key: 'edit',
+                          label: '编辑网站',
+                          onClick: () => {
+                            setEditing(s);
+                            setEditor(true);
+                          },
+                        },
+                        { type: 'divider' as const },
+                        {
+                          key: 'delete',
+                          label: '删除网站',
+                          danger: true,
+                          disabled: busy,
+                          onClick: () => {
+                            setDeleting(s);
+                            setDeleteRecords(false);
+                          },
+                        },
+                      ];
+
+                  return (
+                    <li key={s.id} className="site-row">
+                      <div className="site-col-main">
+                        <div className="site-row-title-line">
+                          <button type="button" className="site-row-name" onClick={() => openSite(s.id)}>
+                            {s.name}
+                          </button>
+                          {s.environment && s.environment !== 'unknown' && (
+                            <span className="site-env-caption">
+                              {siteEnvironments[s.environment] || s.environment}
+                            </span>
+                          )}
+                        </div>
+                        <span className="site-row-sub mono">{subtitle}</span>
+                      </div>
+
+                      <div className="site-col-stack">
+                        <span>{stack || '环境信息待补充'}</span>
+                      </div>
+
+                      <div className="site-col-strip">
+                        <StatusStrip slots={probesToStripSlots(info.points)} ariaLabel={`${s.name} 最近 24 小时状态`} />
+                        <StatusTag status={info.status} label={info.label} />
+                      </div>
+
+                      <div className="site-col-issues mono">
+                        <span className="site-mobile-label">未处理问题</span>
+                        <span className={s.open_count ? 'site-open-count' : ''}>{s.open_count || 0}</span>
+                        <span className="muted">/{s.problem_count || 0}</span>
+                      </div>
+
+                      <div className="site-col-actions">
+                        <button type="button" className="site-action-link" onClick={() => openSite(s.id)}>
+                          监控
+                        </button>
+                        {!guest && (
+                          <>
+                            <span className="site-action-sep" aria-hidden="true">
+                              ·
+                            </span>
+                            <button
+                              type="button"
+                              className="site-action-link"
+                              onClick={() => assist({ siteId: s.id, workflow: 'diagnose' })}
+                            >
+                              排查
+                            </button>
+                            <span className="site-action-sep" aria-hidden="true">
+                              ·
+                            </span>
+                            <Dropdown menu={{ items: moreMenuItems }} trigger={['click']}>
+                              <button
+                                type="button"
+                                className="site-action-more"
+                                aria-label={`更多操作：${s.name}`}
+                              >
+                                <MoreOutlined />
+                              </button>
+                            </Dropdown>
+                          </>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
           )}
-          <div className="home-cards">
-            {sites.map(s => (
-              <Card key={s.id} title={s.name} extra={<Tag>{siteEnvironments[s.environment || 'unknown'] || '未分类'}</Tag>}>
-                <div className="ops-website-meta">
-                  {s.group && <span>分组：{s.group}</span>}
-                  {s.owner && <span>负责人：{s.owner}</span>}
-                  {!s.group && !s.owner && <span>未填写分组与负责人</span>}
-                </div>
-                <p className="ops-website-stack">{[s.framework, s.deployment, s.database].filter(Boolean).join(' · ') || '环境信息尚未填写'}</p>
-                <div className="ops-website-stats">
-                  <span><strong>{s.problem_count || 0}</strong> 个问题</span>
-                  <span className={s.open_count ? 'is-warn' : ''}><strong>{s.open_count || 0}</strong> 待处理</span>
-                  <span><strong>{s.doc_ids.length}</strong> 份资料</span>
-                </div>
-                <p className="muted" style={{ marginBottom: 12 }}>最近活动：{s.last_activity_at ? formatTime(s.last_activity_at) : '暂无'}</p>
-                <div className="ops-website-foot">
-                  <Button size="small" type="primary" ghost onClick={() => openSite(s.id)}>查看监控大盘</Button>
-                  {!guest && (
-                    <Space size={4}>
-                      <Button size="small" type="link" onClick={() => assist({ siteId: s.id, workflow: 'diagnose' })}>排查新问题</Button>
-                      <Button size="small" danger type="text" disabled={busy} onClick={() => { setDeleting(s); setDeleteRecords(false); }}>删除</Button>
-                    </Space>
-                  )}
-                </div>
-              </Card>
-            ))}
-          </div>
-          {total > 6 && <Pagination current={page} total={total} pageSize={6} onChange={setPage} />}
+
+          {total > 10 && <Pagination current={page} total={total} pageSize={10} onChange={setPage} />}
         </>
       ) : (
         <>
-          {loading && <div className="site-loading" role="status"><Spin /><span>正在加载网站监控大盘</span></div>}
-          {loadError && <Alert type="error" showIcon title="网站详情加载失败" description={loadError} action={<Button onClick={() => void loadSite(initialId)}>重试</Button>} />}
+          {loading && (
+            <div className="site-loading" role="status">
+              <Spin />
+              <span>正在加载站点详情</span>
+            </div>
+          )}
+          {loadError && (
+            <Alert
+              type="error"
+              showIcon
+              title="网站详情加载失败"
+              description={loadError}
+              action={<Button onClick={() => void loadSite(initialId)}>重试</Button>}
+            />
+          )}
 
           {site && (
             <>
-              {/* 顶部站点身份与快捷操作栏 */}
-              <div className="page-title site-heading">
-                <div>
-                  <Space wrap size={8} align="center">
-                    <h2 style={{ margin: 0 }}>{site.name}</h2>
-                    <Tag color={node?.online ? (hasAbnormalContainer ? 'red' : 'green') : 'default'}>
-                      {node?.demo ? '演示采样在线' : node?.online ? 'Agent 在线' : '待接入 Agent'}
-                    </Tag>
-                    {site.environment && site.environment !== 'unknown' && (
-                      <Tag>{siteEnvironments[site.environment] || site.environment}</Tag>
+              <PageHeader
+                title={site.name}
+                description={
+                  <span className="site-detail-sub">
+                    <StatusTag
+                      status={node?.online ? (hasAbnormalContainer ? 'err' : 'healthy') : 'muted'}
+                      label={node?.demo ? '演示在线' : node?.online ? 'Agent 在线' : '待接入 Agent'}
+                    />
+                    {site.url && (
+                      <a href={site.url} target="_blank" rel="noreferrer" className="mono">
+                        {site.url}
+                      </a>
                     )}
-                    {[site.framework, site.deployment, site.database].filter(Boolean).map((value, index) => (
-                      <Tag key={index}>{value}</Tag>
-                    ))}
-                  </Space>
-                  {site.url && <p className="muted mono" style={{ marginTop: 4 }}>{site.url}</p>}
-                </div>
-                <Space wrap size={6}>
-                  <Button icon={<FileTextOutlined />} onClick={() => navigate('/observability/logs?site=' + site.id)}>
-                    查看日志
-                  </Button>
-                  <Button icon={<CloudServerOutlined />} onClick={() => navigate('/nodes?site=' + site.id)}>
-                    节点与护栏
-                  </Button>
-                  {ask && (
-                    <Button
-                      type="primary"
-                      icon={<RobotOutlined />}
-                      onClick={() =>
-                        ask({
-                          siteId: site.id,
-                          workflow: 'diagnose',
-                          question: `请结合 ${site.name} 的监控曲线、服务拓扑、容器状态与日志，汇总当前健康态势并指出最需要关注的风险点。`,
-                        })
-                      }
-                    >
-                      AI 巡检该站点
+                    {site.environment && site.environment !== 'unknown' && (
+                      <span>{siteEnvironments[site.environment] || site.environment}</span>
+                    )}
+                    {[site.framework, site.deployment, site.database].filter(Boolean).length > 0 && (
+                      <span>{[site.framework, site.deployment, site.database].filter(Boolean).join(' · ')}</span>
+                    )}
+                  </span>
+                }
+                meta={
+                  <div className="site-detail-stats" aria-label="站点运行态势概览">
+                    <span>{problems.length} 个问题</span>
+                    <span>·</span>
+                    <span>{actionable.length} 个待处理</span>
+                    <span>·</span>
+                    <span>{site.documents.length} 份资料</span>
+                    {containers.length > 0 && (
+                      <>
+                        <span>·</span>
+                        <span className="mono">
+                          容器 {runningContainers}/{containers.length} 运行中
+                        </span>
+                      </>
+                    )}
+                    {lastProbe?.http_status && (
+                      <>
+                        <span>·</span>
+                        <span className="mono">
+                          探针 HTTP {lastProbe.http_status}
+                          {slaPct !== null ? `（可用率 ${slaPct.toFixed(1)}%）` : ''}
+                        </span>
+                      </>
+                    )}
+                    {node?.metrics && (
+                      <>
+                        <span>·</span>
+                        <span className="mono">
+                          CPU {node.metrics.cpu_pct?.toFixed(0) ?? '—'}% / MEM {node.metrics.mem_pct?.toFixed(0) ?? '—'}%
+                        </span>
+                      </>
+                    )}
+                    {site.last_activity_at && (
+                      <>
+                        <span>·</span>
+                        <span>最近活动 {formatTime(site.last_activity_at)}</span>
+                      </>
+                    )}
+                  </div>
+                }
+                actions={
+                  <Space wrap size={6}>
+                    <Button size="small" icon={<FileTextOutlined />} onClick={() => navigate('/observability/logs?site=' + site.id)}>
+                      查看日志
                     </Button>
-                  )}
-                  {!guest && (
-                    <Button onClick={() => { setEditing(site); setEditor(true); }}>编辑网站</Button>
-                  )}
-                </Space>
-              </div>
+                    <Button size="small" icon={<CloudServerOutlined />} onClick={() => navigate('/nodes?site=' + site.id)}>
+                      节点与护栏
+                    </Button>
+                    {ask && (
+                      <Button
+                        size="small"
+                        type="primary"
+                        icon={<RobotOutlined />}
+                        onClick={() =>
+                          ask({
+                            siteId: site.id,
+                            workflow: 'diagnose',
+                            question: `请结合 ${site.name} 的监控曲线、服务拓扑、容器状态与日志，汇总当前健康态势并指出最需要关注的风险点。`,
+                          })
+                        }
+                      >
+                        AI 巡检该站点
+                      </Button>
+                    )}
+                    {!guest && (
+                      <Button
+                        size="small"
+                        onClick={() => {
+                          setEditing(site);
+                          setEditor(true);
+                        }}
+                      >
+                        编辑网站
+                      </Button>
+                    )}
+                  </Space>
+                }
+              />
 
-              {/* 顶部 4 格核心健康 KPI 条：打开网站第一眼看清状态 */}
-              <section className="ops-site-kpi-strip" aria-label="站点运行态势概览">
-                <div className={`ops-site-kpi-tile ${hasAbnormalContainer ? 'is-err' : node?.online ? 'is-ok' : ''}`}>
-                  <span>容器与节点状态</span>
-                  <strong className="mono">
-                    {containers.length ? `${runningContainers} / ${containers.length} 运行中` : node?.online ? '在线' : '未接入'}
-                  </strong>
-                  <small>{hasAbnormalContainer ? '存在异常退出容器，请立即查看拓扑' : node?.last_heartbeat_at ? `采样 ${formatTime(node.last_heartbeat_at)}` : '零入站出站 WSS 守护'}</small>
-                </div>
-                <div className={`ops-site-kpi-tile ${lastProbe?.state === 'abnormal' ? 'is-err' : 'is-ok'}`}>
-                  <span>HTTP 探针与可用率</span>
-                  <strong className="mono">
-                    {lastProbe?.http_status ? `HTTP ${lastProbe.http_status}` : '待探测'}
-                    {slaPct !== null ? ` · ${slaPct.toFixed(1)}%` : ''}
-                  </strong>
-                  <small>
-                    {typeof lastProbe?.elapsed_ms === 'number'
-                      ? `最近延迟 ${Math.round(lastProbe.elapsed_ms)} ms · 近 ${Math.min(32, probePoints.length)} 次探针`
-                      : '可在配置页开启定时巡检'}
-                  </small>
-                </div>
-                <div className="ops-site-kpi-tile">
-                  <span>实时主机资源水位</span>
-                  <strong className="mono">
-                    {node?.metrics
-                      ? `CPU ${node.metrics.cpu_pct?.toFixed(1) ?? '—'}% · MEM ${node.metrics.mem_pct?.toFixed(1) ?? '—'}%`
-                      : '待采集'}
-                  </strong>
-                  <small>
-                    {node?.metrics?.disk_pct !== undefined ? `系统盘使用率 ${node.metrics.disk_pct.toFixed(1)}%` : '接入 Agent 后每 10s 上报'}
-                  </small>
-                </div>
-                <div className="ops-site-kpi-tile">
-                  <span>问题记录 / 关联手册</span>
-                  <strong className="mono">{actionable.length} 待处理 / {site.documents.length} 手册</strong>
-                  <small>历史累计 {problems.length} 条排障记录</small>
-                </div>
-              </section>
-
-              {/* 主内容分区标签页 */}
               <Tabs
                 className="site-tabs"
+                tabBarGutter={14}
                 activeKey={activeTab}
                 onChange={changeTab}
                 destroyOnHidden
@@ -435,27 +657,22 @@ export default function Websites({
                     label: '监控大盘',
                     children: (
                       <div className="page-stack">
-                        {/* 1. 对标图 1 的 2×2 云监控折线面积图 */}
                         <MetricMonitorPanel
                           siteId={site.id}
                           siteName={site.name}
                           onAskCopilot={q => ask?.({ siteId: site.id, workflow: 'diagnose', question: q })}
                         />
 
-                        {/* 2. 多层交互式架构拓扑 + 慢请求 P95 拆解 */}
-                        <div className="ops-home-focus-grid">
-                          <Card
-                            size="small"
-                            className="ops-focus-topo-card"
-                            title={
-                              <Space size={8} wrap>
-                                <DeploymentUnitOutlined />
-                                <span>服务架构与实时链路拓扑</span>
-                                {topologyUpdatedAt && <span className="muted">更新 {formatTime(topologyUpdatedAt)}</span>}
-                              </Space>
-                            }
-                            extra={
-                              ask && (
+                        <div className="site-monitor-grid">
+                          <section className="site-panel-sec">
+                            <div className="site-sec-head">
+                              <h3 className="site-sec-title">
+                                服务架构与实时拓扑
+                                {topologyUpdatedAt && (
+                                  <span className="site-sec-meta mono">更新 {formatTime(topologyUpdatedAt)}</span>
+                                )}
+                              </h3>
+                              {ask && (
                                 <Button
                                   size="small"
                                   type="link"
@@ -470,9 +687,8 @@ export default function Websites({
                                 >
                                   拓扑体检
                                 </Button>
-                              )
-                            }
-                          >
+                              )}
+                            </div>
                             <SiteTopologyGraph
                               siteName={site.name}
                               siteUrl={site.url}
@@ -481,26 +697,20 @@ export default function Websites({
                               topology={topology}
                               containers={containers}
                               dependencies={site.dependencies}
-                              techTags={[site.framework, site.deployment, site.database, site.versions].filter((v): v is string => Boolean(v))}
+                              techTags={[site.framework, site.deployment, site.database, site.versions].filter(
+                                (v): v is string => Boolean(v),
+                              )}
                               onAskCopilot={q => ask?.({ siteId: site.id, workflow: 'diagnose', question: q })}
                             />
-                          </Card>
+                          </section>
 
-                          <Card
-                            size="small"
-                            className="ops-focus-slow-card"
-                            title={
-                              <Space size={8}>
-                                <CodeOutlined />
-                                <span>慢请求 P95 拆解</span>
-                              </Space>
-                            }
-                            extra={
+                          <section className="site-panel-sec">
+                            <div className="site-sec-head">
+                              <h3 className="site-sec-title">慢请求 P95 拆解</h3>
                               <Button size="small" type="link" onClick={() => navigate('/managed?site=' + site.id)}>
                                 站点运维
                               </Button>
-                            }
-                          >
+                            </div>
                             {slowRoutes.length > 0 ? (
                               <SlowRoutesBarList
                                 httpStats={topology?.http}
@@ -514,12 +724,14 @@ export default function Websites({
                                 }
                               />
                             ) : (
-                              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无慢接口采样，接入 Nginx 访问日志后自动拆解" />
+                              <Empty
+                                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                                description="暂无慢接口采样，接入 Nginx 访问日志后自动拆解"
+                              />
                             )}
-                          </Card>
+                          </section>
                         </div>
 
-                        {/* 3. Docker 靶站专属实测自愈回放快捷入口 */}
                         {isReplaySite && (
                           <Alert
                             type="info"
@@ -549,39 +761,82 @@ export default function Websites({
                     key: 'issues',
                     label: `问题记录（${problems.length}）`,
                     children: (
-                      <Card title={<>问题记录 <InfoTip label="归档与处理状态说明">归档与处理状态分别显示；用户确认解决后仍可保留为未归档记录。</InfoTip></>}>
+                      <section className="site-panel-sec">
+                        <div className="site-sec-head">
+                          <h3 className="site-sec-title">
+                            问题记录{' '}
+                            <InfoTip label="归档与处理状态说明">
+                              归档与处理状态分别显示；用户确认解决后仍可保留为未归档记录。
+                            </InfoTip>
+                          </h3>
+                        </div>
                         <Table<PersonalCase>
-                          className="site-issues-table"
+                          className="issues-table site-issues-table"
                           rowKey="id"
                           dataSource={problems}
                           pagination={{ pageSize: 8 }}
                           scroll={problems.length ? { x: 760 } : undefined}
                           locale={{ emptyText: '这个网站还没有问题记录' }}
                           columns={[
-                            { title: '问题', width: 240, render: (_, c) => <strong>{c.title || c.problem?.symptom || '未命名问题'}</strong> },
-                            { title: '状态', width: 180, render: (_, c) => <Space wrap>{c.recovery ? <Tag color="success">服务已恢复</Tag> : <StatusTag status={c.status} />}{c.archived && <Tag>已归档</Tag>}</Space> },
+                            {
+                              title: '问题',
+                              width: 260,
+                              render: (_, c) => <strong>{c.title || c.problem?.symptom || '未命名问题'}</strong>,
+                            },
+                            {
+                              title: '状态',
+                              width: 170,
+                              render: (_, c) => (
+                                <Space wrap size={4}>
+                                  {c.recovery ? <StatusTag status="healthy" label="服务已恢复" /> : <StatusTag status={c.status} />}
+                                  {c.archived && <StatusTag status="muted" label="已归档" />}
+                                </Space>
+                              ),
+                            },
                             { title: '严重度', width: 80, render: (_, c) => <SeverityTag value={c.severity} /> },
-                            { title: '创建时间', width: 170, render: (_, c) => formatTime(c.created_at) },
-                            { title: '操作', width: 180, render: (_, c) => <Button onClick={() => assist({ caseId: c.id, siteId: site.id })}>查看问题与处理过程</Button> },
+                            {
+                              title: '创建时间',
+                              width: 170,
+                              render: (_, c) => <span className="mono issues-time">{formatTime(c.created_at)}</span>,
+                            },
+                            {
+                              title: '操作',
+                              width: 165,
+                              render: (_, c) => (
+                                <Button size="small" type="link" onClick={() => assist({ caseId: c.id, siteId: site.id })}>
+                                  查看问题与处理过程
+                                </Button>
+                              ),
+                            },
                           ]}
                         />
-                      </Card>
+                      </section>
                     ),
                   },
                   {
                     key: 'config',
                     label: '巡检与配置',
                     children: (
-                      <div className="page-stack">
+                      <div className="page-stack site-config-stack">
                         <Space wrap aria-label="站点运维入口">
-                          <Button icon={<ApiOutlined />} onClick={() => navigate('/managed?site=' + site.id)}>站点监控与任务</Button>
-                          <Button onClick={() => navigate('/alerts/rules?site=' + site.id)}>告警规则</Button>
-                          <Button onClick={() => navigate('/observability/collect?site=' + site.id)}>采集与白名单</Button>
-                          <Button onClick={() => navigate('/backups?site=' + site.id)}>备份与恢复</Button>
+                          <Button size="small" icon={<ApiOutlined />} onClick={() => navigate('/managed?site=' + site.id)}>
+                            站点监控与任务
+                          </Button>
+                          <Button size="small" onClick={() => navigate('/alerts/rules?site=' + site.id)}>
+                            告警规则
+                          </Button>
+                          <Button size="small" onClick={() => navigate('/observability/collect?site=' + site.id)}>
+                            采集与白名单
+                          </Button>
+                          <Button size="small" onClick={() => navigate('/backups?site=' + site.id)}>
+                            备份与恢复
+                          </Button>
                         </Space>
 
-                        <Card title="网站档案与环境">
+                        <section className="site-panel-sec">
+                          <h3 className="site-sec-title">网站档案与环境</h3>
                           <Descriptions
+                            size="small"
                             column={{ xs: 1, sm: 2, md: 2 }}
                             items={[
                               { key: 'environment', label: '运行环境', children: siteEnvironments[site.environment || 'unknown'] || '未分类' },
@@ -595,35 +850,59 @@ export default function Websites({
                               { key: 'notes', label: '维护说明', children: site.notes || '暂无' },
                             ].filter(item => !['未填写', '未分类', '暂无'].includes(item.children))}
                           />
-                        </Card>
+                        </section>
 
                         {!!site.dependencies?.length && (
-                          <Card title={<>手工登记组件依赖 <InfoTip label="组件依赖说明">记录架构中的预期依赖方向，与上方实时拓扑互补。</InfoTip></>}>
+                          <section className="site-panel-sec">
+                            <h3 className="site-sec-title">
+                              手工登记组件依赖{' '}
+                              <InfoTip label="组件依赖说明">记录架构中的预期依赖方向，与上方实时拓扑互补。</InfoTip>
+                            </h3>
                             <SiteDependencies key={site.id} site={site} ask={ask} />
-                          </Card>
+                          </section>
                         )}
 
-                        <Card
-                          title={<>单次 HTTP 检查 <InfoTip label="单次HTTP检查说明">只记录本次公开网址的 HTTP 响应，不代表持续监控或故障已解决。</InfoTip></>}
-                          extra={<Button loading={busy} disabled={guest || !site.url} onClick={() => void checkHttp(site)}>主动检查 HTTP 响应</Button>}
-                        >
+                        <section className="site-panel-sec">
+                          <div className="site-sec-head">
+                            <h3 className="site-sec-title">
+                              单次 HTTP 检查{' '}
+                              <InfoTip label="单次HTTP检查说明">
+                                只记录本次公开网址的 HTTP 响应，不代表持续监控或故障已解决。
+                              </InfoTip>
+                            </h3>
+                            <Button size="small" loading={busy} disabled={guest || !site.url} onClick={() => void checkHttp(site)}>
+                              主动检查 HTTP 响应
+                            </Button>
+                          </div>
                           {site.health_check ? (
-                            <div>
+                            <div className="site-check-row">
                               <p>
-                                最近检查：{({ normal: '响应正常', abnormal: '响应异常', unknown: '结果未知' } as Record<string, string>)[site.health_check.state] || '结果未知'} · HTTP {site.health_check.http_status || '未取得'} · {formatTime(site.health_check.collected_at)}
+                                最近检查：
+                                {({ normal: '响应正常', abnormal: '响应异常', unknown: '结果未知' } as Record<string, string>)[
+                                  site.health_check.state
+                                ] || '结果未知'}{' '}
+                                · HTTP {site.health_check.http_status || '未取得'} ·{' '}
+                                {formatTime(site.health_check.collected_at)}
                               </p>
-                              <Button onClick={() => copyText(JSON.stringify(site.health_check, null, 2)).then(() => message.success('已复制检查结果')).catch(() => message.error('复制失败'))}>
+                              <Button
+                                size="small"
+                                onClick={() =>
+                                  copyText(JSON.stringify(site.health_check, null, 2))
+                                    .then(() => message.success('已复制检查结果'))
+                                    .catch(() => message.error('复制失败'))
+                                }
+                              >
                                 复制这次结果
                               </Button>
                             </div>
                           ) : (
-                            <p>尚未主动检查</p>
+                            <p className="muted">尚未主动检查</p>
                           )}
-                        </Card>
+                        </section>
 
-                        <Card
-                          title="定时 HTTP 巡检"
-                          extra={
+                        <section className="site-panel-sec">
+                          <div className="site-sec-head">
+                            <h3 className="site-sec-title">定时 HTTP 巡检</h3>
                             <Switch
                               aria-label="启用定时 HTTP 巡检"
                               checked={!!monitor?.enabled}
@@ -631,33 +910,47 @@ export default function Websites({
                               disabled={guest || (!site.url && !monitor?.enabled)}
                               onChange={enabled => void configureMonitor(site, enabled, monitor?.interval_minutes || 15)}
                             />
-                          }
-                        >
+                          </div>
                           <Space wrap>
                             <span>检查间隔</span>
                             <Select
+                              size="small"
                               aria-label="巡检间隔"
                               value={monitor?.interval_minutes || 15}
                               disabled={guest || busy || !site.url}
                               onChange={minutes => void configureMonitor(site, !!monitor?.enabled, minutes)}
                               options={[5, 15, 30, 60].map(value => ({ value, label: value + ' 分钟' }))}
                             />
-                            <Button type="link" onClick={() => void loadSite(site.id)}>刷新巡检状态</Button>
+                            <Button size="small" type="link" onClick={() => void loadSite(site.id)}>
+                              刷新巡检状态
+                            </Button>
                           </Space>
-                          <p>连续 {monitor?.failure_threshold || 3} 次异常响应或超时会登记问题。</p>
-                          {monitor?.enabled && monitor.next_check_at && <p>下次计划检查 {formatTime(monitor.next_check_at)}</p>}
+                          <p className="muted">连续 {monitor?.failure_threshold || 3} 次异常响应或超时会登记问题。</p>
+                          {monitor?.enabled && monitor.next_check_at && (
+                            <p className="muted mono">下次计划检查 {formatTime(monitor.next_check_at)}</p>
+                          )}
                           {lastProbe && (
-                            <p>
-                              最近巡检 {lastProbe.collected_at ? formatTime(lastProbe.collected_at) : '—'} · {lastProbe.http_status ? 'HTTP ' + lastProbe.http_status : lastProbe.timed_out ? '请求超时' : '未取得有效响应'}
+                            <p className="muted mono">
+                              最近巡检 {lastProbe.collected_at ? formatTime(lastProbe.collected_at) : '—'} ·{' '}
+                              {lastProbe.http_status
+                                ? 'HTTP ' + lastProbe.http_status
+                                : lastProbe.timed_out
+                                  ? '请求超时'
+                                  : '未取得有效响应'}
                             </p>
                           )}
                           <ProbeTrendChart points={probePoints} />
-                        </Card>
+                        </section>
 
-                        <Card
-                          title={<>外部告警 Webhook 接入 <InfoTip label="Webhook接入说明">兼容 Alertmanager、Uptime Kuma 与通用 JSON 告警；自动脱敏并聚合。</InfoTip></>}
-                          extra={
-                            <Space>
+                        <section className="site-panel-sec">
+                          <div className="site-sec-head">
+                            <h3 className="site-sec-title">
+                              外部告警 Webhook 接入{' '}
+                              <InfoTip label="Webhook接入说明">
+                                兼容 Alertmanager、Uptime Kuma 与通用 JSON 告警；自动脱敏并聚合。
+                              </InfoTip>
+                            </h3>
+                            <Space size={6}>
                               <Button size="small" loading={busy} disabled={guest} onClick={() => void rotateWebhook(site)}>
                                 {site.webhook?.enabled ? '轮换令牌' : '生成接入令牌'}
                               </Button>
@@ -667,42 +960,47 @@ export default function Websites({
                                 </Button>
                               )}
                             </Space>
-                          }
-                        >
-                          <p className="muted">接收地址：<code>{`${window.location.origin}/api/maintenance/sites/${site.id}/webhook`}</code></p>
+                          </div>
+                          <p className="muted">
+                            接收地址：<code className="mono">{`${window.location.origin}/api/maintenance/sites/${site.id}/webhook`}</code>
+                          </p>
                           {site.webhook?.enabled ? (
                             <Space wrap>
-                              <Tag color="green">已启用</Tag>
-                              <span>令牌前缀：{site.webhook.token_prefix}…</span>
+                              <StatusTag status="healthy" label="已启用" />
+                              <span className="mono">令牌前缀：{site.webhook.token_prefix}…</span>
                               <span>已接收 {site.webhook.received_count || 0} 条告警</span>
-                              {site.webhook.last_received_at && <span>最近接收：{formatTime(site.webhook.last_received_at)}</span>}
+                              {site.webhook.last_received_at && (
+                                <span className="muted mono">最近接收：{formatTime(site.webhook.last_received_at)}</span>
+                              )}
                             </Space>
                           ) : (
-                            <p>尚未启用 Webhook 告警接入；普通账号生成令牌后即可将外部监控告警推送到本网站。</p>
+                            <p className="muted">尚未启用 Webhook 告警接入；生成令牌后即可将外部监控告警推送到本网站。</p>
                           )}
                           {freshToken && freshToken.siteId === site.id && (
                             <Alert
-                              style={{ marginTop: 10 }}
+                              className="section-gap"
                               type="info"
                               title="请立即复制保存令牌（关闭或刷新后不再明文显示）"
                               description={
-                                <Space orientation="vertical" size={6} style={{ width: '100%' }}>
-                                  <code>{freshToken.token}</code>
+                                <div className="site-token-box">
+                                  <code className="mono">{freshToken.token}</code>
                                   <Button
                                     size="small"
                                     onClick={() =>
-                                      copyText(`curl -X POST "${window.location.origin}${freshToken.endpoint}" -H "Content-Type: application/json" -H "X-OpsPilot-Webhook-Token: ${freshToken.token}" -d '{"title":"示例 502 告警","severity":"P1","endpoint":"/orders","summary":"上游响应超时"}'`)
+                                      copyText(
+                                        `curl -X POST "${window.location.origin}${freshToken.endpoint}" -H "Content-Type: application/json" -H "X-OpsPilot-Webhook-Token: ${freshToken.token}" -d '{"title":"示例 502 告警","severity":"P1","endpoint":"/orders","summary":"上游响应超时"}'`,
+                                      )
                                         .then(() => message.success('已复制 Webhook 测试命令'))
                                         .catch(() => message.error('复制失败'))
                                     }
                                   >
                                     复制 curl 测试命令
                                   </Button>
-                                </Space>
+                                </div>
                               }
                             />
                           )}
-                        </Card>
+                        </section>
                       </div>
                     ),
                   },
@@ -710,20 +1008,31 @@ export default function Websites({
                     key: 'manuals',
                     label: `维护资料（${site.documents.length}）`,
                     children: (
-                      <Card title={<>关联资料 <InfoTip label="网站关联资料说明">可直接使用内置官方指南；私人手册上传后，在编辑网站中选择适用资料。</InfoTip></>} extra={<Button onClick={knowledge}>上传 / 管理我的手册</Button>}>
+                      <section className="site-panel-sec">
+                        <div className="site-sec-head">
+                          <h3 className="site-sec-title">
+                            关联资料{' '}
+                            <InfoTip label="网站关联资料说明">
+                              可直接使用内置官方指南；私人手册上传后，在编辑网站中选择适用资料。
+                            </InfoTip>
+                          </h3>
+                          <Button size="small" onClick={knowledge}>
+                            上传 / 管理我的手册
+                          </Button>
+                        </div>
                         {site.documents.length ? (
-                          <div className="site-document-list">
+                          <ul className="site-doc-list">
                             {site.documents.map(d => (
-                              <div key={d.id}>
+                              <li key={d.id} className="site-doc-row">
                                 <strong>{d.title}</strong>
                                 <Tag>{d.chunk_count} 个有效片段</Tag>
-                              </div>
+                              </li>
                             ))}
-                          </div>
+                          </ul>
                         ) : (
                           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有关联手册" />
                         )}
-                      </Card>
+                      </section>
                     ),
                   },
                   {
@@ -749,6 +1058,7 @@ export default function Websites({
           else openSite(s.id);
         }}
       />
+
       <Modal
         open={!!deleting}
         title={`删除网站「${deleting?.name || ''}」？`}

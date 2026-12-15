@@ -1,0 +1,18 @@
+<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <style>
+    .bm { fill: #16181F; }
+    .hl { stroke: #FFE58A; }
+    @media (prefers-color-scheme: dark) {
+      .bm { fill: #E8EAF0; }
+      .hl { stroke: #E8C547; }
+    }
+  </style>
+  <defs>
+    <mask id="opsw-fav-cut">
+      <rect width="24" height="24" fill="#fff"/>
+      <path d="M2.8 13.4 21.2 9.2" stroke="#000" stroke-width="4.4" stroke-linecap="round"/>
+    </mask>
+  </defs>
+  <path class="bm" d="M5.5 2.5h13a1.5 1.5 0 0 1 1.5 1.5v17.5l-8-4.6-8 4.6V4a1.5 1.5 0 0 1 1.5-1.5Z" mask="url(#opsw-fav-cut)"/>
+  <path class="hl" d="M2.8 13.4 21.2 9.2" stroke-width="3.2" stroke-linecap="round"/>
+</svg>
