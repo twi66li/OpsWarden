@@ -14,9 +14,9 @@ OpsWarden 是面向小团队的自托管网站运维工作台。值班人员可�
 | 禾账商户服务台 | 218 行对账单排队 487 秒，实际生成用时 6 秒 | 分开大小报表队列的方案待审批，可查看依据和验收条件 |
 | 栖木售后帮助中心 | 保修条款直链能打开，搜索却查不到新版文章 | 索引更新后用两个业务词和一个无关词复测，命中数为 2、3、0 |
 
-在商城页向助手提问 **“查询最近两小时的主机与探针趋势，评估是否存在内存泄漏或突刺风险。”** 访客看到的是案例发生时段的采样，可以对照时间、样本量和峰值核对回答。三个网站使用保留的 `.example` 域名。
+在 **Agent 节点管理 → 主机监控** 选择山岚户外商城，在 30 分钟、1 小时、24 小时和 7 天之间切换。点击「AI 解读走势」，对照时间、样本数和峰值查看助手的分析。访客曲线由案例样本和模拟背景采样组成，三个网站使用保留的 `.example` 域名。接入真实节点后，图表按实际采样时间绘制，断采区间留空。
 
-想看节点实际执行过什么，打开 **产品演示 → Docker 实测回放**。这段本地靶站记录保留了订单接口返回 503、人工审批、节点重启目标容器，以及两次 HTTP 200 复测的证据。访客可以把回放切到审批前，再查看批准后的执行结果。
+想看节点实际执行过什么，打开 **产品演示 → Docker 实测回放**。这段本地靶站记录保留了订单接口返回 503、人工审批、节点重启目标容器，以及两次 HTTP 200 复测的证据。回放最多覆盖两小时。切到审批前可以先评估风险，再查看当时的执行结果，回放不会向节点下发新操作。
 
 ## 接入自己的服务器后
 
@@ -36,7 +36,7 @@ flowchart LR
 
 - **自动排查**会按站点策略读取探针、近期变更、可用日志和容器拓扑。用户也可以在助手里指定站点、选择故障快照，或粘贴脱敏日志发起调查。
 - **审批与执行**分两步。以重启容器为例，工单绑定站点、动作、目标及状态指纹。批准后系统先复查现场，再由目标节点执行配置范围内的动作。站点静默、全局只读和节点连接状态都会影响流程。
-- **恢复核对**保留操作前后的观测。HTTP 故障看业务路径的复测，指标类告警看后续观测窗口。批准时间、执行结果和复测结果可以分别查看。
+- **恢复核对**保留操作前后的观测。HTTP 故障看同一业务路径的复测，指标类告警等待原指标在后续窗口恢复。执行中断且结果不确定时，工单提示人工核对现场，避免重复执行。
 
 ---
 
@@ -49,10 +49,14 @@ flowchart LR
 - **全链路自带模型（BYOK）**：在「模型设置」中可随时切换至自有 OpenAI 兼容网关，与平台模型共用同一套 Agent 工作流（检索、脱敏、复测核对与审批继续由 OpsWarden 管理），且不消耗平台 Token 额度。
 
 ### 2. 维护资料库与混合检索（RAG）
-- **内置官方来源排障库**：覆盖 **16 个主流技术组件、20 篇结构化排障指南**（Docker、Kubernetes、Nginx、PostgreSQL、MySQL、Redis、Kafka、Elasticsearch、Java / JVM、Python、SQLAlchemy、FastAPI / Gunicorn、Node.js、Go、Linux、systemd），附真实官方文档链接、适用版本、只读排查命令与回退注意点；另含高频异常场景向导。
+- **48 篇排障指南**由项目依据官方资料整理。每篇列出来源、适用版本、排查步骤、常见误判和恢复验收条件，覆盖单组件故障和跨组件连锁反应。
+- **18 个 [LLM Wiki 主题](app/knowledge/wiki.json)** 将相关指南串联起来。例如网关返回 504 时，可以同时核对代理超时、应用连接池等待和数据库锁。主题离线整理，检索时只展开当前可见且版本有效的指南原文，引用可回查。私有手册不参与 Wiki 编译。
 - **私有手册多版本管理**：支持上传 PDF / Markdown / TXT，持久化异步入库（`uploaded → parsing → chunking → indexing → ready`），支持进度查看、失败重试、文件去重、多版本切换与原文下载。
 - **多形态 PDF 解析**：内置 `pypdf` 文本提取、支持配置 **MinerU 在线 API** 自动精准解析复杂版面 PDF，也支持附带离线 `content_list.json` 导入。
-- **混合检索链路**：Milvus 稠密向量 + BM25（`jieba` 分词）+ RRF 融合 + 宽召回可选 DashScope Rerank + 父子块上下文回查；检索缓存按文档版本指纹自动失效；支持按网站隔离检索，未绑定网站时默认覆盖本人全部已生效私有手册。
+- **三路召回**先限定站点、个人手册和官方指南的可见范围，再用向量匹配语义、BM25 匹配关键词、Wiki 补充关联原文。通过加权 RRF 合并相同分块。没有匹配主题时沿用双路召回。
+- **可选重排**在多篇官方指南问答中，向量和 BM25 各取最多 8 块，融合后取最多 15 块交给重排模型（返回 3 或 5 条时）。每篇优先取两块，数量不足再按重排顺序补齐。点开引用可以查看匹配片段及上下文。
+
+**动手对比**　在知识库的检索页面选中官方指南，输入「备库下线后 pg_wal 撑爆磁盘，怎么确定是复制槽在留日志？」。切换「Wiki 关联召回」后重新检索，对比命中来源和排名。访客在此页面只使用关键词和可选 Wiki，不调用向量或重排模型。
 
 ### 3. 网站中心与问题管理
 - **网站档案与依赖视图**：记录环境、业务分组、负责人、技术栈、组件上下游依赖关系与手动发布/配置变更时间线（自动与日志时间窗对照）。
@@ -82,13 +86,13 @@ flowchart TB
     subgraph Core[Agent 编排与确定性治理内核]
         LG[LangGraph 状态图 & 后台任务队列<br/>SSE 游标续传 · 中途取消 · 中断审批]
         DET[确定性校验层<br/>日志脱敏 · 样本恢复核对 · Preflight 预检 · Token 预算账本]
-        RAG[混合检索引擎<br/>Milvus 向量 + BM25 + RRF + Rerank + 父子块回查]
+        RAG[混合检索引擎<br/>向量 + BM25 + Wiki 关联召回<br/>RRF 融合、可选重排与原文回查]
         ING[异步文档入库 Worker<br/>pypdf / MinerU 在线解析 / 多版本生效切换]
     end
 
     subgraph Data[数据与可观测]
         PG[(PostgreSQL 16<br/>业务数据 · Checkpoint · 预算账本)]
-        MV[(Milvus 2.4.15<br/>稠密向量索引)]
+        MV[(Milvus 2.5.10<br/>稠密向量与 BM25 索引)]
         RD[(Redis 7<br/>缓存 · 限流 · 版本指纹)]
         OB[Prometheus & 演练靶场<br/>可选开启]
     end
@@ -110,7 +114,7 @@ flowchart TB
 | **前端** | React 19 · TypeScript · Ant Design 6 · React Router 7 · Vite 8 · Playwright E2E |
 | **后端** | Python 3.11+ · FastAPI · SQLAlchemy 2（同步短事务会话）· Alembic · Structlog |
 | **Agent 与 RAG** | LangGraph（PostgreSQL / SQLite Checkpoint）· OpenAI 兼容模型接口 · MCP · `pymilvus` · `rank-bm25` + `jieba` · DashScope Rerank · MinerU API |
-| **数据与基础设施** | PostgreSQL 16 · Milvus 2.4.15（单容器 `embedEtcd`）· Redis 7 · Prometheus · Nginx · Docker Compose |
+| **数据与基础设施** | PostgreSQL 16 · Milvus 2.5.10（单容器 `embedEtcd`）· Redis 7 · Prometheus · Nginx · Docker Compose |
 
 ### 目录结构
 
@@ -121,7 +125,7 @@ flowchart TB
 │   ├── api/            # FastAPI 路由（助手、诊断、网站、问题、知识库、演练、工单、评测）
 │   ├── auth/           # JWT 服务端会话认证、RBAC 依赖、登录与访客路由
 │   ├── db/             # SQLAlchemy 模型、连接池预算、Alembic 迁移配置
-│   ├── knowledge/      # 内置 20 篇官方来源排障库与异常场景指南
+│   ├── knowledge/      # 48 篇排障指南、18 个 Wiki 主题与访客演示手册
 │   ├── rag/            # 分块、文档解析（pypdf/MinerU）、Milvus/BM25 混合检索、重排与证据组装
 │   └── services/       # 后台运行队列、BYOK 临时模型与 SSRF 校验、预算账本、巡检与脱敏核对
 ├── node_agent/         # 目标服务器上的 Node Agent、动作执行器与安装脚本
@@ -222,16 +226,34 @@ uv run ruff check app scripts tests integration eval/investigation_eval.py
 uv run --group migration pytest -q
 
 # 前端类型检查与生产构建
-cd frontend && npm run build
+cd frontend && npm run build && cd ..
 
 # 离线冻结检索基线复查（零模型调用，输出 Recall@5 / MRR@5）
 uv run python -m eval.offline_retrieval
+
+# Wiki 对照实验，使用本地哈希向量、BM25 与词面重排，不消耗模型额度
+uv run python -m eval.wiki_retrieval
 ```
 
-GitHub Actions 在 PR 和推送到 `main` 时运行以下作业。
+### 官方指南检索实测
 
-- `test`：前端构建 + Ruff 静态检查 + 全量 Python 自动化测试；
-- `integration`：拉起真实 PostgreSQL 16 + Milvus 2.4.15 + Redis 7，执行基础设施联调校验与 Playwright 全链路浏览器测试。
+在 48 篇指南的 671 个分块上，用 Milvus 2.5.10、原生 BM25、`qwen3.7-text-embedding-flash`（1024 维）和 `qwen3.7-text-rerank` 比较两种方案。两组使用相同的候选规模和每篇优先两块的策略。相同输入复用了已计算的真实向量和重排分数。
+
+| 人工标注问题 | 双路 Recall@3 | 三路 Recall@3 | 双路 Recall@5 | 三路 Recall@5 |
+| --- | ---: | ---: | ---: | ---: |
+| 原 36 题 | 83.33% | 88.89% | 84.72% | 94.44% |
+| 另设 8 题 | 87.50% | 93.75% | 93.75% | 100% |
+
+Recall@K 按每题前 K 个片段覆盖的标注指南比例取平均，同篇只计一次。普通问答取前三条，另设的 8 题中有 7 题引用齐了预期指南。DNS 题漏了一篇关联指南，systemd 题还召回了未被引用的 Celery 片段。小样本覆盖率不能代表实际诊断准确率。
+
+[仓库内的评测入口](eval/wiki_retrieval.py) 包含原题中的 24 题和另设的 8 题。上面的离线命令用于比较策略，使用的模型和题集与实测不同。
+
+### 持续集成
+
+GitHub Actions 在 PR 和推送到 `main` 或 `master` 时运行以下作业。
+
+- `test` 运行 Node Agent 测试、前端构建、Ruff 和 Python 自动化测试。
+- `integration` 启动 PostgreSQL 16、Milvus 2.5.10 和 Redis 7，执行基础设施联调与 Playwright 浏览器测试。
 
 ---
 
