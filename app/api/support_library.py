@@ -10,6 +10,7 @@ from app.db.base import get_db
 from app.db.models import Document
 from app.services.knowledge_access import personal_namespace, personal_read_namespaces
 from app.services.official_library import BY_ID, SCENARIOS, catalog
+from app.services.official_wiki import current_sources, topics
 
 router = APIRouter()
 
@@ -17,6 +18,12 @@ router = APIRouter()
 @router.get("/library")
 def library(user: AuthUser = Depends(get_current_user)):
     return catalog()
+
+
+@router.get("/wiki")
+def official_wiki(user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    valid = current_sources(db, list(BY_ID))
+    return [page for page in topics() if valid.issuperset(page.sources)]
 
 
 @router.get("/scenarios")

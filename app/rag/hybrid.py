@@ -13,7 +13,10 @@ from app.db.base import run_with_sqlite_retry
 from app.db.models import Document, DocumentParent, RetrievalLog
 from app.rag.bm25 import BM25Retriever
 from app.rag.embeddings import tokenize
+from app.rag.rerank import rerank_guides
 from app.rag.vector_store import RetrievedChunk
+from app.services.official_library import OFFICIAL_TENANT
+from app.services.official_wiki import wiki_route
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +64,7 @@ class RetrievalResult:
     hits: list = field(default_factory=list)
     dense_raw: list = field(default_factory=list)
     bm25_raw: list = field(default_factory=list)
+    wiki_raw: list = field(default_factory=list)
     mode: str = "hybrid"
     latency_ms: float = 0.0
     reranked: bool = False
@@ -137,9 +141,15 @@ class HybridRetriever:
                 .all()
             }
 
+        official = tenant_id == OFFICIAL_TENANT and mode == "hybrid"
+        if official:
+            result.wiki_raw = wiki_route(query, active_versions, db=db)
         cache_key = None
         if self.cache is not None and active_versions is not None and self.cache_ttl > 0:
             cache_key = self._cache_key(tenant_id, mode, top_k, query, active_versions, include_raw=include_raw)
+            if official:
+                payload = json.dumps([h.to_dict() for h in result.wiki_raw], ensure_ascii=False)
+                cache_key += ":wiki:v2:" + hashlib.sha256(payload.encode()).hexdigest()[:24]
             try:
                 cached_raw = self.cache.get(cache_key)
                 if cached_raw:
@@ -155,7 +165,7 @@ class HybridRetriever:
         if not result.cache_hit:
             # 开启精排时放大粗召回与 RRF 候选池，避免 RRF 过早截断导致精排失效
             candidate_k = max(top_k * 3, 15) if self.reranker is not None else top_k
-            if self.native_bm25 and mode == "hybrid" and not include_raw:
+            if self.native_bm25 and mode == "hybrid" and not include_raw and not result.wiki_raw:
                 query_vector = self.embedder.embed([query])[0]
                 result.hits = self.vector_store.search_hybrid(
                     tenant_id, query, query_vector, top_k=max(candidate_k, self.dense_top_k, self.bm25_top_k),
@@ -182,12 +192,16 @@ class HybridRetriever:
                 else:
                     from app.rag.fusion import rrf_fuse
 
-                    result.hits = rrf_fuse([result.dense_raw, result.bm25_raw], k=self.rrf_k, top_k=candidate_k)
+                    result.hits = rrf_fuse([result.dense_raw, result.bm25_raw], k=self.rrf_k,
+                                           top_k=candidate_k, wiki=result.wiki_raw)
                     for hit in result.hits:
                         hit.extra["rrf_score"] = hit.score
 
             if self.reranker is not None and result.hits:
-                result.hits = self.reranker.rerank(query, list(result.hits), top_k=top_k)
+                if official:
+                    result.hits = rerank_guides(self.reranker, query, result.hits, top_k)
+                else:
+                    result.hits = self.reranker.rerank(query, list(result.hits), top_k=top_k)
                 result.reranked = True
             else:
                 result.hits = result.hits[:top_k]

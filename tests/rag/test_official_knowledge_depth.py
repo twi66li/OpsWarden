@@ -67,6 +67,48 @@ def official_index():
         engine.dispose()
 
 
+def test_wiki_recall_uses_active_originals_and_native_routes(official_index, monkeypatch):
+    from unittest.mock import Mock
+
+    store = official_index.vector_store
+    query = "网关504，出现连接池等待"
+    stats = {}
+    native = Mock(supports_native_bm25=True, search=store.search, search_bm25=official_index.bm25.search)
+    monkeypatch.setattr(official_index, "vector_store", native)
+    hits = retrieve_for_case(official_index, "default", "reader", {}, query, 5, stats=stats)
+    assert stats["routes"] == ["dense", "bm25", "wiki"]
+    native.search_hybrid.assert_not_called()
+    assert any("wiki" in rank for rank in stats["ranks"].values())
+    assert len({hit["chunk_id"] for hit in hits}) == len(hits)
+    assert all(hit["matched_text"] and hit["parent_text"] for hit in hits)
+    with official_index.db_session() as db:
+        db.get(Document, "official-sqlalchemy-pool").content = "已更新的正文"
+        db.commit()
+    retrieve_for_case(official_index, "default", "reader", {}, query, 5, stats=stats, lexical_only=True)
+    assert stats["routes"] == ["bm25"]
+    assert not retrieve_for_case(official_index, "default", "reader", {"exclude_official": True}, query, 5)
+
+
+def test_official_rerank_uses_same_route_depth_with_or_without_wiki(official_index):
+    from unittest.mock import Mock
+
+    store = Mock(supports_native_bm25=True)
+    store.search.side_effect = official_index.vector_store.search
+    store.search_bm25.side_effect = official_index.bm25.search
+    official_index.vector_store = store
+    official_index.reranker = Mock()
+    official_index.reranker.rerank.side_effect = lambda q, hits, top_k: hits[:top_k]
+    for enabled in (False, True):
+        stats = {}
+        hits = retrieve_for_case(official_index, "default", "reader", {"include_wiki": enabled},
+                                 "连接池等待导致504", 3, stats=stats)
+        assert len(hits) == 3
+        assert stats["routes"] == ["dense", "bm25"] + (["wiki"] if enabled else [])
+        assert store.search.call_args.kwargs["top_k"] == store.search_bm25.call_args.kwargs["top_k"] == 8
+        assert official_index.reranker.rerank.call_args.kwargs["top_k"] == min(stats["recalled"], 15)
+    store.search_hybrid.assert_not_called()
+
+
 def test_structured_chunks_keep_code_and_repeat_table_headers():
     from app.services.document_parser import build_structured_chunks
 

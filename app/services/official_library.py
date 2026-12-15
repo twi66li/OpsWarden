@@ -27,14 +27,18 @@ for guide in SCENARIOS:
 BY_ID = {"official-" + item["id"]: item for item in CATALOG}
 
 
+def guide_content(item):
+    return (f"# {item['title']}\n\n适用版本：{item['applicable_version']}\n"
+            f"核对日期：{item['checked_at']}\n资料性质：OpsWarden 依据官方资料整理，不是官方原文。\n"
+            f"官方出处：{item['url']}\n\n{item['content']}")
+
+
 def ensure_library(db, container):
     if not db.get(Tenant, OFFICIAL_TENANT):
         db.add(Tenant(id=OFFICIAL_TENANT, name="平台官方来源知识库"))
         db.commit()
     for doc_id, item in BY_ID.items():
-        content = (f"# {item['title']}\n\n适用版本：{item['applicable_version']}\n"
-                   f"核对日期：{item['checked_at']}\n资料性质：OpsPilot依据官方资料整理，不是官方原文。\n"
-                   f"官方出处：{item['url']}\n\n{item['content']}")
+        content = guide_content(item)
         previous = db.get(Document, doc_id)
         if previous and previous.content == content and previous.active_version_id is None:
             continue

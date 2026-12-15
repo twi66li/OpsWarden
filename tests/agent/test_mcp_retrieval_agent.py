@@ -75,8 +75,14 @@ def test_each_investigation_can_delegate_only_once(monkeypatch):
     monkeypatch.setattr("app.services.model_api.ChatAPI", lambda *_: object())
     monkeypatch.setattr(retrieval_agent, "run_retrieval_agent", lambda *args, **kwargs: calls.append(args[0]) or {
         "status": "ok", "summary": "手册依据", "hits": [{"chunk_id": "actual", "doc_title": "手册", "text": "依据"}]})
-    settings = SimpleNamespace(retrieval_subagent_enabled=True, openai_api_key="offline", openai_base_url="offline",
-                               chat_model="offline", tool_timeout_seconds=1)
+    settings = Settings(
+        _env_file=None,
+        retrieval_subagent_enabled=True,
+        chat_api_key="offline",
+        chat_base_url="https://offline.invalid",
+        chat_model="offline",
+        tool_timeout_seconds=1,
+    )
     execute = tools.make_tool_executor(SimpleNamespace(settings=settings), "default")
     first = execute("delegate_retrieval", {"query": "连接池", "top_k": 3})
     second = execute("delegate_retrieval", {"query": "换一个问题", "top_k": 3})
