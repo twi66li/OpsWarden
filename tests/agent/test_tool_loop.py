@@ -22,7 +22,7 @@ class ScriptedAPI:
         self.messages = list(messages)
         self.requests = []
 
-    def tool_turn(self, messages, tools, *, allow_tools=True):
+    def tool_turn(self, messages, tools, *, allow_tools=True, output_cap=None):
         self.requests.append({"messages": copy.deepcopy(messages), "allow_tools": allow_tools})
         return {"role": "assistant", **self.messages.pop(0)}
 

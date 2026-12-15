@@ -56,6 +56,7 @@ def track_background(monkeypatch, calls):
 
     for service, name in (
         (managed_monitor, "run_monitor"),
+        (managed_approval, "run_approvals"),
         (incident_notifications, "run_notifications"),
         (site_history, "collect_forever"),
         (site_automation, "run_operations"),
@@ -140,11 +141,11 @@ def test_worker_heartbeat_and_orderly_shutdown(monkeypatch):
         main.initialize_runtime.assert_called_once_with(settings)
         relay.start_relay.assert_awaited_once_with(settings.redis_url, consume=False, required=True)
         started = ["ingestion_service", "background_runs", "website_monitor"]
-        loops = ["run_monitor", "run_notifications", "collect_forever", "run_operations"]
+        loops = ["run_monitor", "run_approvals", "run_notifications", "collect_forever", "run_operations"]
         assert calls[:3] == [("start", name) for name in started]
-        assert calls[3:7] == [("run", name) for name in loops]
-        assert set(calls[7:11]) == {("cancel", name) for name in loops}
-        assert calls[11:] == [("stop", name) for name in reversed(started)] + ["relay", "container"]
+        assert calls[3:8] == [("run", name) for name in loops]
+        assert set(calls[8:13]) == {("cancel", name) for name in loops}
+        assert calls[13:] == [("stop", name) for name in reversed(started)] + ["relay", "container"]
 
     asyncio.run(exercise())
 
@@ -184,8 +185,7 @@ def test_workers_skip_occupied_monitor_and_history_windows(monkeypatch):
     monkeypatch.setattr(managed_monitor, "asyncio", async_calls)
     monkeypatch.setattr(site_history, "asyncio", async_calls)
     patch_tick(managed_monitor, "_target_urls", lambda: [("site", "https://site.test")])
-    patch_tick(managed_monitor, "_sites_with_work", lambda: [("incident", "site", "tenant", "站点", "rule")])
-    patch_tick(managed_approval, "process_pending", AsyncMock())
+    patch_tick(managed_monitor, "_sites_with_work", lambda after: [("incident", "site", "tenant", "站点", "rule")])
     patch_tick(site_history, "get_settings", lambda: settings)
     patch_tick(site_history, "get_cache", lambda _: cache)
     patch_tick(site_history, "_active_collectors", lambda: [("site", "tenant", "fixture", {"sources": ["nginx"]})])

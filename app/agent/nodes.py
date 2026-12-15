@@ -23,7 +23,7 @@ from app.services.assistant_intent import CHOOSE_SITE, CLARIFY, classifier, deci
 from app.services.custom_model import active_llm, has_custom_llm
 from app.services.observability import estimate_tokens, get_tracer
 from app.services.run_service import answer_stream, push_live
-from app.services.support_retrieval import retrieve_for_case
+from app.services.support_retrieval import official_request, retrieve_for_case
 from app.services.ticket_service import get_or_create_approval
 
 logger = logging.getLogger(__name__)
@@ -86,12 +86,15 @@ class DiagnosisNodes:
             messages.extend({"role": item["role"], "content": item["content"][:8000]} for item in history)
             hits = []
             if state.get("intent") == "chat_retrieve":
-                push_live({"type": "phase", "message": "正在查找你的手册…"})
+                scope = official_request(state["question"])
+                push_live({"type": "phase", "message": "正在查找官方指南…" if scope else "正在查找你的手册…"})
                 hits = retrieve_for_case(
                     self.container, state["tenant_id"], state["user_id"],
-                    {"exclude_official": True}, state["question"][:500], top_k=3,
+                    scope or {"exclude_official": True}, state["question"][:500], top_k=3,
                 )
                 if not hits:
+                    if scope:
+                        return {"answer": "当前未找到匹配的官方指南片段，请核对资料名称。", "end_reason": "answered"}
                     return {"answer": "没有在你已生效的手册中找到参考片段。可以补充产品型号、手册名称或章节关键词。",
                             "end_reason": "answered"}
                 for number, hit in enumerate(hits, start=1):
@@ -180,6 +183,8 @@ class DiagnosisNodes:
     def route_intent(self, state):
         if state.get("support_workflow") == "chat":
             question = state["question"]
+            if official_request(question):
+                return {**reset_turn_state(), "intent": "chat_retrieve", "strategy": "hybrid"}
             intent = "chat" if social_reply(question) else decide_intent(
                 question, (state.get("history") or [])[:-1],
                 get_model=lambda: classifier(self.container, state["tenant_id"], allow_fast=not has_custom_llm()),

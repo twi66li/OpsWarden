@@ -1,4 +1,5 @@
 import asyncio
+from contextvars import ContextVar
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -9,7 +10,15 @@ from openai.types.chat import ChatCompletionChunk
 from app.api.router_node import Heartbeat, _heartbeat
 from app.container import get_container
 from app.db.base import SessionLocal
-from app.db.models import Document, EncryptedCredential, Incident, IncidentNotification, WebsiteProfile, _now
+from app.db.models import (
+    ApprovalTicket,
+    Document,
+    EncryptedCredential,
+    Incident,
+    IncidentNotification,
+    WebsiteProfile,
+    _now,
+)
 from app.executor.wss import NodeConnection, WSSAgentExecutor
 from app.rag.rerank import HeuristicReranker
 from app.services import custom_model, incident_notifications, managed_approval, managed_monitor
@@ -34,6 +43,125 @@ def make_incident(site_id, kind="fixture"):
         db.add(incident)
         db.commit()
         return site.tenant_id, site.user_id, incident.id
+
+
+def test_approval_lease_recovery_and_cancel_never_replay(client, monkeypatch):
+    pending = managed_approval._pending
+    monkeypatch.setattr(managed_approval, "_pending", lambda: [])
+    owner, site = make_site(client, "control-lease")
+    container = get_container()
+
+    def create():
+        _, _, incident = make_incident(site)
+        return managed_approval._create(container, incident, "restart_container", {"target": "app"}, "before")
+
+    first, second, expired = create(), create(), create()
+    with SessionLocal() as db:
+        db.get(ApprovalTicket, expired["id"]).expires_at = _now() - timedelta(seconds=1)
+        db.commit()
+    for ticket in (first, second, expired):
+        response = client.post(f"{ROOT}/approvals/{ticket['id']}/decision", headers=owner, json={"approved": True})
+        assert response.status_code == 200
+        assert response.json()["status"] == ("expired" if ticket is expired else "queued")
+
+    assert managed_approval._claim(first["id"])
+    assert managed_approval._claim(second["id"]) is None and second["id"] not in pending()
+    assert managed_approval._renew(first["id"], [{"phase": "execution"}])
+    managed_approval.reconcile_interrupted()
+    active = managed_approval._find(first["incident_id"])
+    assert active["status"] == "running" and "_lease_until" not in active["result"]
+    with SessionLocal() as db:
+        row = db.get(ApprovalTicket, first["id"])
+        row.result = {**row.result, "_lease_until": (_now() - timedelta(seconds=1)).isoformat()}
+        db.commit()
+    assert not managed_approval._renew(first["id"], [])
+    managed_approval.reconcile_interrupted()
+    managed_approval.reconcile_interrupted()
+    with SessionLocal() as db:
+        notices = db.query(IncidentNotification).filter_by(incident_id=first["incident_id"], phase="outcome")
+        assert "人工核对" in notices.one().body
+        assert db.get(Incident, first["incident_id"]).status == "needs_review"
+    managed_approval._outcome(first["id"], "succeeded", [])
+    recovered = managed_approval._find(first["incident_id"])
+    assert recovered["status"] == "uncertain" and recovered["result"]["decision_at"]
+    assert [step["phase"] for step in recovered["result"]["trace"]] == ["execution", "interrupted"]
+    assert second["id"] in pending()
+
+    async def cancel_running():
+        started = asyncio.Event()
+        test_tick = ContextVar("approval_tick", default=False)
+        test_tick.set(True)
+
+        async def blocked(record, trace):
+            started.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(managed_approval, "_repair", blocked)
+        monkeypatch.setattr(managed_approval, "_pending", lambda: [second["id"]] if test_tick.get() else [])
+        task = asyncio.create_task(managed_approval.process_pending(container))
+        await asyncio.wait_for(started.wait(), timeout=3)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(cancel_running())
+    assert managed_approval._find(second["incident_id"])["status"] == "uncertain"
+    events = client.get(f"{ROOT}/events", headers=owner, params={"site_id": site, "outcome": "abnormal"}).json()["items"]
+    assert {row["incident_id"] for row in events if row["title"] == "运行中断"} == {
+        first["incident_id"], second["incident_id"],
+    }
+    assert not {first["id"], second["id"], expired["id"]}.intersection(pending())
+    with SessionLocal() as db:
+        assert all(db.get(Incident, ticket["incident_id"]).status == "needs_review" for ticket in (first, second, expired))
+
+
+def test_approval_shutdown_preserves_cancellation_when_save_fails(monkeypatch):
+    local_tick = ContextVar("test_shutdown", default=False)
+
+    def fail_save(ticket_id, status, trace):
+        raise RuntimeError("database unavailable")
+
+    async def exercise():
+        started = asyncio.Event()
+
+        async def blocked(record, trace):
+            started.set()
+            await asyncio.Event().wait()
+
+        local_tick.set(True)
+        monkeypatch.setattr(managed_approval, "_pending", lambda: ["fixture"] if local_tick.get() else [])
+        monkeypatch.setattr(managed_approval, "_claim", lambda key: {"id": key})
+        monkeypatch.setattr(managed_approval, "_repair", blocked)
+        monkeypatch.setattr(managed_approval, "_outcome", fail_save)
+        worker = asyncio.create_task(managed_approval.run_approvals(get_container()))
+        await asyncio.wait_for(started.wait(), timeout=3)
+        worker.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(worker, timeout=2)
+
+    asyncio.run(exercise())
+
+
+def test_monitor_selects_only_unfinished_incidents(client):
+    _, site = make_site(client, "control-work")
+    selected = set()
+    for kind, status, data, eligible in (
+        ("application", "open", {}, True),
+        ("application", "resolved", {}, False),
+        ("application", "resolved", {"opening_probe": {"state": "abnormal"}}, True),
+        ("rule", "resolved", {}, True),
+        ("rule", "open", {"notified": True}, False),
+        ("rule", "resolved", {"analysis_complete": True}, False),
+    ):
+        _, _, key = make_incident(site, kind)
+        with SessionLocal() as db:
+            row = db.get(Incident, key)
+            row.status, row.data = status, data
+            db.commit()
+        if eligible:
+            selected.add(key)
+    assert {item[0] for item in managed_monitor._sites_with_work() if item[1] == site} == selected
+    assert not any(item[1] == site for item in managed_monitor._sites_with_work(max(selected)))
 
 
 def test_emergency_stop_hard_blocks_approval_and_dispatch(client, monkeypatch):
@@ -225,6 +353,7 @@ def test_retrieval_debug_uses_visibility_and_real_cached_routes(client, monkeypa
     assert result.is_success, result.text
     row = result.json()
     assert row["dense"] and row["bm25"] and row["final"] and row["final"][0]["rrf_score"] > 0
+    assert row["wiki"] and row["wiki"][0]["doc_id"] == "official-nginx-upstream"
     assert client.post(path, headers=guest, json=request).json()["cache_hit"]
     monkeypatch.setattr(get_container().retriever, "reranker", HeuristicReranker())
     reranked = client.post(path, headers=guest, json=request).json()
@@ -232,7 +361,8 @@ def test_retrieval_debug_uses_visibility_and_real_cached_routes(client, monkeypa
     assert reranked["final"][0]["score"] > reranked["final"][0]["rrf_score"]
     for header in (outsider, guest):
         assert client.post(path, headers=header, json={**request, "scope": "personal", "site_id": site}).status_code == 404
-    assert client.post(path, headers=owner, json={**request, "scope": "personal", "site_id": site}).json()["final"] == []
+    private = client.post(path, headers=owner, json={**request, "scope": "personal", "site_id": site}).json()
+    assert private["final"] == private["wiki"] == []
     version = client.get(ROOT + "/control", headers=owner).json()["kb_version"]
     outsider_version = client.get(ROOT + "/control", headers=outsider).json()["kb_version"]
     with SessionLocal() as db:

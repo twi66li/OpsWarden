@@ -31,6 +31,7 @@ async def _heartbeat(cache):
 async def background_services(container, *, heartbeat=False):
     from app.services import background_runs, ingestion_service, website_monitor
     from app.services.incident_notifications import run_notifications
+    from app.services.managed_approval import run_approvals
     from app.services.managed_monitor import run_monitor
     from app.services.site_automation import run_operations
     from app.services.site_history import collect_forever
@@ -47,6 +48,7 @@ async def background_services(container, *, heartbeat=False):
 
         tasks = [
             asyncio.create_task(run_monitor(container)),
+            asyncio.create_task(run_approvals(container)),
             asyncio.create_task(run_notifications(container.settings)),
             asyncio.create_task(collect_forever()),
             asyncio.create_task(run_operations()),

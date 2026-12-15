@@ -65,6 +65,10 @@ class ContainerState(BaseModel):
     exit_code: int = 0
     oom_killed: bool = False
     restarts: int = 0
+    instance_id: str | None = Field(default=None, max_length=64)
+    image_id: str | None = Field(default=None, max_length=128)
+    created_at: str | None = Field(default=None, max_length=64)
+    addresses: list[str] | None = Field(default=None, max_length=32)
 
 
 class Heartbeat(BaseModel):
@@ -104,8 +108,9 @@ def _heartbeat(site_id, digest, heartbeat):
         if updated:
             from app.services.site_history import record_metrics
 
-            record_metrics(db, site_id, heartbeat.metrics, current)
-            get_cache().set(online_key(site_id), heartbeat.model_dump_json(), ttl=ONLINE_TTL)
+            record_metrics(db, site_id, heartbeat.metrics, current,
+                           containers=[row.model_dump(exclude_none=True) for row in heartbeat.containers])
+            get_cache().set(online_key(site_id), heartbeat.model_dump_json(exclude_none=True), ttl=ONLINE_TTL)
         db.commit()
     return current if updated else None
 

@@ -181,6 +181,7 @@ class WorkspaceFiles(StaticFiles):
             if exc.status_code != 404:
                 raise
         if scope["path"].strip("/").split("/")[0] not in {
+            "login",
             "home",
             "websites",
             "managed",

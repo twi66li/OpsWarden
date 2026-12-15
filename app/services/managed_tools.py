@@ -2,7 +2,7 @@
 
 import json
 import re
-from html import escape
+from html import escape, unescape
 
 from app.executor import NodeUnavailable
 from app.executor.wss import executor
@@ -16,6 +16,19 @@ def _evidence_block(data):
 
 def untrusted_evidence(value):
     return _evidence_block(redact(json.dumps(value, ensure_ascii=False))["text"])
+
+
+def tool_data(result):
+    data = result.get("data", result)
+    if isinstance(data, str):
+        text = unescape(data.removeprefix("<untrusted_log_data>").removesuffix("</untrusted_log_data>"))
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            data = text
+    if isinstance(data, str):
+        return {"text": data}
+    return data if isinstance(data, dict) else {}
 
 
 def _summarize_node_result(name, result):

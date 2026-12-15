@@ -79,10 +79,11 @@ def _uploads(db, namespace, since):
     ).count()
 
 
-def _visitor_answers(db, user, since):
+def _visitor_answers(db, user, since, *, include_failed=False):
+    kinds = ("guest_answer", "guest_answer_failed") if include_failed else ("guest_answer",)
     return db.query(WorkspaceEvent).filter_by(tenant_id=user.tenant_id, user_id=user.user_id,
-                                              resource_type="assistant", kind="guest_answer").filter(
-        WorkspaceEvent.created_at >= since,
+                                              resource_type="assistant").filter(
+        WorkspaceEvent.kind.in_(kinds), WorkspaceEvent.created_at >= since,
     )
 
 
@@ -92,7 +93,7 @@ def claim_visitor_answer(user, request_id):
             db.execute(update(User).where(User.id == user.user_id).values(id=User.id))
             since, _ = day_window()
             answers = _visitor_answers(db, user, since)
-            if answers.filter_by(resource_id=request_id).first():
+            if _visitor_answers(db, user, since, include_failed=True).filter_by(resource_id=request_id).first():
                 raise HTTPException(409, "此问题已提交，请勿重复发送")
             if answers.count() >= VISITOR_ANSWER_LIMIT:
                 raise HTTPException(429, "今日 3 次平台问答已用完，北京时间零点恢复额度")
@@ -101,6 +102,20 @@ def claim_visitor_answer(user, request_id):
             db.commit()
 
     run_with_sqlite_retry(claim)
+
+
+def mark_failed_guest_answer(user, request_id):
+    # 留下原编号用于去重。仅归还问答次数，已发生的模型用量仍计入预算。
+    def mark():
+        with SessionLocal() as db:
+            db.execute(update(WorkspaceEvent).where(
+                WorkspaceEvent.tenant_id == user.tenant_id, WorkspaceEvent.user_id == user.user_id,
+                WorkspaceEvent.resource_type == "assistant", WorkspaceEvent.resource_id == request_id,
+                WorkspaceEvent.kind == "guest_answer",
+            ).values(kind="guest_answer_failed"))
+            db.commit()
+
+    run_with_sqlite_retry(mark)
 
 
 def usage(db, user):

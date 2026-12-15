@@ -257,7 +257,8 @@ def existing_request(db, body, user, custom_model=None):
         .first()
     )
     if run and (
-        run.data["question"] not in (body.message, redact(body.message)["text"])
+        run.mode == "site_assist"
+        or run.data.get("question") not in (body.message, redact(body.message)["text"])
         or run.data.get("workflow", "auto") != body.workflow
         or bool(run.data.get("byok_required")) != (custom_model is not None)
     ):

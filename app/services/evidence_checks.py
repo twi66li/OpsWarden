@@ -71,13 +71,18 @@ def unique_requests(requests):
     return list(distinct.values())
 
 
+def current_check_results(evidence, plan):
+    before_ids = set(plan.get("evidence_ids", []))
+    return [item for item in evidence if item["kind"] == "check_result" and item["id"] not in before_ids
+            and item.get("plan_revision", plan.get("revision")) == plan.get("revision")]
+
+
 def analyze_samples(context):
     evidence = context.get("evidence", [])
     measurements = [measure(e) for e in evidence]
     plan = context.get("plan", {})
     before_ids = set(plan.get("evidence_ids", []))
-    fresh_ids = {e["id"] for e in evidence if e["kind"] == "check_result" and e["id"] not in before_ids
-                 and e.get("plan_revision", plan.get("revision")) == plan.get("revision")}
+    fresh_ids = {item["id"] for item in current_check_results(evidence, plan)}
     fresh = [m for m in measurements if m["evidence_id"] in fresh_ids]
     verification = {"verdict": "inconclusive", "evidence_ids": [m["evidence_id"] for m in fresh],
                     "reason": "请先确认检查方案，再提交包含接口、时间戳和响应状态的新结果。", "method": "program"}

@@ -29,11 +29,11 @@ def choose_workflow(question, context, requested="auto"):
         if requested == "review" and not context.get("plan"):
             return "diagnose"
         return requested
-    if re.search(r"上次|以前|历史|之前怎么|保存的案例", question):
+    if not context.get("http_evidence") and re.search(r"上次|以前|历史|之前怎么|保存的案例", question):
         return "history"
-    if context.get("plan") and re.search(r"核对|结果|操作后|做完|是否恢复|检查完", question):
+    if context.get("plan") and re.search(r"核对|结果|操作后|做完|是否恢复|检查完|复测", question):
         return "review"
-    if context.get("evidence") or re.search(
+    if context.get("http_evidence") or context.get("evidence") or re.search(
         r"报错|故障|异常|502|504|500|超时|连接失败|无法访问|反复退出|重启循环", question
     ):
         return "diagnose"
@@ -78,10 +78,14 @@ def run_personal(container, state):
                 if saved_report:
                     return report_output(saved_report, case.data.get("report_hits", []), [])
     workflow = choose_workflow(state["question"], context, state.get("support_workflow", "auto"))
+    http_scope = context.get("http_evidence") if workflow in ("diagnose", "review") else None
+    if http_scope and workflow == "diagnose":
+        # 历史根因调查只使用原告警快照，事后结果仅供复核。
+        context = {**context, "evidence": [item for item in context["evidence"] if item["kind"] != "check_result"]}
     site_id = context.get("site_id")
     node_tools = ()
     rounds = None
-    if site_id and workflow in ("diagnose", "review"):
+    if site_id and not http_scope and workflow in ("diagnose", "review"):
         with container.db_session() as db:
             site = db.query(WebsiteProfile).filter_by(id=site_id, tenant_id=state["tenant_id"],
                                                      user_id=state["user_id"], deleted_at=None).first()
@@ -90,7 +94,9 @@ def run_personal(container, state):
                 rounds = settings_view(db, state["tenant_id"])["max_diagnosis_rounds"]
     checks = analyze_samples(context)
     evidence = {item["id"]: item for item in context.get("evidence", [])} if workflow in ("diagnose", "review") else {}
-    auto_investigation = bool(node_tools and workflow == "diagnose" and "route-runtime" in evidence)
+    auto_investigation = workflow == "diagnose" and "route-runtime" in evidence and (
+        bool(node_tools) or bool(http_scope and "rule-window" in evidence)
+    )
     summaries, visible = [], {}
     for evidence_id, item in evidence.items():
         overview, visible[evidence_id] = compact_evidence(item)
@@ -162,13 +168,17 @@ def run_personal(container, state):
         else {},
         "evidence": summaries,
     }
+    if http_scope:
+        context_text["http_evidence"] = http_scope
     if node_tools:
         context_text["managed_hot_state"] = untrusted_evidence(hot_state(state["tenant_id"], site_id))
     from app.agent.skills import effective_tools
     from app.services.custom_model import active_llm
 
     llm = active_llm(container)
-    runtime_allowed = ["search_runbook", "search_saved_cases", "get_site_overview"]
+    runtime_allowed = ["search_runbook"]
+    if not http_scope:
+        runtime_allowed.extend(("search_saved_cases", "get_site_overview"))
     if any(item["line_count"] > len(visible[item["id"]]) for item in summaries):
         runtime_allowed.append("read_evidence_lines")
     available_tools = () if workflow == "welcome" else (*effective_tools(workflow, runtime_allowed=runtime_allowed), *node_tools)
@@ -196,7 +206,7 @@ def run_personal(container, state):
                 state["question"],
                 llm._api,
                 execute,
-                history=state.get("history", []),
+                history=[] if http_scope else state.get("history", []),
                 tool_names=available_tools,
                 system_prompt=(SYSTEM.replace("禁止查询或提到已查询演练日志、实时指标、工单和自动修复。",
                                               "可按需调用绑定站点的只读 Agent 工具核对实时指标、容器、日志或拓扑。"
@@ -206,6 +216,11 @@ def run_personal(container, state):
                                               "不得查询演练站点、创建工单或执行自动修复。") if node_tools else SYSTEM)
                 + "\n当前任务规则："
                 + WORKFLOW_PROMPTS[workflow]
+                + ("\n本次使用固化告警快照。按同一窗口和实例汇报网关、应用日志和容器状态的实际覆盖时间、"
+                   "样本数和缺口。规则触发记录是聚合值。只用可归属的样本核对根因，并保留待确认项。"
+                   if http_scope else "")
+                + ("\n将 check_result 作为事后复测单独核对，不用于推断告警时的实例或根因。"
+                   if http_scope and workflow == "review" else "")
                 + ("\n本次为无人值守业务路径告警。已有现场证据优先，按需调用只读工具。"
                    "当路由绑定的目标已退出，可提议 restart_container；若运行中的目标刚部署、"
                    "镜像与已知稳定镜像不同且时间与故障吻合，可提议 rollback_container。"
@@ -235,7 +250,7 @@ def run_personal(container, state):
             raise ValueError("模型未完成")
         parsed_report = OpenAIChatLLM._parse_json(result["answer"])
         report = validate_report(
-            SupportReport.from_managed_model(parsed_report) if node_tools else SupportReport.model_validate(parsed_report),
+            SupportReport.from_managed_model(parsed_report) if node_tools or http_scope else SupportReport.model_validate(parsed_report),
             context,
             hits,
             workflow,
@@ -254,6 +269,8 @@ def run_personal(container, state):
                 "from": min((window["from"] for window in windows), key=parse_time, default=None),
                 "until": max((window["until"] for window in windows), key=parse_time, default=None),
             }
+            if http_scope:
+                report["evidence_scope"].update(http_scope["window"], http_evidence=http_scope)
         else:
             report.update(
                 observations=[],

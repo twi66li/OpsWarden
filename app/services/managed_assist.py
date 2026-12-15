@@ -1,16 +1,15 @@
-"""绑定站点的实时只读排障与执行轨迹。"""
+"""站点助手的只读排障、受控审批提案与流式回答。"""
 
 import asyncio
 import json
 import re
 import time
 from dataclasses import replace
-from html import unescape
 from threading import Event, Lock
 
 from app.agent.tool_loop import NODE_TOOLS, run_tool_loop
 from app.db.base import SessionLocal
-from app.db.models import _now
+from app.db.models import DocumentParent, _now
 from app.executor import NodeUnavailable
 from app.executor.wss import executor
 from app.services.assistant_intent import CHOOSE_SITE, CLARIFY, classifier, decide_intent, social_reply
@@ -18,6 +17,7 @@ from app.services.assistant_quota import model_allowance
 from app.services.budget import BudgetExceededError
 from app.services.custom_model import active_llm, custom_llm_context, load_tenant_model
 from app.services.knowledge_access import kb_summary
+from app.services.managed_assist_session import ASSIST_QUESTION_LIMIT
 from app.services.managed_context import (
     REPLAY_SITE,
     demo_trend,
@@ -27,10 +27,12 @@ from app.services.managed_context import (
     replay_trend,
 )
 from app.services.managed_guardrails import settings_view
-from app.services.managed_tools import read_tool, untrusted_evidence
+from app.services.managed_tools import read_tool, tool_data, untrusted_evidence
+from app.services.official_library import BY_ID, OFFICIAL_TENANT
 from app.services.run_service import RunCancelled, capture_run, check_cancelled, live_events
+from app.services.site_root_cause import ROOT_LABELS, verify_site_root
 from app.services.support_evidence import redact
-from app.services.support_retrieval import retrieve_for_case
+from app.services.support_retrieval import official_request, retrieve_for_case
 
 LABELS = {
     "query_metric_trend": "查询指标与探针趋势",
@@ -58,6 +60,12 @@ RESTART_ADVICE = re.compile(
     r"(?:(?:先|直接|立即|手动|执行|尝试)\s*)?[`*]*(?:重启(?!次数|记录|历史|策略|会|可能|无效)|restart_container\b|docker restart\b)"
 )
 RESTART_NEGATION = re.compile(r"不(?:要|建议|推荐|应|必|可|能|得|宜|需)|无[需须]|禁止|避免|切勿|暂[缓不]|别")
+ROOT_SECTION = re.compile(r"^###\s*根因结论与证据链[ \t]*\r?\n.*?(?=^### |\Z)", re.M | re.S)
+ROOT_ASSERTION = re.compile(r"(?<!未)证实|已确认|明确是|确诊|根因\s*[为是：:]|是根因")
+CHANGE_ADVICE = re.compile(
+    r"重启(?!次数|记录|历史|计数|时间|日志|原因)|回滚|重载|切换版本|清理日志|"
+    r"restart_container|rollback_container|reload_nginx_safe|cleanup_temp_logs|docker restart", re.I,
+)
 
 
 def phase(stage, message, status="ok", **fields):
@@ -68,17 +76,29 @@ def safe_text(value, limit):
     return redact(str(value))["text"][:limit]
 
 
-def _tool_data(result):
-    data = result.get("data", result)
-    if isinstance(data, str):
-        text = unescape(data.removeprefix("<untrusted_log_data>").removesuffix("</untrusted_log_data>"))
-        try:
-            data = json.loads(text)
-        except json.JSONDecodeError:
-            data = text
-    if isinstance(data, str):
-        return {"text": data}
-    return data if isinstance(data, dict) else {}
+def _retry_guides(db, evidence):
+    """重试只恢复能在官方原文中核对的片段，链接和标题取自服务端。"""
+    try:
+        data = json.loads(evidence)
+    except (ValueError, RecursionError):
+        return {}
+    guides = data.get("official_guide") if isinstance(data, dict) else None
+    if not isinstance(guides, list) or len(guides) > 3:
+        return {}
+    hits = {}
+    for i, item in enumerate(guides, 1):
+        if not isinstance(item, dict) or item.get("citation_id") != i or not isinstance(item.get("parent_id"), str):
+            return {}
+        parent = db.query(DocumentParent).filter_by(tenant_id=OFFICIAL_TENANT, id=item["parent_id"]).first()
+        source = BY_ID.get(parent.doc_id) if parent else None
+        text = item.get("text")
+        if not source or not isinstance(text, str) or not text or text not in redact(parent.text)["text"]:
+            return {}
+        key = f"{parent.id}:{i}"
+        hits[key] = {"chunk_id": key, "parent_id": parent.id, "doc_id": parent.doc_id, "doc_title": source["title"],
+                     "source": source["url"], "source_kind": "official", "text": text, "parent_text": parent.text,
+                     "citation_id": i, "applicable_version": source["applicable_version"], "checked_at": source["checked_at"]}
+    return hits
 
 
 def _restart_risks(tool_events):
@@ -89,7 +109,7 @@ def _restart_risks(tool_events):
         if event.get("executed") is False or result.get("status", "ok") != "ok":
             continue
         if name in ("tail_container_logs", "tail_log"):
-            data = _tool_data(result)
+            data = tool_data(result)
             text = data.get("text") or ""
             db_blocked = db_blocked or bool(DB_BLOCKING.search(text))
             if name == "tail_log":
@@ -98,7 +118,7 @@ def _restart_risks(tool_events):
                 if STARTUP_CONFIG_ERROR.search(text):
                     config_errors.add(target)
         elif name in ("list_containers", "inspect_recent_changes"):
-            data = _tool_data(result)
+            data = tool_data(result)
             for row in data.get("containers", []):
                 if row.get("name") and (row.get("status") in ("exited", "restarting", "dead")
                                         or row.get("matches_stable_ref") is False):
@@ -124,7 +144,30 @@ def _recommends_restart(answer):
     return False
 
 
-def check_answer(answer, references, evidence, missing, *, tool_events=(), proposals=()):
+def _render_root(answer, claim, root):
+    refs = list(dict.fromkeys(CITATION.findall(answer)))
+    # 根因结论由程序生成，保留其他段落中的观测与补证建议。
+    analysis = ROOT_SECTION.sub("", answer)
+    if root["status"] == "confirmed":
+        analysis = "\n".join(line for line in analysis.splitlines() if not ROOT_ASSERTION.search(line)).strip()
+        conclusion = f"已证实 {root['target']} {root['reason']}。"
+    else:
+        # 不让未核实的推断和变更建议随观测一起展示，同一行的独立补证建议仍可保留。
+        parts = re.split(r"(?<=[。！？；\n])", analysis)
+        analysis = "".join(part for part in parts if not ROOT_ASSERTION.search(part)
+                           and not CHANGE_ADVICE.search(part)).strip()
+        conclusion = f"根因未证实。{root['reason']}"
+    block = ["### 根因结论与证据链", conclusion]
+    for ref in root["evidence"]:
+        location = f"第 {ref['line_start']} 行 " if "line_start" in ref else ""
+        quote = ref["quote"].replace("`", "'")
+        block.append(f"- {LABELS[ref['tool']]}（{ref['evidence_id']}）{location} `{quote}`")
+    if remaining := [f"[{number}]" for number in refs if f"[{number}]" not in analysis]:
+        block.append("参考手册 " + " ".join(remaining))
+    return "\n".join(block) + ("\n\n" + analysis if analysis else "")
+
+
+def check_answer(answer, references, evidence, missing, *, tool_events=(), proposals=(), root_cause=None):
     allowed = {hit["citation_id"] for hit in references.values()}
     invalid = sorted({int(number) for number in CITATION.findall(answer)} - allowed)
     answer = CITATION.sub(lambda match: match[0] if int(match[1]) in allowed else "", answer)
@@ -143,10 +186,16 @@ def check_answer(answer, references, evidence, missing, *, tool_events=(), propo
         if risks:
             warnings.extend(risks)
             answer += "\n\n**处置红线**\n" + "\n".join(f"- {risk}" for risk in risks)
+    detail = {"checks": ["引用编号", "采集缺口", "HTTP 探针状态", "处置红线"], "warnings": warnings}
+    if root_cause is not None:
+        detail["checks"].append("根因现场证据")
+        detail["root_cause"] = root_cause
+        if root_cause["status"] != "confirmed":
+            warnings.append(root_cause["reason"])
     return answer, phase(
         "post_verify", "后验核对发现边界提醒" if warnings else "后验核对通过",
         "warning" if warnings else "ok",
-        detail={"checks": ["引用编号", "采集缺口", "HTTP 探针状态", "处置红线"], "warnings": warnings},
+        detail=detail,
     )
 
 
@@ -158,7 +207,8 @@ def _build_system_prompt(intent, *, live_site=False, requested_window=None, mode
         if requested_window:
             parts.append("请用不超过200字回答，先报窗口、样本与观测值，再解释风险及证据局限。")
         if replay:
-            parts.append("这是历史实测回放。引用实际窗口、样本量和数值，区分主机内存占用率与进程内存泄漏。")
+            parts.append("这是历史实测回放，按记录中的时间线和样本作答，限 300 字。只支持 30m、1h、2h。"
+                         "区分主机内存占用率与进程内存泄漏，不要声称本轮实际执行了操作。")
         if live_site and not requested_window and mode != "interpret" and not replay:
             parts.append(
                 "502、504、慢响应和应用报错是入口表象。先形成 2～3 个可证伪的候选假设，再逐项取证。"
@@ -176,11 +226,20 @@ def _build_system_prompt(intent, *, live_site=False, requested_window=None, mode
                 "Nginx 配置漂移且有健康基线时，先核对差异和 keepalive_timeout，再评估 reload_nginx_safe。"
                 "命中上述任一情形时，禁止主动建议重启应用容器或提交重启提案。用户明确要求白名单动作时，"
                 "保留人工审批流程并说明证据冲突的风险。\n"
-                "回答按以下四节呈现，保持简洁。\n"
+                "回答按以下四节呈现，正文控制在 1000 字以内。每节保留关键观测、判断和引用。\n"
                 "### 现象与入口证据\n"
                 "### 候选假设与证伪过程\n逐项标明证实 / 排除 / 待补充和对应工具依据。\n"
                 "### 根因结论与证据链\n写清因果链、[n] 引用和证据缺口。\n"
                 "### 分级处置建议\n区分止血措施、根治方案与恢复验收标准。"
+            )
+            causes = "、".join(f"{key}（{label}）" for key, label in ROOT_LABELS.items())
+            parts.append(
+                '最终返回 JSON，summary 写 Markdown，root_cause 为 null 或 '
+                '{"kind":"故障类型","target":"容器名","evidence_ids":["本轮工具消息的 tool_call_id"]}。'
+                f"可核对的类型有 {causes}。根因由程序根据同一目标的现场结果确认。"
+                "手册编号、对话历史和用户提供的推测不作为现场证据。"
+                "Keepalive 需要两侧同一连接的日志，连接池超时不代表已确认慢 SQL。"
+                "证据不足或冲突时将 root_cause 设为 null，并给出只读补证建议。"
             )
         if can_propose:
             parts.append(
@@ -202,12 +261,15 @@ def _build_system_prompt(intent, *, live_site=False, requested_window=None, mode
 
 async def collect_evidence(user, site_id, profile, snapshot):
     if snapshot is not None:
+        limit = 20 if snapshot.get("demo") or snapshot.get("log_selection") else 6
         bounded = {**snapshot, "items": snapshot["items"][-12:], "logs": [
-            {**log, "lines": [{**line, "text": line["text"][:500]} for line in log["lines"][-6:]]}
+            {**log, "lines": [{**line, "text": line["text"][:500]} for line in log["lines"][-limit:]]}
             for log in snapshot["logs"]
         ]}
+        if scope := snapshot.get("http_evidence"):
+            bounded = {**scope["window"], "http_evidence": scope, "logs": bounded["logs"], "probes": []}
         return bounded, ("search_runbook",), [], "正在使用固化故障快照"
-    if user.is_guest and site_id == REPLAY_SITE:
+    if site_id == REPLAY_SITE:
         return {"recorded_incident": docker_replay()["incident"], "source": "本地 Docker 历史实测回放"}, (
             "query_metric_trend", "search_runbook"), [], "已打开 Docker 历史实测回放"
     if user.is_guest:
@@ -236,14 +298,101 @@ async def collect_evidence(user, site_id, profile, snapshot):
     ], "已加载站点热状态与运维须知"
 
 
+def _submit_proposal(loop, request, site_name, publish):
+    """在事件循环中建单，向用户发送卡片，只将必要的工单字段返回给模型。"""
+    from fastapi import HTTPException
+
+    try:
+        future = asyncio.run_coroutine_threadsafe(request, loop)
+        ticket = future.result(timeout=15)
+    except TimeoutError:
+        future.cancel()
+        message = "提交超时，请核对审批列表"
+    except HTTPException as exc:
+        message = exc.detail
+    except Exception:
+        message = "创建待审批工单失败"
+    else:
+        publish({"type": "approval_ticket", "ticket": {**ticket, "site_name": site_name}})
+        return {
+            "status": "ok",
+            "summary": f"已提交待审批工单 · {ticket['action']}",
+            "data": untrusted_evidence({
+                "ticket_id": ticket["id"], "incident_id": ticket["incident_id"],
+                "action": ticket["action"], "params": ticket["params"],
+                "expected_state_hash": ticket["expected_state_hash"], "status": ticket["status"],
+            }),
+        }
+    return {"status": "error", "summary": message, "message": message}
+
+
+def _final_answer(result, facts, references, *, proposals, failures, verify_root, requested_window):
+    # 工具循环的预算提示不属于模型 JSON，核验完根因后再展示。
+    limit_note = result.get("tool_limit_note", "")
+    answer = result["answer"].removesuffix(limit_note)
+    if result.get("end_reason") == "model_error":
+        if result.get("finish_reason") == "length":
+            answer = "模型输出达到长度上限，回答被截断。已保留本次采样，可仅重新解读证据。"
+        elif "Timeout" in answer or "timeout" in answer:
+            answer = "模型解读超时，已返回的采样仍然保留。"
+        elif "截断" in answer or "ValueError" in answer:
+            answer = "模型未返回可用的完整答复，请核对已采集的证据。"
+    if requested_window and result.get("end_reason") in ("model_error", "budget_refused"):
+        data = facts["requested_trend"]
+        samples = data.get("series", {})
+        values = []
+        for key, label, unit in (("mem_pct", "内存", "%"), ("cpu_pct", "CPU", "%"),
+                                 ("elapsed_ms", "探针延迟", " ms")):
+            if row := samples.get(key):
+                values.append(f"{label}：{row['samples']} 条，{row['first']}{unit} → "
+                              f"{row['last']}{unit}，峰值 {row['peak']}{unit}。")
+        if values:
+            answer += f"\n\n已读取{data.get('source', '站点历史采样')}（{data['from']} 至 {data['until']}）：\n" + "\n".join(values)
+            answer += "\n这些采样可供核对变化，确认内存泄漏还需进程或堆内存证据。"
+    claim = None
+    if answer.lstrip().startswith("{"):
+        try:
+            parsed = json.loads(answer)
+            if isinstance(parsed, dict) and isinstance(parsed.get("summary"), str):
+                answer = parsed["summary"]
+                claim = parsed.get("root_cause")
+        except ValueError:
+            pass
+    tool_events = result.get("tool_events", ())
+    root = None
+    if verify_root and result.get("end_reason") == "answered":
+        root = verify_site_root(claim, tool_events)
+        answer = _render_root(answer, claim, root)
+    answer = redact(answer + limit_note)["text"]
+    # 保留原有可核对的慢请求摘要。
+    if not requested_window and (routes := facts.get("http", {}).get("slow_routes")):
+        row = routes[0]
+        share = row.get("upstream_fraction")
+        pct = f"，上游占 {share:.0%}" if share is not None else ""
+        answer = f"{row['path']} 的 P95 为 {row['p95_seconds']:.3f} 秒（{row['samples']} 条样本{pct}）。\n\n" + answer
+    missing = bool(failures) or bool(requested_window and facts["requested_trend"]["status"] != "ok") or any(
+        item["result"].get("status") in UNAVAILABLE for item in tool_events
+    )
+    return check_answer(
+        answer, references, facts, missing, tool_events=tool_events, proposals=proposals, root_cause=root,
+    )
+
+
 async def stream(container, user, site_id, question, *, evidence=None, profile=None, viewer_id=None, snapshot=None,
-                 history=(), custom_model=None, mode="diagnose", allow_actions=False, session_id=None):
+                 history=(), custom_model=None, mode="diagnose", allow_actions=False, session_id=None, assist_attempt=None,
+                 stop=None):
     start = time.perf_counter()
     greeting = social_reply(question)
     if greeting:
         yield {"type": "token", "text": greeting, "delta": greeting}
         yield {"type": "done", "summary": {"status": "completed", "intent": "greeting", "tool_count": 0}}
         return
+
+    scoped_replay = bool(snapshot and snapshot.get("http_evidence"))
+    replay = site_id == REPLAY_SITE
+    preapproval = replay and ((profile or {}).get("preapproval") or "审批前" in question)
+    if scoped_replay or preapproval:
+        history, evidence = (), None
 
     def select_intent():
         with model_allowance(user.user_id, user.tenant_id), custom_llm_context(custom_model):
@@ -252,7 +401,8 @@ async def stream(container, user, site_id, question, *, evidence=None, profile=N
                 get_model=lambda: classifier(container, user.tenant_id, allow_fast=not user.is_guest and not custom_model),
             )
 
-    intent = "chat" if mode == "interpret" else await asyncio.to_thread(select_intent)
+    guide = official_request(question) if mode != "interpret" and not (snapshot or evidence) else {}
+    intent = "retrieve" if guide else "chat" if mode == "interpret" else await asyncio.to_thread(select_intent)
     if intent == "clarify" or (intent in ("diagnose", "review") and not site_id):
         answer = CLARIFY if intent == "clarify" else CHOOSE_SITE
         yield {"type": "token", "text": answer, "delta": answer}
@@ -264,14 +414,21 @@ async def stream(container, user, site_id, question, *, evidence=None, profile=N
         yield phase("queued", "已接收排查请求", detail={"history_messages": len(history)})
         yield phase("env_context", "正在读取站点观测", "running")
         facts, tools, failures, context_message = await collect_evidence(user, site_id, profile or {}, snapshot)
+        if preapproval and "recorded_incident" in facts:
+            record = facts["recorded_incident"]
+            facts["recorded_incident"] = {k: record[k] for k in (
+                "opened", "path", "samples", "error_percent", "before", "action", "target", "requests"
+            )}
+            context_message = "仅展示审批前的故障请求，动作尚未批准"
+            tools = ()
     else:
         facts, failures, context_message = {}, [], ""
         tools = ("search_runbook",) if intent == "retrieve" else ()
 
     def trend_data(window, chart=False):
+        if replay:
+            return replay_trend(window, chart=chart)
         if user.is_guest:
-            if site_id == REPLAY_SITE:
-                return replay_trend(window, chart=chart)
             return demo_trend(profile or {}, window, chart=chart)
         return query_metric_trend(user.tenant_id, site_id, window, chart=chart)
 
@@ -294,6 +451,10 @@ async def stream(container, user, site_id, question, *, evidence=None, profile=N
             requested_window = "30m"
         elif re.search(r"一天|24\s*(?:小时|h)", question, re.I):
             requested_window = "24h"
+        elif re.search(r"一(?:个)?小时|(?<!\d)1\s*(?:个?小时|h)", question, re.I):
+            requested_window = "1h"
+        elif re.search(r"一周|七天|(?<!\d)7\s*(?:天|d)", question, re.I):
+            requested_window = "7d"
     if requested_window:
         capture = await asyncio.to_thread(trend_data, requested_window, True)
         data = {**capture, "series": {name: {k:v for k,v in metric.items() if k not in ("points", "gap_starts")}
@@ -301,14 +462,16 @@ async def stream(container, user, site_id, question, *, evidence=None, profile=N
         trend = trend_result(data)
         facts["requested_trend"] = data
         tools = tuple(name for name in tools if name != "query_metric_trend")
-        if user.is_guest and site_id == REPLAY_SITE and not re.search(r"手册|知识库|指南", question):
-            tools = ()
         yield {"type": "tool", "tool_call_id": "requested-trend", "round": 0, "name": "query_metric_trend",
                "label": LABELS["query_metric_trend"], "args": {"window": requested_window},
                "trend": {**capture, "site": profile.get("name") if profile else site_id,
                          "source": capture.get("source", "站点历史采样"),
                          "offline": any(failure["name"] == "Node Agent" for failure in failures)}, "executed": True,
                "status": trend["status"], "summary": trend["summary"], "data": trend.get("data", "")}
+    if site_diagnosis and replay and not re.search(r"手册|知识库|指南", question):
+        # 回放只含两小时固定数据，避免反复拉取无关手册和超出范围的观测。
+        tools = tuple(name for name in tools if name != "search_runbook")
+    verify_root = site_diagnosis and not user.is_guest and not replay and not requested_window
     hot = facts.get("hot_state", {})
     observation = {}
     if site_diagnosis and snapshot is not None:
@@ -325,12 +488,14 @@ async def stream(container, user, site_id, question, *, evidence=None, profile=N
         yield {"type": "evidence", "data": facts}
     queue = asyncio.Queue()
     loop = asyncio.get_running_loop()
-    cancel = Event()
+    cancel = stop or Event()
+    closed = False
     references = {}
     references_lock = Lock()
 
     def publish(event):
-        if not cancel.is_set():
+        # 失去运行权后仍需唤醒等待结果的流；断开连接后不再投递。
+        if not closed and (not cancel.is_set() or event["type"] == "_result"):
             loop.call_soon_threadsafe(queue.put_nowait, {**event, "at": _now().isoformat() + "Z"})
 
     class Trace:
@@ -348,7 +513,10 @@ async def stream(container, user, site_id, question, *, evidence=None, profile=N
     def relay(event):
         kind = event["type"]
         if kind == "token":
-            publish({"type": "token", "text": event["delta"], "delta": event["delta"]})
+            if not verify_root:
+                publish({"type": "token", "text": event["delta"], "delta": event["delta"]})
+        elif kind == "answer_reset" and verify_root:
+            return  # 站点诊断的草稿在现场核对前不发送给用户。
         elif kind in ("tool_start", "tool"):
             name = event["name"] if event["name"] in LABELS else "unknown"
             view = {key: event[key] for key in ("type", "tool_call_id", "round")}
@@ -373,6 +541,8 @@ async def stream(container, user, site_id, question, *, evidence=None, profile=N
     def analyze():
         with SessionLocal() as db:
             viewer = replace(user, user_id=viewer_id) if viewer_id else user
+            if mode == "interpret" and evidence:
+                references.update(_retry_guides(db, evidence))
             kb = kb_summary(db, viewer)
             guard = settings_view(db, user.tenant_id)
             rounds = guard["max_diagnosis_rounds"]
@@ -396,41 +566,21 @@ async def stream(container, user, site_id, question, *, evidence=None, profile=N
 
         def execute(name, args):
             if name == "propose_remediation":
-                from fastapi import HTTPException
-
                 from app.services.managed_approval import request_chat_action
 
-                try:
-                    future = asyncio.run_coroutine_threadsafe(
-                        request_chat_action(
-                            container, user.tenant_id, site_id, args["action"], args.get("target"),
-                            reason=args.get("reason", ""), session_id=session_id,
-                        ),
-                        loop,
-                    )
-                    ticket = future.result(timeout=15)
-                except HTTPException as exc:
-                    return {"status": "error", "summary": exc.detail, "message": exc.detail}
-                except Exception:
-                    return {"status": "error", "summary": "创建待审批工单失败", "message": "创建待审批工单失败"}
-                payload = {**ticket, "site_name": (profile or {}).get("name", "站点")}
-                publish({"type": "approval_ticket", "ticket": payload})
-                return {
-                    "status": "ok",
-                    "summary": f"已提交待审批工单 · {args['action']}",
-                    "data": untrusted_evidence({
-                        "ticket_id": ticket["id"], "incident_id": ticket["incident_id"],
-                        "action": ticket["action"], "params": ticket["params"],
-                        "expected_state_hash": ticket["expected_state_hash"], "status": ticket["status"],
-                    }),
-                }
+                request = request_chat_action(
+                    container, user.tenant_id, site_id, args["action"], args.get("target"),
+                    reason=args.get("reason", ""), session_id=session_id, assist_attempt=assist_attempt,
+                )
+                return _submit_proposal(loop, request, (profile or {}).get("name", "站点"), publish)
             if name == "query_metric_trend":
                 return trend_result(trend_data(args.get("window", "2h")))
             if name != "search_runbook":
                 return read_tool(user.tenant_id, site_id, name, args)
             stats = {}
             hits = retrieve_for_case(container, user.tenant_id, viewer.user_id,
-                                     {"site_id": site_id, "profile": profile or {}}, args["query"], args.get("top_k", 3),
+                                     {"site_id": site_id, "profile": profile or {}, **guide},
+                                     args["query"], args.get("top_k", 3),
                                      stats=stats, lexical_only=user.is_guest and custom_model is not None,
                                      guest_user_id=user.user_id if user.is_guest else None)
             check_cancelled()
@@ -442,17 +592,31 @@ async def stream(container, user, site_id, question, *, evidence=None, profile=N
                         references[key] = {**hit, "citation_id": len(references) + 1}
                     selected.append({field: references[key][field] for field in ("citation_id", "doc_title", "text")})
                 meta = {"query": safe_text(args["query"], 512), "recalled": stats.get("recalled", len(hits)),
+                        "routes": stats.get("routes", []),
                         "top_k": len(hits), "kb_doc_count": kb["doc_count"], "kb_version": kb["version"]}
                 publish(phase("rag", f"知识库召回 {meta['recalled']} 条，返回 {len(hits)} 条", detail=meta))
                 publish({"type": "retrieval", "hits": list(references.values()), "meta": meta})
             return {"status": "ok" if hits else "no_samples", "summary": f"取得 {len(hits)} 条运维手册证据",
                     "data": untrusted_evidence(selected)}
 
+        live_site = bool(hot.get("wss_online")) and not user.is_guest and snapshot is None
         prompt = _build_system_prompt(
-            intent, mode=mode, requested_window=requested_window, can_propose=can_propose,
-            live_site=bool(hot.get("wss_online")) and not user.is_guest and snapshot is None,
-            replay=user.is_guest and site_id == REPLAY_SITE,
+            "chat" if guide else intent, mode=mode, requested_window=requested_window, can_propose=can_propose,
+            live_site=live_site,
+            replay=replay,
         )
+        if guide:
+            facts["official_guide"] = execute("search_runbook", {"query": question[:500]})["data"]
+            active_tools = ()
+        elif references:
+            publish({"type": "retrieval", "hits": list(references.values()), "meta": {"top_k": len(references)}})
+        if guide or references:
+            prompt += "根据随附官方指南片段回答，使用 [编号] 标明来源。资料不足时明确说明。\n"
+        if preapproval:
+            prompt += "当前只分析审批前的请求和风险，尚未批准执行，无复测结论。\n"
+        if scoped_replay:
+            prompt += "本次按告警快照复盘。按同一窗口和实例说明三类证据的实际覆盖时间、样本数与缺口。\n"
+            prompt += "缺少可归属的证据时保留待确认结论。手册只供参考。\n"
         if facts or evidence:
             prompt += untrusted_evidence({**facts, "attached_evidence": evidence})
         if user.is_guest and history:
@@ -462,11 +626,13 @@ async def stream(container, user, site_id, question, *, evidence=None, profile=N
             check_cancelled()
             llm = active_llm(container)
             if not hasattr(llm, "_api"):
-                return {"answer": "当前模型不可用，仍可查看已采集证据。", "tool_events": []}
+                return {"answer": "当前模型不可用，仍可查看已采集证据。", "tool_events": [], "end_reason": "model_error"}
             return run_tool_loop(
-                safe_text(question, 2000), llm._api, execute, history=() if user.is_guest else history, system_prompt=prompt,
+                safe_text(question, ASSIST_QUESTION_LIMIT), llm._api, execute,
+                history=() if user.is_guest else history, system_prompt=prompt,
                 tool_names=active_tools, timeout=25, max_rounds=rounds, max_tool_calls=12,
-                output_cap=4096 if requested_window or mode == "interpret" else None,
+                output_cap=4096 if requested_window or mode == "interpret" or (
+                    site_diagnosis and (live_site or site_id == REPLAY_SITE)) else None,
             )
 
     def run():
@@ -483,16 +649,23 @@ async def stream(container, user, site_id, question, *, evidence=None, profile=N
     worker = asyncio.create_task(asyncio.to_thread(run))
     draft, rendered, proposals = [], [], []
     rounds = 0
+    finish_reason = None
     try:
         while True:
             event = await queue.get()
             kind = event["type"]
             if kind == "_result":
                 result = event["result"]
+                if result.get("end_reason") == "model_error" and finish_reason:
+                    result["finish_reason"] = finish_reason
                 break
+            if kind == "model_call":
+                finish_reason = event.get("finish_reason")
             if kind == "plan_round":
                 rounds = event["round"]
             if kind == "approval_ticket":
+                if any(t["id"] == event["ticket"]["id"] for t in proposals):
+                    continue
                 proposals.append(event["ticket"])
             if kind == "answer_reset":
                 draft.clear()
@@ -505,43 +678,10 @@ async def stream(container, user, site_id, question, *, evidence=None, profile=N
                 rendered.append(event["text"])
             yield event
 
-        answer = result["answer"]
-        if result.get("end_reason") == "model_error":
-            if "Timeout" in answer or "timeout" in answer:
-                answer = "模型解读超时，已返回的采样仍然保留。"
-            elif "截断" in answer or "ValueError" in answer:
-                answer = "模型未返回可用的完整答复，请核对已采集的证据。"
-        if requested_window and result.get("end_reason") in ("model_error", "budget_refused"):
-            data = facts["requested_trend"]
-            samples = data.get("series", {})
-            values = []
-            for key, label, unit in (("mem_pct", "内存", "%"), ("cpu_pct", "CPU", "%"),
-                                     ("elapsed_ms", "探针延迟", " ms")):
-                if row := samples.get(key):
-                    values.append(f"{label}：{row['samples']} 条，{row['first']}{unit} → "
-                                  f"{row['last']}{unit}，峰值 {row['peak']}{unit}。")
-            if values:
-                answer += f"\n\n已读取{data.get('source', '站点历史采样')}（{data['from']} 至 {data['until']}）：\n" + "\n".join(values)
-                answer += "\n这些采样可供核对变化，确认内存泄漏还需进程或堆内存证据。"
-        if answer.lstrip().startswith("{"):
-            try:
-                parsed = json.loads(answer)
-                if isinstance(parsed, dict) and isinstance(parsed.get("summary"), str):
-                    answer = parsed["summary"]
-            except ValueError:
-                pass
-        answer = redact(answer)["text"]
-        # 保留原有可核对的慢请求摘要。
-        if not requested_window and (routes := facts.get("http", {}).get("slow_routes")):
-            row = routes[0]
-            share = row.get("upstream_fraction")
-            pct = f"，上游占 {share:.0%}" if share is not None else ""
-            answer = f"{row['path']} 的 P95 为 {row['p95_seconds']:.3f} 秒（{row['samples']} 条样本{pct}）。\n\n" + answer
-        tool_events = result.get("tool_events", ())
-        missing = bool(failures) or bool(requested_window and facts["requested_trend"]["status"] != "ok") or any(
-            item["result"].get("status") in UNAVAILABLE for item in tool_events
+        answer, verification = _final_answer(
+            result, facts, references, proposals=proposals, failures=failures,
+            verify_root=verify_root, requested_window=requested_window,
         )
-        answer, verification = check_answer(answer, references, facts, missing, tool_events=tool_events, proposals=proposals)
         if answer != "".join(rendered):
             yield {"type": "answer_reset"}
             yield {"type": "token", "text": answer, "delta": answer}
@@ -550,17 +690,28 @@ async def stream(container, user, site_id, question, *, evidence=None, profile=N
         status = {"cancelled": "cancelled", "budget_refused": "blocked", "model_error": "failed"}.get(
             result.get("end_reason"), "completed")
         retry_summary = {}
+        if status == "failed" and finish_reason:
+            retry_summary["finish_reason"] = finish_reason
         if status in ("failed", "blocked") and (facts or evidence):
             # 只保存可再次解释的观察值；不保存执行凭据，也不在重试时重放工具。
             retry_facts = {"source": context_message, "observation": observation,
                            "trend": facts.get("requested_trend"), "incident": facts.get("recorded_incident"),
                            "prior_evidence": safe_text(evidence, 2500) if evidence else None}
-            retry_summary["retry_evidence"] = safe_text(json.dumps(retry_facts, ensure_ascii=False), 6000)
+            if guide or (mode == "interpret" and references):
+                retry_facts["prior_evidence"] = None
+                retry_facts["official_guide"] = [
+                    {"citation_id": hit["citation_id"], "doc_title": hit["doc_title"], "text": hit["text"][:1000],
+                     "parent_id": hit.get("parent_id")}
+                    for hit in references.values()
+                ]
+            if any(retry_facts.values()):
+                retry_summary["retry_evidence"] = safe_text(json.dumps(retry_facts, ensure_ascii=False), 6000)
         yield {"type": "done", "summary": {**retry_summary, "status": status, "duration_ms": round((time.perf_counter() - start) * 1000),
                                            "rounds": rounds, "intent": intent,
                                            "tool_count": result.get("tool_calls_executed", 0) + int(bool(requested_window)),
                                            "verification": verification["status"]}}
     finally:
+        closed = True
         cancel.set()
         # run_cancelable 关闭上游流。已开始的只读 RPC 仍由自身超时约束。
         if not worker.done():

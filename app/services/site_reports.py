@@ -24,7 +24,7 @@ def record_sample(db, site, result, online):
     state = result.get("state", "unknown")
     elapsed = result.get("elapsed_ms")
     record_event(db, site.tenant_id, site.user_id, "site_observation", site.id, SAMPLE_EVENT,
-                 {"state": state, "elapsed_ms": elapsed if state == "normal" else None, "agent_online": online})
+                 {"state": state, "elapsed_ms": elapsed, "http_status": result.get("http_status"), "agent_online": online})
     site.data = {**site.data, "inspection_sample_at": event_at(None, now)}
 
 
@@ -36,7 +36,8 @@ def _samples(db, site, start, end):
 
 
 def _p95(samples):
-    values = sorted(row["elapsed_ms"] for row in samples if isinstance(row.get("elapsed_ms"), (int, float)))
+    values = sorted(row["elapsed_ms"] for row in samples
+                    if row.get("state", "normal") == "normal" and isinstance(row.get("elapsed_ms"), (int, float)))
     return round(values[ceil(len(values) * .95) - 1], 1) if values else None
 
 

@@ -70,6 +70,11 @@ def test_plain_chat_retrieves_and_preserves_owned_manual_excerpts(client, admin_
     assert missing["hits"] == [] and "没有在你已生效的手册中找到" in missing["answer"]
     assert len(prompts) == 1
 
+    official = ask(owner, session, "请根据内置官方排障手册解释 Nginx connection refused")
+    assert official["hits"] and all(hit["source_kind"] == "official" for hit in official["hits"])
+    exact = ask(owner, session, "请解释资料「Nginx：反向代理 502 / 504 排查」中的检查方法")
+    assert {hit["doc_id"] for hit in exact["hits"]} == {"official-nginx-upstream"}
+
 
 def test_plain_chat_connection_failure_reports_model_error(client, monkeypatch):
     user = register(client, "assistant_connection_error", "quota-pass-123")
@@ -147,7 +152,7 @@ def test_case_draft_tracks_explicitly_and_retrieval_budget_returns_429(client, m
     assert tracked.status_code == 200 and tracked.json()["draft"] is False
     assert client.get(query, headers=user).json()["total"] == 1
 
-    def quota_exhausted(*args):
+    def quota_exhausted(*args, **kwargs):
         raise BudgetExceededError("今天的模型额度不足")
 
     monkeypatch.setattr("app.api.maintenance_workspace.retrieve_for_case", quota_exhausted)

@@ -4,10 +4,12 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.auth.deps import AuthUser, get_current_user
 from app.db.base import get_db
+from app.db.models import User
 from app.services.handoff_service import (
     assign_case_handoff,
     list_received_handoffs,
@@ -34,6 +36,18 @@ def assign_handoff(
 @router.delete("/cases/{case_id}/handoff")
 def revoke_handoff(case_id: str, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
     return revoke_case_handoff(db, user, case_id)
+
+
+@router.get("/handoff-candidates")
+def handoff_candidates(user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    if user.is_guest:
+        return {"items": []}
+    names = db.scalars(
+        select(User.username)
+        .where(User.tenant_id == user.tenant_id, User.id != user.user_id)
+        .order_by(User.username)
+    ).all()
+    return {"items": list(names)}
 
 
 @router.get("/handoffs")

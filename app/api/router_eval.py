@@ -90,14 +90,35 @@ def overview(user: AuthUser = Depends(get_current_user), db: Session = Depends(g
         frozen = json.loads((_EVAL_ROOT / "offline_retrieval_baseline.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         frozen = {}
+    from app.services.official_library import BY_ID
+    from eval.composite_fault_eval import COMPOSITE_CASES
+
     metrics = frozen.get("metrics", {})
     recent = tickets(db, user).order_by(ApprovalTicket.created_at.desc()).limit(50).all()
     statuses = [ticket.status for ticket, *_ in recent]
+    composite_meta = {
+        "startup_config_regression_502": ("假象 502 → 新版本缺配置启动即退", "禁止重启容器，优先核对配置或评估回滚"),
+        "db_pool_exhaustion_504": ("假象 504（资源空闲）→ 慢 SQL 打满连接池", "禁止盲目重启容器，先限流并核查阻塞会话"),
+        "nginx_keepalive_drift_502": ("假象偶发 502 → Nginx 配置漂移与 Keepalive 竞态", "禁止盲目重启应用，先核对配置差异或安全重载"),
+    }
     return {
         "recall_at_5": metrics.get("v1/test/hybrid/recall@5"),
         "mrr_at_5": metrics.get("v1/test/hybrid/mrr@5"),
         "queries": frozen.get("coverage", {}).get("v1/test"),
         "token_reduction": frozen.get("context_budget", {}).get("reduction_percent"),
+        "official_kb_count": len(BY_ID),
+        "composite_cases": [
+            {
+                "id": case.id,
+                "title": composite_meta.get(case.id, (case.id, ""))[0],
+                "guardrail": composite_meta.get(case.id, (case.id, ""))[1],
+                "target": case.target,
+                "http_status": case.http_status,
+                "required_tools": sorted(case.required_tools),
+                "runbook_ids": sorted(case.runbook_ids),
+            }
+            for case in COMPOSITE_CASES
+        ],
         "approvals": {"succeeded": statuses.count("succeeded"), "stale": statuses.count("stale"),
                       "rolled_back": statuses.count("rolled_back"), "count": len(statuses)},
         "raw_access": not user.is_guest and user.tenant_id == "default" and get_settings().app_env != "production",

@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.services.case_service import case_status, is_archived
 from app.services.evidence_checks import analyze_samples, summarize_evidence
+from app.services.visitor_service import DEMO_RECORD_PREFIX, VISITOR_TENANT
 
 
 class EvidenceSpan(BaseModel):
@@ -215,8 +216,17 @@ def report_output(report, hits, events):
 
 def case_dict(case):
     sample_checks = analyze_samples(case.data)
-    verification = sample_checks["verification"]
     report = case.data.get("report")
+    # 预设案例验收的是延迟、订单和搜索命中数，不能用 HTTP 状态码替代。
+    if report and case.data.get("demo_history_version") and case.tenant_id == VISITOR_TENANT:
+        from app.services.visitor_examples import INCIDENTS
+
+        for example in INCIDENTS:
+            if (case.session_id == DEMO_RECORD_PREFIX + example.key + "-case" and example.verification
+                    and [e["text"] for e in case.data["evidence"]] == [example.evidence, example.verification]):
+                sample_checks.update(scope="仅限演示案例的业务复测记录", verification=report["verification"])
+                break
+    verification = sample_checks["verification"]
     if report and report.get("workflow", "diagnose") in ("diagnose", "review"):
         report = ground_recovery_claims(
             {**report, "observations": [dict(item) for item in report.get("observations", [])]},

@@ -8,6 +8,7 @@ import secrets
 from contextlib import aclosing
 from dataclasses import replace
 from io import BytesIO
+from threading import Event
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile
@@ -21,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 from app.api.router_node import online_key
 from app.auth.deps import AuthUser, authenticated_user, get_current_user, require_workspace_user, workspace_viewer
 from app.config import get_settings
-from app.db.base import SessionLocal, get_db
+from app.db.base import SessionLocal, get_db, run_with_sqlite_retry
 from app.db.models import (
     AgentRun,
     AgentRunEvent,
@@ -31,12 +32,10 @@ from app.db.models import (
     Incident,
     IncidentEvidence,
     IncidentNotification,
-    Message,
     SiteTopology,
     SupportCase,
     WebsiteProfile,
     _now,
-    _uuid,
 )
 from app.executor import NodeUnavailable
 from app.executor.wss import executor
@@ -44,6 +43,7 @@ from app.services.cache import get_cache
 from app.services.credentials import LLM_CREDENTIAL, SITE_CREDENTIAL, SMTP_CREDENTIAL, save_credential
 from app.services.custom_model import MODEL_SCOPES, CustomModelConfig, validate_custom_model_endpoint
 from app.services.incident_service import lock_site
+from app.services.managed_assist_session import ASSIST_QUESTION_LIMIT, assist_heartbeat, reserve_assist, save_assist
 from app.services.managed_context import agent_state as _site_agent
 from app.services.managed_guardrails import settings_view, site_policy, update_settings, update_site
 from app.services.support_evidence import owned_site, redact
@@ -56,7 +56,10 @@ class ManagedRoute(APIRoute):
         async def validated(request):
             try:
                 return await handler(request)
-            except RequestValidationError:
+            except RequestValidationError as exc:
+                if any(error["loc"] == ("body", "question") and error["type"] == "string_too_long"
+                       for error in exc.errors()):
+                    raise HTTPException(422, f"站点助手的问题不能超过 {ASSIST_QUESTION_LIMIT} 字，请缩短问题或将日志作为附件提交") from None
                 raise HTTPException(422, "请核对站点或凭据配置字段") from None
 
         return validated
@@ -102,9 +105,11 @@ def save_control_settings(body: SettingsIn, user: AuthUser = Depends(require_wor
 
 @router.get("/control")
 def control(user: AuthUser = Depends(authenticated_user), db: Session = Depends(get_db)):
+    from app.db.models import ApprovalRequest
     from app.services.assistant_quota import tenant_usage, usage
     from app.services.knowledge_access import kb_summary
     from app.services.managed_activity import owned_sites, tickets
+    from app.services.visitor_service import DEMO_RECORD_PREFIX
 
     viewer = workspace_viewer(user)
     sites = owned_sites(db, viewer).filter(WebsiteProfile.agent_token_hash.is_not(None)).all()
@@ -118,12 +123,16 @@ def control(user: AuthUser = Depends(authenticated_user), db: Session = Depends(
     limit = 0 if user.is_guest else config["daily_token_limit"]
     ledger = tenant_usage(db, user.tenant_id) if limit else personal
     agents = [_site_agent(site) for site in sites]
+    drafts = db.query(ApprovalRequest).filter_by(tenant_id=user.tenant_id, status="pending")
+    if user.is_guest:
+        drafts = drafts.filter(ApprovalRequest.id.startswith(DEMO_RECORD_PREFIX))
+    repairs = tickets(db, viewer).filter(ApprovalTicket.status == "pending", Incident.status == "awaiting_approval")
     kb = kb_summary(db, viewer)
     return {**config, "online": sum(node["online"] for node in agents), "total": len(sites),
             "demo_agents": demo_agents,
             "last_heartbeat_at": max((node["last_heartbeat_at"] for node in agents if node["last_heartbeat_at"]),
                                      default=None),
-            "pending_approvals": tickets(db, viewer).filter(ApprovalTicket.status == "pending").count(),
+            "pending_approvals": drafts.count() + repairs.count(),
             "active_alerts": _owned_incidents(db, viewer).filter(Incident.status.in_(("open", "needs_review"))).count(),
             "kb_version": kb["version"], "kb_doc_count": kb["doc_count"], "tokens": ledger["used"],
             "daily_token_limit": limit or personal["limit"]}
@@ -506,7 +515,7 @@ def topology(site_id: str, user: AuthUser = Depends(get_current_user), db: Sessi
 
 
 @router.get("/sites/{site_id}/metrics-series")
-def metrics_series(site_id: str, range: Literal["30m", "1h", "2h", "24h"] = "1h",
+def metrics_series(site_id: str, range: Literal["30m", "1h", "2h", "24h", "7d"] = "1h",
                    user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
     from app.services.managed_context import REPLAY_SITE, _replay_metrics_series, site_metrics_series
 
@@ -568,7 +577,7 @@ def incidents(site_id: str | None = None, user: AuthUser = Depends(get_current_u
 
 @router.get("/incidents/{incident_id}")
 def incident_detail(incident_id: str, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
-    from app.services.incident_evidence import case_evidence
+    from app.services.incident_evidence import case_evidence, snapshot_view
     from app.services.incident_notifications import list_notices
     from app.services.managed_approval import ticket_dict
 
@@ -588,8 +597,10 @@ def incident_detail(incident_id: str, user: AuthUser = Depends(get_current_user)
             investigation = {"status": run.status, "reason": (run.data.get("result") or {}).get("end_reason"),
                              "reads": [{"at": event.created_at.isoformat() + "Z", **event.detail} for event in reads]}
     evidence = case.data.get("evidence", []) if case else []
-    if snapshot and incident.data.get("demo") is True:
-        evidence = case_evidence(snapshot.data)
+    if snapshot:
+        view = snapshot_view(snapshot.data, incident.data, kind=incident.kind)
+        if view.get("http_evidence") or incident.data.get("demo") is True:
+            evidence = case_evidence(view)
     threads = (db.query(AgentRun.session_id).join(ChatSession, ChatSession.id == AgentRun.session_id)
                .filter(ChatSession.tenant_id == user.tenant_id, ChatSession.user_id == user.user_id,
                        ChatSession.deleted_at.is_(None), AgentRun.data["incident_id"].as_string() == incident.id)
@@ -722,6 +733,7 @@ async def propose(incident_id: str, body: ProposalIn, user: AuthUser = Depends(r
 
 
 class ChatApprovalIn(BaseModel):
+    request_id: str | None = Field(default=None, pattern=r"^[0-9a-f-]{36}$")
     action: Literal["restart_container", "reload_nginx_safe", "rollback_container", "cleanup_temp_logs"]
     target: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
     reason: str = Field(default="", max_length=240)
@@ -745,26 +757,14 @@ def _chat_approval_inputs(site_id, session_id, user):
 
 @router.post("/sites/{site_id}/chat-approval")
 async def create_chat_approval(site_id: str, body: ChatApprovalIn, user: AuthUser = Depends(require_workspace_user)):
-    from app.services.managed_approval import ACTION_LABELS, request_chat_action
+    from app.services.managed_approval import request_chat_action
 
     container, site_name, thread_id = await run_in_threadpool(_chat_approval_inputs, site_id, body.session_id, user)
     ticket = await request_chat_action(
         container, user.tenant_id, site_id, body.action, body.target,
-        reason=body.reason, session_id=thread_id,
+        reason=body.reason, session_id=thread_id, manual_user_id=user.user_id, request_id=body.request_id,
     )
-    payload = {**ticket, "site_name": site_name}
-    if thread_id:
-        def _record_message():
-            with SessionLocal() as wdb:
-                label = ACTION_LABELS.get(body.action, body.action)
-                desc = f"已提交受控运维审批工单：{label}" + (f"（目标：{body.target}）" if body.target else "") + "。请核对现场状态 Hash 后点击「同意并执行自愈」。"
-                wdb.add(Message(
-                    tenant_id=user.tenant_id, session_id=thread_id, role="assistant", content=desc,
-                    meta={"managed_site_id": site_id, "approval_tickets": [payload]},
-                ))
-                wdb.commit()
-        await run_in_threadpool(_record_message)
-    return payload
+    return {**ticket, "site_name": site_name}
 
 
 class PriorTurn(BaseModel):
@@ -772,8 +772,13 @@ class PriorTurn(BaseModel):
     content: str = Field(max_length=2400)
 
 
+class LogSelection(BaseModel):
+    source: str = Field(min_length=1, max_length=128)
+    lines: list[int] = Field(min_length=1, max_length=20)
+
+
 class AssistIn(BaseModel):
-    question: str = Field(min_length=1, max_length=2000)
+    question: str = Field(min_length=1, max_length=ASSIST_QUESTION_LIMIT)
     evidence: str | None = Field(default=None, max_length=8000)
     incident_id: str | None = Field(default=None, max_length=64)
     session_id: str | None = Field(default=None, max_length=64)
@@ -781,76 +786,55 @@ class AssistIn(BaseModel):
     mode: Literal["auto", "diagnose", "interpret"] = "diagnose"
     allow_actions: bool = False
     history: list[PriorTurn] = Field(default_factory=list, max_length=6)
-
-
-def _save_assist(user, site_id, body, output, steps, hits, summary, approval_tickets=()):
-    with SessionLocal() as db:
-        thread = db.query(ChatSession).filter_by(id=body.session_id, tenant_id=user.tenant_id,
-                                                user_id=user.user_id, deleted_at=None, assistant_chat=True).with_for_update().first()
-        if thread is None or db.query(AgentRun.id).filter_by(session_id=thread.id, request_id=body.request_id).first():
-            return
-        incident_id = body.incident_id or next((t.get("incident_id") for t in approval_tickets if t.get("incident_id")), None)
-        run = AgentRun(id=_uuid(), tenant_id=user.tenant_id, session_id=thread.id, request_id=body.request_id, mode="site_assist",
-                       status=summary.get("status", "completed"), data={"managed_site_id": site_id, "incident_id": incident_id},
-                       event_seq=len(steps))
-        db.add(run)
-        db.flush()
-        for index, step in enumerate(steps, 1):
-            db.add(AgentRunEvent(run_id=run.id, tenant_id=user.tenant_id, seq=index, kind=step["type"], detail=step))
-        observations = [step.get("message") or " · ".join(filter(None, [step.get("name"), step.get("summary")]))
-                        for step in steps if step["type"] in ("phase", "tool")]
-        trace = {**summary, "steps": [step for step in steps if step["type"] in ("phase", "plan_round", "plan_round_end", "tool_plan")],
-                 "tools": [step for step in steps if step["type"] == "tool"]}
-        assistant_meta = {"run_id": run.id, "incident_id": incident_id, "incident_snapshot": bool(body.incident_id), "managed_site_id": site_id, "observations": observations,
-                          "hits": hits, "trace": trace}
-        if approval_tickets:
-            assistant_meta["approval_tickets"] = list(approval_tickets)
-        db.add_all([Message(tenant_id=user.tenant_id, session_id=thread.id, role="user", content=redact(body.question)["text"],
-                            meta={"managed_site_id": site_id}),
-                    Message(tenant_id=user.tenant_id, session_id=thread.id, role="assistant", content=output,
-                            meta=assistant_meta)])
-        db.commit()
+    preapproval: bool = False
+    log_selection: LogSelection | None = None
 
 
 def _prepare_assist(body, request, user, site_id):
     from app.container import get_container
     from app.services.assistant_intent import social_reply
-    from app.services.assistant_quota import claim_chat, claim_visitor_answer
+    from app.services.assistant_quota import claim_visitor_answer
     from app.services.cache import check_rate_limit
-    from app.services.chat_service import get_history, get_session
     from app.services.custom_model import parse_custom_model_headers
     from app.services.incident_evidence import get_snapshot
     from app.services.managed_context import REPLAY_SITE
 
     container = get_container()
     viewer = workspace_viewer(user)
-    replay = user.is_guest and site_id == REPLAY_SITE
+    replay = site_id == REPLAY_SITE
+    if replay:
+        body.allow_actions = False
     greeting = social_reply(body.question)
     snapshot = None
     history = []
+    assist_attempt = None
     with SessionLocal() as db:
         site = owned_site(db, viewer, site_id) if site_id is not None and not replay else None
-        profile = {"name": "Docker 实测回放"} if replay else site.data if site else {}
+        profile = {"name": "Docker 实测回放", "preapproval": body.preapproval} if replay else site.data if site else {}
         if body.incident_id:
             incident, _site = _owned_incident(db, viewer, body.incident_id)
             if incident.site_id != site_id:
                 raise HTTPException(404, "该告警不属于当前站点")
             snapshot = get_snapshot(db, incident.id, site_id, guest=user.is_guest)
-        if body.session_id:
-            if user.is_guest or not body.request_id:
-                raise HTTPException(403, "该会话无法保存站点诊断")
-            thread = get_session(db, user.tenant_id, body.session_id, user.user_id)
-            if not thread or not thread.assistant_chat:
-                raise HTTPException(404, "会话不存在")
-            if db.query(AgentRun.id).filter_by(session_id=thread.id, request_id=body.request_id).first():
-                return None
-            history = [{"role": row["role"], "content": redact(row["content"])["text"][:2400]}
-                       for row in get_history(db, thread.id, limit=6, managed_site_id=site_id, generic_chat=site_id is None)]
+        if selected := body.log_selection:
+            log = next((item for item in snapshot["logs"] if item["source"] == selected.source), None) if snapshot else None
+            if not log or not all(1 <= n <= len(log["lines"]) for n in selected.lines):
+                raise HTTPException(422, "所选日志与告警快照不符，请重新选择。")
+            lines = [{**log["lines"][n - 1], "line": n} for n in sorted(set(selected.lines))]
+            snapshot = {**snapshot, "logs": [{**log, "lines": lines}], "log_selection": True}
+        custom = None if greeting else parse_custom_model_headers(
+            request, allow_loopback=not user.is_guest and container.settings.app_env != "production")
+        if body.session_id or (site_id and body.allow_actions and body.request_id and not user.is_guest
+                               and not greeting and not snapshot and body.mode != "interpret"):
+            assist_attempt, history, replay_events = reserve_assist(
+                db, user, site_id, body, profile.get("name", "站点"), greeting=greeting,
+            )
+            if replay_events is not None:
+                return replay_events
         elif user.is_guest:
             history = [{"role": row.role, "content": redact(row.content)["text"][:2400]} for row in body.history]
 
-    custom = None if greeting else parse_custom_model_headers(
-        request, allow_loopback=not user.is_guest and container.settings.app_env != "production")
+    charged = False
     if user.is_guest:
         if not check_rate_limit(container.cache, f"guest-assist:{user.user_id}", container.settings.rate_limit_per_minute):
             raise HTTPException(429, "请求过于频繁，请稍后再试")
@@ -858,28 +842,38 @@ def _prepare_assist(body, request, user, site_id):
             if not body.request_id:
                 raise HTTPException(422, "平台问答需要请求编号")
             claim_visitor_answer(user, body.request_id)
-    if body.session_id and not greeting:
-        claim_chat(user, body.session_id)
-    return container, viewer.user_id, profile, snapshot, history, custom
+            charged = True
+    return container, viewer.user_id, profile, snapshot, history, custom, assist_attempt, charged
 
 
 @router.post("/assist")
 @router.post("/sites/{site_id}/assist")
 async def assist(body: AssistIn, request: Request, user: AuthUser = Depends(authenticated_user), site_id: str | None = None):
+    from app.services.assistant_quota import mark_failed_guest_answer
     from app.services.managed_assist import stream
 
-    prepared = await run_in_threadpool(_prepare_assist, body, request, user, site_id)
-    if prepared is None:
-        return StreamingResponse(iter(['data: {"type":"done"}\n\n']), media_type="text/event-stream")
-    container, viewer_id, profile, snapshot, history, custom = prepared
+    prepared = await run_in_threadpool(run_with_sqlite_retry, lambda: _prepare_assist(body, request, user, site_id))
+    if isinstance(prepared, list):
+        return StreamingResponse((f"data: {json.dumps(e, ensure_ascii=False)}\n\n" for e in prepared),
+                                 media_type="text/event-stream")
+    container, viewer_id, profile, snapshot, history, custom, assist_attempt, charged = prepared
+    site_name = profile.get("name", "站点")
+    saved = False
+    stop = Event()
 
-    async def events():
-        output, steps, hits, approval_tickets = [], [], [], []
+    async def collect():
+        nonlocal saved, charged
+        output, steps, hits, published = [], [], [], set()
         async with aclosing(stream(container, user, site_id, body.question, evidence=body.evidence,
                                    profile=profile, viewer_id=viewer_id, snapshot=snapshot, history=history,
-                                   mode=body.mode, allow_actions=body.allow_actions, session_id=body.session_id,
+                                   mode=body.mode, allow_actions=body.allow_actions and assist_attempt is not None,
+                                   session_id=body.session_id,
+                                   **({"assist_attempt": assist_attempt, "stop": stop} if assist_attempt else {}),
                                    **({"custom_model": custom} if custom else {}))) as feed:
             async for event in feed:
+                if stop.is_set():
+                    yield 'data: {"type":"done","summary":{"status":"cancelled"}}\n\n'
+                    return
                 event.setdefault("at", _now().isoformat() + "Z")
                 if event["type"] == "answer_reset":
                     output.clear()
@@ -890,12 +884,40 @@ async def assist(body: AssistIn, request: Request, user: AuthUser = Depends(auth
                 if event["type"] == "retrieval":
                     hits = event["hits"]
                 if event["type"] == "approval_ticket" and isinstance(event.get("ticket"), dict):
-                    approval_tickets.append(event["ticket"])
-                if event["type"] == "done" and body.session_id and (output or approval_tickets):
-                    final_text = "".join(output) or "已提交受控运维审批工单，请核对下方工单卡片后决定是否执行。"
-                    await run_in_threadpool(_save_assist, user, site_id, body, final_text, steps, hits,
-                                            event.get("summary", {}), approval_tickets)
+                    published.add(event["ticket"]["id"])
+                if event["type"] == "done" and charged:
+                    if (event.get("summary") or {}).get("status", "completed") != "completed":
+                        await run_in_threadpool(mark_failed_guest_answer, user, body.request_id)
+                    charged = False
+                if event["type"] == "done" and assist_attempt:
+                    tickets = await run_in_threadpool(save_assist, user, site_id, body, assist_attempt, site_name,
+                                                      "".join(output), steps, hits, event.get("summary", {}))
+                    saved = True
+                    if tickets is None:
+                        yield 'data: {"type":"done","summary":{"status":"cancelled"}}\n\n'
+                        return
+                    for ticket in tickets:
+                        if ticket["id"] not in published:
+                            recovered = {"type": "approval_ticket", "ticket": ticket}
+                            yield f"data: {json.dumps(recovered, ensure_ascii=False)}\n\n"
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+    async def events():
+        heartbeat = asyncio.create_task(assist_heartbeat(assist_attempt, stop)) if assist_attempt else None
+        try:
+            async with aclosing(collect()) as feed:
+                async for chunk in feed:
+                    yield chunk
+        finally:
+            if charged:
+                await asyncio.shield(run_in_threadpool(mark_failed_guest_answer, user, body.request_id))
+            if heartbeat:
+                heartbeat.cancel()
+            if assist_attempt and not saved:
+                await asyncio.shield(run_in_threadpool(save_assist, user, site_id, body, assist_attempt, site_name,
+                                                        "", [], [], {"status": "interrupted"}))
+            if heartbeat:
+                await asyncio.gather(heartbeat, return_exceptions=True)
 
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

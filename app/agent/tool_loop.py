@@ -72,7 +72,7 @@ class ProbeUpstreamArgs(_Args):
 
 
 class TrendArgs(_Args):
-    window: Literal["30m", "2h", "24h"] = "2h"
+    window: Literal["30m", "1h", "2h", "24h", "7d"] = "2h"
 
 
 class RemediationProposalArgs(_Args):
@@ -125,7 +125,7 @@ DESCRIPTIONS = {
     "probe_upstream": "从节点侧仅对站点 Nginx 拓扑中的上游端口做 TCP 连通性探活。",
     "inspect_site_topology": "只读取得当前纳管站点 Nginx 路由、容器和 Compose 依赖。",
     "query_nginx_slow_summary": "只读统计当前纳管站点 Nginx 请求状态、P95/P99 和上游耗时。",
-    "query_metric_trend": "只读查询已绑定站点的历史主机指标和 HTTP 探针延迟，窗口可选 30m、2h、24h。",
+    "query_metric_trend": "只读查询已绑定站点的历史主机指标和 HTTP 探针延迟，窗口可选 30m、1h、2h、24h、7d。",
     "propose_remediation": "仅创建待人工审批的受控运维工单（触发 LangGraph interrupt 挂起并采集现场 state_hash），绝不直接执行写操作。仅支持白名单动作 restart_container、reload_nginx_safe、rollback_container、cleanup_temp_logs；容器动作前必须先通过 list_containers 确认白名单容器名。",
     "read_evidence_lines": "只读查看本次已提交证据的原文。传入证据编号和实际起止行号，每次最多12行。",
     "get_site_overview": "只读查询当前选中网站的实际背景、关联资料和本人问题概况；没有关联网站时返回no_data，不代表实时运行状态。",
@@ -283,7 +283,10 @@ def run_tool_loop(
         if not calls:
             answer = message.get("content") or "模型未给出可用答案，当前证据不足。"
             if used == max_tool_calls:
-                answer += f"\n\n工具调用已达{max_tool_calls}次上限；仅依据已取得证据回答，未验证的信息仍不确定。"
+                note = f"\n\n工具调用已达{max_tool_calls}次上限；仅依据已取得证据回答，未验证的信息仍不确定。"
+                result = finish(answer + note, "answered")
+                result["tool_limit_note"] = note
+                return result
             return finish(answer, "answered")
         if not allow_tools:
             return finish("已到本次规划边界，未继续执行工具；当前证据不足以确认根因。", "budget_exhausted")

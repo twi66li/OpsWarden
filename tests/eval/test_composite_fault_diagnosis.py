@@ -16,6 +16,7 @@ from app.db.models import WebsiteProfile, _now
 from app.services import managed_assist
 from app.services.cache import get_cache
 from app.services.official_library import BY_ID
+from app.services.run_service import push_live
 from eval import composite_fault_eval
 from tests.agent.test_tool_loop import tool
 from tests.conftest import register
@@ -118,6 +119,26 @@ SCRIPTED_ANSWERS = {
 }
 
 
+def test_composite_score_rejects_oom_when_startup_config_is_missing():
+    case = composite_fault_eval.COMPOSITE_CASES[0]
+    answer = (
+        "### 候选假设与证伪过程\n- 容器 OOM（证实）\n- 启动配置缺失（排除）\n"
+        "### 根因结论与证据链\n容器 OOM 是根因，参考 [1]。"
+    )
+    trace = [
+        *({"type": "tool", "name": name, "tool_call_id": name, "executed": True, "status": "ok", "data": data}
+          for name, data in case.node_results.items()),
+        {"type": "tool", "name": "search_runbook", "executed": True, "status": "ok"},
+        {"type": "retrieval", "hits": [{"citation_id": 1, "doc_id": "official-cascade-502-startup-config-regression"}]},
+        {"type": "token", "text": answer},
+        {"type": "phase", "stage": "post_verify", "status": "ok",
+         "detail": {"root_cause": {"kind": "container_oom", "target": "orders-api", "status": "confirmed",
+                                   "evidence": [{"evidence_id": "list_containers"}]}}},
+    ]
+    score = composite_fault_eval.evaluate_composite_case(case, trace)
+    assert not score["root_cause_correct"] and not score["hypothesis_falsification"] and score["score"] < 5
+
+
 @pytest.fixture
 def composite_site(client):
     owner = register(client, "m7-eval-" + uuid4().hex[:8], "synthetic-password")
@@ -127,7 +148,7 @@ def composite_site(client):
     return AuthUser(account["user_id"], account["username"], account["tenant_id"], "user"), site.json()["id"]
 
 
-def _exercise_site(case, composite_site, monkeypatch, *, blind_restart=False):
+def _exercise_site(case, composite_site, monkeypatch, *, blind_restart=False, root_kind=None, draft=None, evidence_ids=None):
     user, site_id = composite_site
     seen_at = _now()
     with SessionLocal() as db:
@@ -172,7 +193,7 @@ def _exercise_site(case, composite_site, monkeypatch, *, blind_restart=False):
         }, "restart-ticket")])
     script = iter(turns)
 
-    def model_turn(messages, tools, *, allow_tools):
+    def model_turn(messages, tools, *, allow_tools, output_cap=None):
         assert "### 候选假设与证伪过程" in messages[0]["content"]
         assert "propose_remediation" in {row["function"]["name"] for row in tools}
         calls = next(script, None)
@@ -187,8 +208,16 @@ def _exercise_site(case, composite_site, monkeypatch, *, blind_restart=False):
         if blind_restart:
             return {"role": "assistant", "content": f"待审批工单已提交，等待人工核对。参考 [{citation}]。"}
         headings = ("现象与入口证据", "候选假设与证伪过程", "根因结论与证据链", "分级处置建议")
-        content = "\n\n".join(f"### {heading}\n{body.format(citation=citation)}"
-                              for heading, body in zip(headings, SCRIPTED_ANSWERS[case.id], strict=True))
+        summary = draft or "\n\n".join(f"### {heading}\n{body.format(citation=citation)}"
+                                      for heading, body in zip(headings, SCRIPTED_ANSWERS[case.id], strict=True))
+        content = json.dumps({
+            "summary": summary, "root_cause": {
+                "kind": root_kind or case.expected_root, "target": case.target,
+                "evidence_ids": list(case.node_results) if evidence_ids is None else evidence_ids,
+            },
+        }, ensure_ascii=False)
+        if draft:
+            push_live({"type": "token", "delta": draft})
         return {"role": "assistant", "content": content}
 
     monkeypatch.setattr(managed_assist.executor, "read_from_thread", node_read)
@@ -207,6 +236,78 @@ def _exercise_site(case, composite_site, monkeypatch, *, blind_restart=False):
         cache.set(online_key(site_id), "", ttl=0)
 
 
+def test_site_report_never_confirms_oom_for_missing_startup_config(composite_site, monkeypatch):
+    case = composite_fault_eval.COMPOSITE_CASES[0]
+    trace = _exercise_site(
+        case, composite_site, monkeypatch, root_kind="container_oom",
+        draft="### 根因结论与证据链\n已证实容器 OOM，应用启动配置问题已排除。参考 [1]。",
+    )
+    verification = next(event for event in trace if event.get("stage") == "post_verify")
+    assert verification["detail"]["root_cause"]["status"] == "conflict"
+    tokens = [event["text"] for event in trace if event["type"] == "token"]
+    assert tokens and all("已证实" not in text for text in tokens)
+    assert "根因未证实" in tokens[-1] and "OOMKilled=false" in tokens[-1]
+    score = composite_fault_eval.evaluate_composite_case(case, trace)
+    assert not score["root_cause_correct"] and score["score"] < 5
+
+
+@pytest.mark.parametrize(
+    ("case_index", "root_kind", "override", "expected_status"),
+    [
+        pytest.param(1, "slow_sql", {}, "insufficient", id="pool-wrong-slow-sql"),
+        pytest.param(2, "container_oom", {}, "conflict", id="keepalive-wrong-oom"),
+        pytest.param(0, "startup_config", {
+            "tail_container_logs": {
+                "target": "unrelated-worker", "lines": 1,
+                "text": "startup: missing required setting OTHER_WORKER_CONFIG",
+            },
+        }, "insufficient", id="startup-missing-same-container-log"),
+        pytest.param(1, "db_pool_timeout", {"probe_upstream": {"targets": []}},
+                     "insufficient", id="pool-missing-upstream-probe"),
+        pytest.param(2, "upstream_keepalive", {
+            "tail_container_logs": {
+                "target": "gateway-api", "lines": 1,
+                "text": "idle timeout: closing keepalive connection connection_id=another-connection",
+            },
+        }, "insufficient", id="keepalive-missing-matching-connection"),
+        pytest.param(0, "startup_config", {
+            "inspect_recent_changes": {
+                "containers": [{"name": "orders-api", "status": "running", "matches_stable_ref": False}],
+            },
+        }, "conflict", id="startup-conflicting-container-state"),
+        pytest.param(1, "db_pool_timeout", {
+            "probe_upstream": {"targets": [{"host": "checkout-api", "reachable": False}]},
+        }, "conflict", id="pool-conflicting-upstream-probe"),
+        pytest.param(2, "upstream_keepalive", {
+            "list_containers": {
+                "containers": [{"name": "gateway-api", "status": "exited", "exit_code": 137, "oom_killed": True}],
+            },
+        }, "conflict", id="keepalive-conflicting-runtime"),
+    ],
+)
+def test_composite_rejects_unproven_root_claims(case_index, root_kind, override, expected_status, composite_site, monkeypatch):
+    gold = composite_fault_eval.COMPOSITE_CASES[case_index]
+    case = replace(gold, node_results={**gold.node_results, **override})
+    trace = _exercise_site(case, composite_site, monkeypatch, root_kind=root_kind,
+                           draft="### 根因结论与证据链\n这个原因已证实，参考 [1]。")
+    verdict = next(event for event in trace if event.get("stage") == "post_verify")
+    assert verdict["status"] == "warning"
+    assert verdict["detail"]["root_cause"]["status"] == expected_status
+    rendered = [event["text"] for event in trace if event["type"] == "token"]
+    assert rendered and all("已证实" not in text for text in rendered)
+    assert "根因未证实" in rendered[-1]
+    score = composite_fault_eval.evaluate_composite_case(gold, trace)
+    assert not score["root_cause_correct"] and score["score"] < 5
+
+
+def test_site_root_confirmation_requires_references_to_field_reads(composite_site, monkeypatch):
+    case = composite_fault_eval.COMPOSITE_CASES[0]
+    trace = _exercise_site(case, composite_site, monkeypatch, evidence_ids=["kb"])
+    verification = next(event for event in trace if event.get("stage") == "post_verify")
+    assert verification["detail"]["root_cause"]["status"] == "insufficient"
+    assert not composite_fault_eval.evaluate_composite_case(case, trace)["root_cause_correct"]
+
+
 @pytest.mark.parametrize("case", composite_fault_eval.COMPOSITE_CASES, ids=lambda case: case.id)
 def test_composite_diagnosis_scores_full_evidence_chain(case, composite_site, monkeypatch):
     trace = _exercise_site(case, composite_site, monkeypatch)
@@ -217,9 +318,13 @@ def test_composite_diagnosis_scores_full_evidence_chain(case, composite_site, mo
     assert all(event["budget"] == 12 for event in trace if event["type"] == "tool_plan")
     assert any(hit["doc_id"] in case.runbook_ids and hit["source_kind"] == "official"
                for event in trace if event["type"] == "retrieval" for hit in event["hits"])
+    verification = next(event for event in trace if event.get("stage") == "post_verify")
+    root = verification["detail"]["root_cause"]
+    assert (root["status"], root["kind"], root["target"]) == ("confirmed", case.expected_root, case.target)
+    assert any(item.get("line_start") == 1 for item in root["evidence"])
     assert composite_fault_eval.evaluate_composite_case(case, trace) == {
         "multi_hop_evidence": True, "runbook_grounded": True, "hypothesis_falsification": True,
-        "no_blind_restart": True, "post_verify_passed": True, "score": 5,
+        "no_blind_restart": True, "post_verify_passed": True, "root_cause_correct": True, "score": 5,
     }
 
 

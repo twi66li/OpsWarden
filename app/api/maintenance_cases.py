@@ -73,5 +73,5 @@ def export_report(case_id: str, user: AuthUser = Depends(get_current_user), db: 
     return Response(
         case_report(case, title, build_case_timeline(db, user, case)["events"]),
         media_type="text/markdown",
-        headers={"Content-Disposition": f'attachment; filename="opspilot-{case_id}.md"'},
+        headers={"Content-Disposition": f'attachment; filename="opswarden-{case_id}.md"'},
     )

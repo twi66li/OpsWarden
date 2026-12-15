@@ -113,6 +113,7 @@ def _run_rows(db, user, runs):
         observations[entry.run_id].append(entry)
     return [{"id": row.id, "kind": "run", "mode": row.mode, "status": row.status, "demo": row.data.get("demo") is True,
              "at": event_at(None, row.created_at),
+             "phase": row.data.get("phase") if row.data.get("demo") else None,
              "tools": sum(event.kind == "tool" and event.detail.get("executed", True) is True for event in observations[row.id]),
              "tokens": _run_tokens(observations[row.id])}
             for row in runs]
@@ -197,4 +198,12 @@ def audit_detail(db, user, kind, identifier):
         if row.kind == "model_call":
             detail["tokens"] = _tokens(row.detail)
         trace.append({**detail, "kind": row.kind, "at": event_at(None, row.created_at)})
-    return {**_run_rows(db, user, [run])[0], "trace": trace}
+    result = {**_run_rows(db, user, [run])[0], "trace": trace}
+    if result["demo"]:
+        link = (owned_sites(db, user).join(Incident, Incident.site_id == WebsiteProfile.id)
+                .filter(WebsiteProfile.id == run.data.get("managed_site_id"), Incident.tenant_id == user.tenant_id,
+                        Incident.id == run.data.get("incident_id")).first())
+        if link:
+            result.update(site_id=link.id, site_name=link.data["name"], incident_id=run.data["incident_id"],
+                          session_id=run.session_id)
+    return result

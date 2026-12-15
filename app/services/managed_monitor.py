@@ -29,12 +29,12 @@ from app.executor.wss import executor
 from app.services import background_runs
 from app.services.case_service import create_case_record
 from app.services.http_probe import probe_url
-from app.services.incident_evidence import capture, case_evidence
+from app.services.incident_evidence import capture, case_evidence, snapshot_view
 from app.services.incident_notifications import enqueue
 from app.services.incident_service import lock_site
 from app.services.maintenance_timeline import _utc_event_time, record_event
 from app.services.site_reports import record_sample, run_due_reports
-from app.services.support_evidence import redact
+from app.services.support_evidence import alert_case_profile, redact
 
 logger = logging.getLogger(__name__)
 CLASSIFICATIONS = {"application": "站点 HTTP 异常，Agent 在线",
@@ -141,21 +141,24 @@ def _target_urls():
         return [(site.id, site.data["url"]) for site in sites if site.data.get("url")]
 
 
-def _sites_with_work():
+def _sites_with_work(after=""):
     with SessionLocal() as db:
         rows = (
-            db.query(Incident, WebsiteProfile)
+            db.query(Incident.id, WebsiteProfile.id, WebsiteProfile.tenant_id,
+                     WebsiteProfile.data["name"].as_string(), Incident.kind)
             .join(WebsiteProfile, WebsiteProfile.id == Incident.site_id)
-            .filter(Incident.status.in_(("open", "awaiting_approval", "resolved")),
+            .filter(Incident.id > after, Incident.status.in_(("open", "awaiting_approval", "resolved")),
+                    Incident.data["notified"].as_boolean().is_not(True),
+                    Incident.data["analysis_complete"].as_boolean().is_not(True),
+                    (Incident.status != "resolved") | (Incident.kind == "rule") |
+                    Incident.data["opening_probe"].as_string().not_in(("", "{}", "null")),
                     Incident.kind.in_(CLASSIFICATIONS), WebsiteProfile.deleted_at.is_(None))
-            .all()
+            .order_by(Incident.id).limit(128)
         )
-        return [(incident.id, site.id, site.tenant_id, site.data.get("name", "站点"), incident.kind)
-                for incident, site in rows if not incident.data.get("notified") and not incident.data.get("analysis_complete")
-                and (incident.status != "resolved" or incident.data.get("opening_probe") or incident.kind == "rule")]
+        return [(incident, site, tenant, name or "站点", kind) for incident, site, tenant, name, kind in rows]
 
 
-def _attach_case(incident_id, topology):
+def _attach_case(incident_id):
     with SessionLocal() as db:
         incident = db.get(Incident, incident_id, with_for_update=True)
         if incident.case_id:
@@ -164,17 +167,25 @@ def _attach_case(incident_id, topology):
         snapshot = db.get(IncidentEvidence, incident_id)
         if snapshot is None:
             return
+        snapshot = snapshot_view(snapshot.data, incident.data, kind=incident.kind)
+        scope = snapshot.get("http_evidence")
         probe = incident.data.get("opening_probe") or incident.data.get("probe", {})
         at = probe.get("collected_at") or _now().isoformat() + "Z"
         endpoint = incident.data.get("endpoint") or (urlsplit(site.data.get("url", "")).path or "/")
-        evidence = [{**item, "endpoint": endpoint} for item in case_evidence(snapshot.data)]
+        if scope:
+            at, endpoint = scope["window"]["from"], scope["path"]
+        evidence = [{**item, "endpoint": endpoint} for item in case_evidence(snapshot)]
         title = f"{site.data.get('name', '站点')} · 纳管告警"
         case = create_case_record(db, site.tenant_id, site.user_id, title, {
             "symptom": incident.data.get("rule_name") or CLASSIFICATIONS[incident.kind], "endpoint": endpoint, "started_at": at,
         }, actor="纳管站点监控", site=site, evidence=evidence)
         profile = {k: v for k, v in case.data["profile"].items() if k != "webhook"}
-        if topology:
-            profile["topology"] = topology
+        if scope:
+            profile = alert_case_profile(profile)
+        else:
+            topology = db.get(SiteTopology, site.id)
+            if topology and topology.tenant_id == site.tenant_id:
+                profile["topology"] = topology.data
         case.data = {**case.data, "profile": profile}
         case.severity = incident.severity
         db.flush()
@@ -217,12 +228,6 @@ async def _read(tenant_id, site_id, action, params):
         return await executor.execute_readonly(tenant_id, site_id, action, params)
     except NodeUnavailable:
         return {}
-
-
-def _topology(site_id, tenant_id):
-    with SessionLocal() as db:
-        row = db.get(SiteTopology, site_id)
-        return row.data if row is not None and row.tenant_id == tenant_id else {}
 
 
 def _first_notice(db, incident, site):
@@ -293,8 +298,7 @@ async def _advance(container, item):
     if state is None:
         return
     if state.get("needs_case"):
-        topology = await asyncio.to_thread(_topology, site_id, tenant_id)
-        await asyncio.to_thread(_attach_case, incident_id, topology)
+        await asyncio.to_thread(_attach_case, incident_id)
         await asyncio.to_thread(_case_state, incident_id, container)
         return
     from app.services.managed_approval import suggest
@@ -379,12 +383,9 @@ async def refresh_topology(site_id):
 
 
 async def run_monitor(container):
-    from app.services.managed_approval import process_pending, reconcile_interrupted
-
-    if not container.settings.needs_wss_relay:
-        await asyncio.to_thread(reconcile_interrupted)
     slots = asyncio.Semaphore(8)
     next_report_check = 0.0
+    after = ""
     while True:
         try:
             async for tenant_id, site_id, event in drain_node_events(container.cache):
@@ -393,13 +394,14 @@ async def run_monitor(container):
                 await asyncio.to_thread(_record_node_event, tenant_id, site_id, event)
             sites = await asyncio.to_thread(_target_urls)
             await asyncio.gather(*(_poll_site(container, site_id, url, slots) for site_id, url in sites))
-            for item in await asyncio.to_thread(_sites_with_work):
+            work = await asyncio.to_thread(_sites_with_work, after)
+            after = work[-1][0] if len(work) == 128 else ""
+            for item in work:
                 try:
                     if await _begin_window(container, f"opspilot:monitor:incident:{item[0]}", PROBE_PERIOD - 1):
                         await _advance(container, item)
                 except Exception as exc:
                     logger.warning("managed_incident_processing_failed incident_id=%s type=%s", item[0], type(exc).__name__)
-            await process_pending(container)
             if time.monotonic() >= next_report_check:
                 next_report_check = time.monotonic() + REPORT_PERIOD
                 if await _begin_window(container, "opspilot:monitor:reports", REPORT_PERIOD - 1):

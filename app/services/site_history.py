@@ -25,6 +25,7 @@ ACCESS = re.compile(r'\b[A-Z]+ (/[^ \t"]*) HTTP/[\d.]+[" ]+(\d{3})\b')
 NGINX_TIME = re.compile(r"\[(\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4})\]")
 SYSLOG_TIME = re.compile(r"^<\d{1,3}>\d+ (\S+)")
 ELAPSED = re.compile(r"\belapsed=([\d.]+)s\b")
+UPSTREAM_ADDR = re.compile(r'\bupstream_addr=(?:"([^"]*)"|(\S+))')
 METRICS = ("cpu_pct", "mem_pct", "disk_pct")
 RETENTION_DAYS = 7
 COLLECT_PERIOD = 8
@@ -41,7 +42,7 @@ def _stamp(value):
     return stamp.replace(tzinfo=None) if stamp else None
 
 
-def _log_fields(text, received):
+def log_fields(text, received):
     value = {}
     if text.startswith("{"):
         try:
@@ -70,10 +71,15 @@ def _log_fields(text, received):
     if stamp and stamp > received + timedelta(minutes=1):
         stamp = None
     path = path.split("?", 1)[0][:512] if isinstance(path, str) and path.startswith("/") else ""
+    upstream = value.get("upstream_addr")
+    if not upstream and (match := UPSTREAM_ADDR.search(text)):
+        upstream = match[1] or match[2]
     return {
         "at": stamp or received, "path": redact(path)["text"],
         "status": status if type(status) is int and 100 <= status <= 599 else None,
-        "elapsed_ms": _number(duration, 86_400_000), "data": {"clock": "log" if stamp else "received"},
+        "elapsed_ms": _number(duration, 86_400_000),
+        "data": {"clock": "log" if stamp else "received",
+                 **({"upstream_addr": upstream[:256]} if isinstance(upstream, str) and upstream else {})},
     }
 
 
@@ -97,7 +103,7 @@ def append_batch(db, site, source, batch, records, *, agent=False):
         if not isinstance(raw, str) or not raw:
             continue
         text = redact(raw[:2048])["text"]
-        fields = {"at": now} if gap else _log_fields(text, now)
+        fields = {"at": now} if gap else log_fields(text, now)
         if not gap and fields["at"] < now - timedelta(days=RETENTION_DAYS):
             continue
         db.add(SiteObservation(site_id=site.id, id=row_id, source=source, kind="gap" if gap else "log",
@@ -109,12 +115,18 @@ def append_batch(db, site, source, batch, records, *, agent=False):
     return added
 
 
-def record_metrics(db, site_id, metrics, now):
+def record_metrics(db, site_id, metrics, now, *, containers=()):
     bucket = now.replace(second=0, microsecond=0)
     key = "metric:" + bucket.isoformat()
-    if db.get(SiteObservation, (site_id, key)) is None:
+    row = db.get(SiteObservation, (site_id, key))
+    if row is None:
         values = {name: _number(metrics.get(name), 100) for name in METRICS}
-        db.add(SiteObservation(site_id=site_id, id=key, kind="metric", source="host", at=now, data=values))
+        row = SiteObservation(site_id=site_id, id=key, kind="metric", source="host", at=now, data=values)
+        db.add(row)
+    observed = [entry for entry in containers if entry.get("instance_id") and entry.get("image_id")]
+    samples = row.data.get("container_samples", [])
+    if observed:
+        row.data = {**row.data, "container_samples": [*samples, {"at": event_at(None, now), "containers": observed}][-12:]}
 
 
 def observation_dict(row):

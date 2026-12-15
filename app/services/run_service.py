@@ -419,6 +419,20 @@ class RunRecorder:
                 elif dialect == "sqlite":
                     db.execute(text("UPDATE tenants SET name = name WHERE id = :tid"), {"tid": tenant_id})
 
+                if workflow == "chat":
+                    from app.services.managed_assist_session import has_active_assist
+
+                    # 普通聊天和站点诊断共用助手会话；SQLite 已在上方取得写锁。
+                    thread = db.query(ChatSession.id).filter_by(
+                        id=session_id, tenant_id=tenant_id, deleted_at=None,
+                    ).with_for_update().first()
+                    if not thread:
+                        _cancel_signals.pop(recorder.id, None)
+                        raise HTTPException(404, "会话不存在")
+                    if has_active_assist(db, tenant_id, session_id):
+                        _cancel_signals.pop(recorder.id, None)
+                        raise HTTPException(409, "本会话已有执行中的请求，请稍后重试")
+
                 active = (
                     db.query(AgentRun)
                     .join(ChatSession, AgentRun.session_id == ChatSession.id)

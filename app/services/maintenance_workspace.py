@@ -138,7 +138,7 @@ def get_workspace_capabilities(db, user):
             ChatSession.deleted_at.is_(None),
         )
     )
-    if not settings.drill_enabled:
+    if not settings.drill_enabled and not user.is_guest:
         runs_query = runs_query.join(SupportCase, SupportCase.session_id == ChatSession.id)
     runs = runs_query.order_by(AgentRun.updated_at.desc()).limit(5).all()
     reasons = {
@@ -153,6 +153,13 @@ def get_workspace_capabilities(db, user):
     for run in runs:
         personal = db.get(SupportCase, run.session_id)
         reason = run.data.get("result", {}).get("end_reason") or run.status
+        path = "/investigation/"
+        if personal:
+            path = "/support/"
+        elif run.data.get("demo") and run.session_id.endswith("-chat"):
+            path = "/demo/cases/"
+        elif run.mode in ("chat", "site_assist"):
+            path = "/aiops/chat/"
         recent.append(
             {
                 "id": run.id,
@@ -160,7 +167,7 @@ def get_workspace_capabilities(db, user):
                 "status": run.status,
                 "reason": reasons.get(reason, "未记录具体结束原因"),
                 "updated_at": run.updated_at.isoformat(),
-                "url": ("/support/" if personal else "/investigation/") + run.session_id,
+                "url": path + run.session_id,
             }
         )
     return {"items": items, "checks": checks, "recent": recent}
@@ -219,12 +226,16 @@ def get_operation_detail(db, user, record_id):
         if hasattr(value, "isoformat"):
             data[key] = value.isoformat()
     if user.is_guest:
-        impact = "示例商城的跟进工单"
+        impact = "跟进工单"
         if kind == "remediation":
             demo_run = db.get(AgentRun, row.run_id)
             if demo_run and demo_run.tenant_id == user.tenant_id and demo_run.data.get("demo"):
                 data["session_id"] = demo_run.session_id
             impact = "关闭独立演练实例的故障注入"
+        else:
+            case = db.get(SupportCase, row.session_id)
+            if case and case.tenant_id == user.tenant_id:
+                impact = case.data.get("impact") or impact
         return {"kind": kind, "record": data, "run": None, "preflight": None, "impact": impact,
                 "verification_scope": "公开演示样本"}
     runs = (

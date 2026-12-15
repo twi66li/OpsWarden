@@ -1,6 +1,8 @@
 """审批状态机、执行前重检和操作后复测。"""
 
 import asyncio
+import hashlib
+import json
 import logging
 from datetime import timedelta
 from typing import TypedDict
@@ -13,7 +15,19 @@ from sqlalchemy import update
 
 from app.config import get_settings
 from app.db.base import SessionLocal
-from app.db.models import ApprovalTicket, Incident, IncidentEvidence, SiteAlertRule, WebsiteProfile, _now, _uuid
+from app.db.models import (
+    AgentRun,
+    ApprovalTicket,
+    ChatSession,
+    Incident,
+    IncidentEvidence,
+    Message,
+    SiteAlertRule,
+    User,
+    WebsiteProfile,
+    _now,
+    _uuid,
+)
 from app.executor import NodeUnavailable
 from app.executor.approval import sign_approval
 from app.executor.wss import executor
@@ -21,6 +35,7 @@ from app.services.credentials import SITE_CREDENTIAL, read_credential
 from app.services.http_probe import probe_url
 from app.services.incident_notifications import enqueue
 from app.services.managed_guardrails import automatic_policy, check_dispatch, require_writes
+from app.services.support_evidence import redact
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +61,8 @@ def ticket_dict(ticket):
     return {
         "id": ticket.id, "incident_id": ticket.incident_id, "action": ticket.action,
         "params": ticket.params, "expected_state_hash": ticket.expected_state_hash, "status": ticket.status,
-        "decided_by": ticket.decided_by, "expires_at": ticket.expires_at.isoformat() + "Z", "result": ticket.result,
+        "decided_by": ticket.decided_by, "expires_at": ticket.expires_at.isoformat() + "Z",
+        "result": {k: v for k, v in ticket.result.items() if k != "_lease_until"},
     }
 
 
@@ -71,9 +87,62 @@ def _proposal_allowed(db, incident, site):
                                                    incident.data.get("rule_condition", {}).items()))
 
 
-def _create(container, incident_id, action, params, state_hash, *, automatic=False, proposal=None):
+def lock_assist_run(db, run_id):
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(update(AgentRun).where(AgentRun.id == run_id).values(id=AgentRun.id))
+    return db.get(AgentRun, run_id, with_for_update=True)
+
+
+def _existing_chat_ticket(db, incident):
+    previous = db.get(Incident, incident.id)
+    if not previous:
+        return None
+    if (previous.tenant_id != incident.tenant_id or previous.site_id != incident.site_id
+            or previous.data.get("request_digest") != incident.data["request_digest"]):
+        raise HTTPException(409, "请求编号已用于其他提案")
+    ticket = db.query(ApprovalTicket).filter_by(tenant_id=incident.tenant_id, incident_id=incident.id).one()
+    return ticket_dict(ticket)
+
+
+def _create(container, incident_id, action, params, state_hash, *, automatic=False, proposal=None,
+            chat_incident=None, assist_attempt=None, manual_user_id=None):
     with SessionLocal() as db:
-        incident = db.get(Incident, incident_id, with_for_update=True)
+        run = None
+        session_id = None
+        if chat_incident is not None:
+            tenant_id = chat_incident.tenant_id
+            session_id = chat_incident.data["session_id"]
+            if "request_digest" in chat_incident.data:
+                # 与助手首轮登记保持相同锁顺序，覆盖无会话及并发首次提交。
+                db.execute(update(User).where(User.id == manual_user_id, User.tenant_id == tenant_id).values(id=User.id))
+                if existing := _existing_chat_ticket(db, chat_incident):
+                    return existing
+            if session_id:
+                # 先锁会话再锁运行记录，删除提交后不再允许写入新工单。
+                active = update(ChatSession).where(
+                    ChatSession.id == session_id, ChatSession.tenant_id == tenant_id,
+                    ChatSession.deleted_at.is_(None), ChatSession.assistant_chat.is_(True),
+                )
+                if manual_user_id:
+                    active = active.where(ChatSession.user_id == manual_user_id)
+                if not db.execute(active.values(id=ChatSession.id)).rowcount:
+                    raise HTTPException(409, "该轮对话已结束，请重新发起提案")
+        if assist_attempt:
+            run_id, attempt = assist_attempt
+            run = lock_assist_run(db, run_id)
+            if (not run or run.mode != "site_assist" or run.status != "streaming" or run.attempt != attempt
+                    or run.tenant_id != chat_incident.tenant_id or run.session_id != (chat_incident.data["session_id"] or "")
+                    or run.data["managed_site_id"] != chat_incident.site_id):
+                raise HTTPException(409, "该轮对话已结束，请重新发起提案")
+            for previous_id in run.data.get("approval_ids", []):
+                previous = db.get(ApprovalTicket, previous_id)
+                if previous.action == action and previous.params == params:
+                    return ticket_dict(previous)
+        if chat_incident is not None:
+            incident = chat_incident
+            db.add(incident)
+        else:
+            incident = db.get(Incident, incident_id, with_for_update=True)
         if not incident or incident.status != "open" or incident.data.get("demo") is True:
             return None
         require_writes(db, incident.tenant_id)
@@ -96,11 +165,28 @@ def _create(container, incident_id, action, params, state_hash, *, automatic=Fal
             _graph(container).invoke(Command(resume=True), config)
             ticket.status = "queued"
             ticket.result = {"automatic": True, "decision_at": _now().isoformat() + "Z"}
+        if chat_incident is not None:
+            db.flush()
         db.add(ticket)
+        if run:
+            run.data = {**run.data, "approval_ids": [*run.data.get("approval_ids", []), ticket_id]}
         if proposal:
+            if proposal.get("reason"):
+                proposal = {**proposal, "reason": redact(proposal["reason"])["text"]}
             ticket.result = {"proposal": proposal}
         incident.status = "awaiting_approval"
         incident.data = {**incident.data, "notified": False}
+        if manual_user_id and session_id:
+            db.flush()
+            payload = {**ticket_dict(ticket), "site_id": site.id, "site_name": site.data.get("name", "站点"),
+                       "reason": incident.data["classification"]}
+            target = params.get("target")
+            desc = f"已提交受控运维审批工单：{ACTION_LABELS[action]}" + (f"（目标：{target}）" if target else "")
+            db.add(Message(
+                tenant_id=incident.tenant_id, session_id=session_id, role="assistant",
+                content=desc + "。请核对现场状态 Hash 后点击「同意并执行自愈」。",
+                meta={"managed_site_id": site.id, "approval_tickets": [payload]},
+            ))
         db.commit()
         return ticket_dict(ticket)
 
@@ -113,33 +199,8 @@ ACTION_LABELS = {
 }
 
 
-def _create_chat_incident(tenant_id, site_id, action, target, reason, session_id=None):
-    with SessionLocal() as db:
-        label = ACTION_LABELS.get(action, action)
-        title = (reason or "").strip()[:160] or (f"对话提议：{label} ({target})" if target else f"对话提议：{label}")
-        incident = Incident(
-            tenant_id=tenant_id,
-            site_id=site_id,
-            fingerprint=f"chat:{site_id}:{_uuid()[:12]}",
-            kind="chat_action",
-            severity="P2",
-            status="open",
-            data={
-                "source": "assistant_chat",
-                "classification": title,
-                "reason": (reason or "").strip()[:240],
-                "session_id": session_id,
-                "notified": True,
-                "analysis_complete": True,
-                "allow_healthy_precheck": True,
-            },
-        )
-        db.add(incident)
-        db.commit()
-        return incident.id, title
-
-
-async def request_chat_action(container, tenant_id, site_id, action, target=None, *, reason="", session_id=None):
+async def request_chat_action(container, tenant_id, site_id, action, target=None, *, reason="", session_id=None,
+                              assist_attempt=None, manual_user_id=None, request_id=None):
     if action not in ACTION_LABELS:
         raise HTTPException(422, "不支持的白名单动作")
     if action in ("restart_container", "rollback_container") and not target:
@@ -149,11 +210,36 @@ async def request_chat_action(container, tenant_id, site_id, action, target=None
     await asyncio.to_thread(check_dispatch, tenant_id, site_id)
     params = ({"target": target} if target else
               {"use_previous": True} if action == "reload_nginx_safe" else {})
+    label = ACTION_LABELS[action]
+    safe_reason = redact(reason or "")["text"].strip()
+    title = safe_reason[:160] or (f"对话提议：{label} ({target})" if target else f"对话提议：{label}")
+    incident = Incident(
+        id=_uuid(), tenant_id=tenant_id, site_id=site_id, fingerprint=f"chat:{site_id}:{_uuid()[:12]}",
+        kind="chat_action", severity="P2", status="open",
+        data={"source": "assistant_chat", "classification": title, "reason": safe_reason[:240],
+              "session_id": session_id, "notified": True, "analysis_complete": True, "allow_healthy_precheck": True},
+    )
+    if request_id and manual_user_id:
+        key = f"chat-approval:{tenant_id}:{manual_user_id}:{request_id}"
+        incident.id = hashlib.sha256(key.encode()).hexdigest()[:32]
+        content = json.dumps([site_id, session_id, action, target, reason])
+        incident.data["request_digest"] = hashlib.sha256(content.encode()).hexdigest()
+
+        def replay():
+            with SessionLocal() as db:
+                return _existing_chat_ticket(db, incident)
+
+        # 已提交的工单可直接取回，即使此时节点已经离线。
+        if existing := await asyncio.to_thread(replay):
+            return {**existing, "site_id": site_id, "reason": title}
     checked = await action_state(tenant_id, site_id, action, params)
     if not checked.get("state_hash"):
+        # 节点检查期间，同号提案可能已由另一个请求提交。
+        if request_id and manual_user_id and (existing := await asyncio.to_thread(replay)):
+            return {**existing, "site_id": site_id, "reason": title}
         raise HTTPException(409, "站点 Agent 未确认该动作或目标不在白名单内")
-    incident_id, title = await asyncio.to_thread(_create_chat_incident, tenant_id, site_id, action, target, reason, session_id)
-    ticket = await asyncio.to_thread(_create, container, incident_id, action, params, checked["state_hash"], automatic=False)
+    ticket = await asyncio.to_thread(_create, container, incident.id, action, params, checked["state_hash"],
+                                     chat_incident=incident, assist_attempt=assist_attempt, manual_user_id=manual_user_id)
     if ticket is None:
         raise HTTPException(409, "创建审批工单失败，请稍后重试")
     return {**ticket, "site_id": site_id, "reason": title}
@@ -181,7 +267,8 @@ async def propose_from_report(container, incident_id, tenant_id, site_id, report
         snap = db.get(IncidentEvidence, incident_id)
         if not snap or snap.data.get("site_id") != site_id:
             return None
-        runtime, rule = snap.data.get("route_runtime", {}), snap.data.get("rule", {})
+        rule = snap.data.get("rule", {})
+        runtime = snap.data.get("approval_precheck", {})
         if (not runtime.get("target") or proposal["target"] != runtime["target"] or not rule.get("path")
                 or runtime.get("path") != rule["path"] or rule.get("samples", 0) < 2):
             return None
@@ -279,10 +366,20 @@ def decide(container, db, ticket_id, user, approved):
 
 def _pending():
     with SessionLocal() as db:
-        return [row.id for row in db.query(ApprovalTicket).filter_by(status="queued").limit(8)]
+        busy = db.query(Incident.site_id).join(ApprovalTicket, ApprovalTicket.incident_id == Incident.id).filter(
+            ApprovalTicket.status == "running")
+        return [row.id for row in db.query(ApprovalTicket.id).join(Incident, Incident.id == ApprovalTicket.incident_id)
+                .filter(ApprovalTicket.status == "queued", Incident.site_id.not_in(busy))
+                .order_by(ApprovalTicket.created_at, ApprovalTicket.id).limit(8)]
+
+
+def _lease_until():
+    return (_now() + timedelta(seconds=get_settings().task_lease_seconds)).isoformat()
 
 
 def _claim(ticket_id):
+    from app.services.incident_service import lock_site
+
     with SessionLocal() as db:
         won = db.execute(update(ApprovalTicket).where(ApprovalTicket.id == ticket_id, ApprovalTicket.status == "queued")
                          .values(status="running")).rowcount
@@ -290,7 +387,11 @@ def _claim(ticket_id):
             return None
         ticket = db.get(ApprovalTicket, ticket_id)
         incident = db.get(Incident, ticket.incident_id)
-        site = db.get(WebsiteProfile, incident.site_id)
+        site = lock_site(db, incident.site_id)
+        if db.query(ApprovalTicket.id).join(Incident, Incident.id == ApprovalTicket.incident_id).filter(
+            Incident.site_id == site.id, ApprovalTicket.status == "running", ApprovalTicket.id != ticket.id,
+        ).first():
+            return None
         if site.deleted_at or ticket.expires_at <= _now():
             ticket.status = "expired"
             incident.status = "needs_review"
@@ -310,6 +411,7 @@ def _claim(ticket_id):
             incident.status = "needs_review"
             db.commit()
             return None
+        ticket.result = {**ticket.result, "_lease_until": _lease_until()}
         health_url = site.data.get("url", "")
         url = health_url
         if incident.kind == "rule" and (endpoint := incident.data.get("endpoint")):
@@ -330,12 +432,39 @@ def _secret(tenant_id, site_id):
     return credential["secret"] if credential else None
 
 
+def _running(db, ticket_id):
+    # 工单只允许领取一次，任何终态都不能重新进入 running。
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(update(ApprovalTicket).where(ApprovalTicket.id == ticket_id).values(id=ApprovalTicket.id))
+    return db.query(ApprovalTicket).filter_by(id=ticket_id, status="running").with_for_update().first()
+
+
+def _renew(ticket_id, trace):
+    with SessionLocal() as db:
+        ticket = _running(db, ticket_id)
+        if not ticket or ticket.result["_lease_until"] <= _now().isoformat():
+            return False
+        ticket.result = {**ticket.result, "_lease_until": _lease_until(), "trace": trace}
+        db.commit()
+        return True
+
+
+def _interrupted(message):
+    return {"phase": "interrupted", "at": _now().isoformat() + "Z", "message": message}
+
+
 def _outcome(ticket_id, status, trace):
     with SessionLocal() as db:
-        ticket = db.get(ApprovalTicket, ticket_id, with_for_update=True)
+        ticket = _running(db, ticket_id)
+        if not ticket:
+            return
+        if ticket.result["_lease_until"] <= _now().isoformat():
+            status = "uncertain"
+            if not trace or trace[-1]["phase"] != "interrupted":
+                trace = [*trace, _interrupted("执行租约已过期，请人工核对现场")]
         incident = db.get(Incident, ticket.incident_id)
         ticket.status = status
-        ticket.result = {**ticket.result, "trace": trace}
+        ticket.result = {**ticket_dict(ticket)["result"], "trace": trace}
         if status == "succeeded":
             incident.status = "resolved"
             incident.resolved_at = _now()
@@ -351,11 +480,29 @@ def _outcome(ticket_id, status, trace):
 
 def reconcile_interrupted():
     with SessionLocal() as db:
-        for ticket in db.query(ApprovalTicket).filter_by(status="running"):
+        lease = ApprovalTicket.result["_lease_until"].as_string()
+        ids = db.query(ApprovalTicket.id).filter(ApprovalTicket.status == "running",
+                                                lease.is_(None) | (lease <= _now().isoformat())).all()
+    for (ticket_id,) in ids:
+        with SessionLocal() as db:
+            ticket = _running(db, ticket_id)
+            if not ticket:
+                continue
+            until = ticket.result.get("_lease_until")
+            if until is None:
+                # 滚动升级时给旧版执行器留出完成时间。
+                ticket.result = {**ticket.result, "_lease_until": (_now() + timedelta(minutes=5)).isoformat()}
+                db.commit()
+                continue
+            if until > _now().isoformat():
+                continue
             ticket.status = "uncertain"
-            ticket.result = {"trace": [{"phase": "interrupted", "message": "控制面重启，请重新核对现场"}]}
-            db.get(Incident, ticket.incident_id).status = "needs_review"
-        db.commit()
+            trace = [*ticket.result.get("trace", []), _interrupted("执行中断，请人工核对现场")]
+            ticket.result = {**ticket_dict(ticket)["result"], "trace": trace}
+            incident = db.get(Incident, ticket.incident_id)
+            incident.status = "needs_review"
+            enqueue(db, incident, "outcome", trace[-1]["message"])
+            db.commit()
 
 
 async def _probe(url):
@@ -413,6 +560,8 @@ async def _repair(record, trace):
     secret = await asyncio.to_thread(_secret, tenant, site)
     if not secret:
         return "failed"
+    if not await asyncio.to_thread(_renew, record["id"], trace.copy()):
+        return "uncertain"
     token = sign_approval(secret, record["id"], site, action, params, current)
     result = await executor.execute_remediation(tenant, site, action, params, token)
     note("execution", snapshot_id=result.get("snapshot_id"), state_hash=result.get("state_hash"))
@@ -435,12 +584,30 @@ async def _repair(record, trace):
             return "awaiting_metric"
         return "succeeded"
     if result.get("reversible") and result.get("snapshot_id") and result.get("state_hash"):
+        if not await asyncio.to_thread(_renew, record["id"], trace.copy()):
+            return "uncertain"
         rollback = {"snapshot_id": result["snapshot_id"]}
         token = sign_approval(secret, _uuid(), site, "restore_snapshot", rollback, result["state_hash"])
         restored = await executor.execute_remediation(tenant, site, "restore_snapshot", rollback, token)
         note("rollback", restored=restored.get("restored") is True)
         return "rolled_back" if restored.get("restored") else "failed"
     return "failed"
+
+
+async def _repair_with_heartbeat(record, trace):
+    settings = get_settings()
+    interval = min(settings.task_heartbeat_interval_seconds, settings.task_lease_seconds / 3)
+    task = asyncio.create_task(_repair(record, trace))
+    try:
+        while not task.done():
+            done, _ = await asyncio.wait([task], timeout=interval)
+            if not done and not await asyncio.to_thread(_renew, record["id"], trace.copy()):
+                return "uncertain"
+        return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 async def process_pending(container):
@@ -450,11 +617,30 @@ async def process_pending(container):
             continue
         trace = []
         try:
-            status = await _repair(record, trace)
+            status = await _repair_with_heartbeat(record, trace)
+        except asyncio.CancelledError:
+            trace.append(_interrupted("执行已中断，请人工核对现场"))
+            try:
+                await asyncio.to_thread(_outcome, ticket_id, "uncertain", trace)
+            except Exception as exc:
+                # 保存失败时由过期租约恢复，不能吞掉 Worker 的关停信号。
+                logger.warning("approval_cancel_save_failed ticket_id=%s type=%s", ticket_id, type(exc).__name__)
+            raise
         except HTTPException as exc:
             status = "blocked"
-            trace.append({"phase": "blocked", "message": exc.detail})
+            trace.append({"phase": "blocked", "at": _now().isoformat() + "Z", "message": exc.detail})
         except Exception as exc:
             status = "uncertain"
-            trace.append({"phase": "error", "type": type(exc).__name__, "message": "请人工核对最终现场"})
+            trace.append({"phase": "error", "at": _now().isoformat() + "Z",
+                          "type": type(exc).__name__, "message": "请人工核对最终现场"})
         await asyncio.to_thread(_outcome, ticket_id, status, trace)
+
+
+async def run_approvals(container):
+    while True:
+        try:
+            await asyncio.to_thread(reconcile_interrupted)
+            await process_pending(container)
+        except Exception as exc:
+            logger.warning("managed_approval_tick_failed type=%s", type(exc).__name__)
+        await asyncio.sleep(5)
