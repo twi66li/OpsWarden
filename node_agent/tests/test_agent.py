@@ -88,6 +88,22 @@ class NodeTests(unittest.TestCase):
             self.assertLessEqual(len(json.dumps(text, ensure_ascii=False).encode()), 95_000)
             self.assertTrue(text.endswith(" 末尾"))
 
+    def test_container_logs_use_absolute_window_and_reject_replaced_instance(self):
+        old_id, new_id = "a" * 64, "b" * 64
+        window = {"from": "2026-12-10T08:00:00Z", "until": "2026-12-10T08:05:00Z"}
+        params = {"target": "web", "window": window, "instance_id": old_id}
+        with patch.object(actions, "inspect_container", return_value={"identity": new_id, "image": "sha256:new"}) as state:
+            with patch.object(actions.subprocess, "run", return_value=SimpleNamespace(stdout="old log")) as run:
+                with self.assertRaisesRegex(ValueError, "实例已更换"):
+                    actions.execute(self.config, "tail_container_logs", params)
+                run.assert_not_called()
+                state.return_value = {"identity": old_id, "image": "sha256:old"}
+                evidence = actions.execute(self.config, "tail_container_logs", params)
+        self.assertEqual(run.call_args.args[0][-5:], (
+            "--since", "2026-12-10T08:00:00+00:00", "--until", "2026-12-10T08:05:00+00:00", old_id,
+        ))
+        self.assertEqual((evidence["instance_id"], evidence["image_id"], evidence["text"]), (old_id, "sha256:old", "old log"))
+
     def test_container_stats_preserve_partial_results(self):
         config = replace(self.config, containers=("web", "worker", "exited"))
         web = {"Name": "/web", "CPUPerc": "14.25%", "MemUsage": "128MiB / 1GiB", "MemPerc": "12.5%",

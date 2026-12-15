@@ -25,6 +25,8 @@ jobs:
         run: |
           pip install uv==0.12.19
           uv sync --frozen
+      - name: Run Node Agent tests
+        run: uv run --frozen --with ./node_agent python -m pytest -q node_agent/tests
       - uses: actions/setup-node@v5
         with:
           node-version: '24'

@@ -12,7 +12,7 @@ import yaml
 from .actions import command, containers, tail
 from .remediation import digest, read_nginx, remember_nginx
 
-_RECORD = re.compile(r"(\S+) \S+ (/\S*) HTTP/(?:1\.[01]|2(?:\.0)?) (\d{3}) elapsed=([\d.]+)s upstream=(.+)")
+_RECORD = re.compile(r"(\S+) \S+ (/\S*) HTTP/(?:1\.[01]|2(?:\.0)?) (\d{3}) elapsed=([\d.]+)s upstream=(.+?)(?: upstream_addr=.*)?")
 
 
 def topology(config, capture_healthy=False, *, routes_only=False):
@@ -91,6 +91,7 @@ def route_runtime(config, path):
     result = state(config, "restart_container", {"target": target})
     facts = {"target": target, "upstream": upstream, "path": path, "created_at": info[target][1],
              "status": result["container"]["status"], "image": result["container"]["image"],
+             "instance_id": result["container"]["identity"], "image_id": result["container"]["image"],
              "restart_hash": result["state_hash"]}
     if config.compose_file and target in config.stable_images:
         try:

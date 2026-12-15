@@ -63,15 +63,19 @@ def containers(config):
     if not config.containers:
         return []
     # 一条 Docker 调用完成整轮采集，避免逐容器超时阻塞心跳。
-    spec = "{{.Name}}\t{{json .State}}\t{{.RestartCount}}"
+    spec = ("{{.Name}}\t{{json .State}}\t{{.RestartCount}}\t{{.Id}}\t{{.Image}}\t{{.Created}}\t"
+            "{{json .NetworkSettings.Networks}}")
     names = config.containers
     items = {}
     for row in _docker_rows("inspect", "--type", "container", "--format", spec, *names):
-        name, state_json, restarts = row.split("\t")
+        name, state_json, restarts, instance, image, created, networks = row.split("\t")
         state = json.loads(state_json)
         name = name.removeprefix("/")
+        addresses = sorted({address for network in (json.loads(networks) or {}).values()
+                            for key in ("IPAddress", "GlobalIPv6Address") if (address := network.get(key))})
         items[name] = {"name": name, "status": state["Status"], "exit_code": state["ExitCode"],
-                       "oom_killed": state["OOMKilled"], "restarts": int(restarts)}
+                       "oom_killed": state["OOMKilled"], "restarts": int(restarts),
+                       "instance_id": instance, "image_id": image, "created_at": created, "addresses": addresses}
     return [items.get(name, {"name": name, "status": "missing"}) for name in names]
 
 
@@ -89,25 +93,45 @@ def tail(config, source_id, lines):
     return {"text": redact("\n".join(rows[-lines:]))[-32_000:]}
 
 
-def tail_container_logs(config, target, lines=80, since=None):
+def tail_container_logs(config, target, lines=80, since=None, *, window=None, instance_id=None):
     name = config.container(target)
     if type(lines) is not int or not 1 <= lines <= 200:
         raise ValueError("日志行数无效")
     if since is not None and (not isinstance(since, str) or not re.fullmatch(r"\d{1,3}[smh]", since, re.ASCII)):
         raise ValueError("日志时间范围无效")
     args = ["docker", "logs", "--tail", str(lines), "--timestamps"]
-    if since is not None:
+    identity = {}
+    if window is not None or instance_id is not None:
+        if since is not None or not isinstance(window, dict) or not isinstance(instance_id, str):
+            raise ValueError("时间窗和容器实例必须同时提供")
+        try:
+            start, end = (datetime.fromisoformat(window[key].replace("Z", "+00:00")) for key in ("from", "until"))
+        except (AttributeError, KeyError, ValueError) as exc:
+            raise ValueError("无效的绝对日志时间窗") from exc
+        if not start.tzinfo or not end.tzinfo or end <= start:
+            raise ValueError("无效的绝对日志时间窗")
+        if not re.fullmatch(r"[a-f0-9]{64}", instance_id):
+            raise ValueError("无效的容器实例 ID")
+        state = inspect_container(config, name)
+        if state["identity"] != instance_id:
+            raise ValueError("告警容器实例已更换或不可用")
+        args.extend(("--since", start.isoformat(), "--until", end.isoformat()))
+        identity = {"instance_id": instance_id, "image_id": state["image"]}
+    elif since is not None:
         args.extend(("--since", since))
     result = subprocess.run(
-        (*args, name), shell=False, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        (*args, identity.get("instance_id", name)), shell=False, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         encoding="utf-8", errors="replace", timeout=8,
     )
     rows = result.stdout.splitlines()[-lines:]
-    text = redact("\n".join(rows))[-_TEXT_LIMIT:]
+    full_text = redact("\n".join(rows))
+    text = full_text[-_TEXT_LIMIT:]
     # 为 96 KB WSS 响应预留 JSON 元数据空间，多字节日志也能通过。
     while len(json.dumps(text, ensure_ascii=False).encode()) > 95_000:
         text = text[1000:]
-    return {"target": name, "lines": len(rows), "since": since, "text": text}
+    if identity:
+        identity["truncated"] = len(rows) == lines or len(text) < len(full_text)
+    return {"target": name, "lines": len(rows), "since": since, "text": text, **identity}
 
 
 def _percentage(value):
@@ -258,7 +282,8 @@ def execute(config, action, params, approval=None):
     if action == "tail_log":
         return tail(config, params.get("source_id"), params.get("lines", 50))
     if action == "tail_container_logs":
-        return tail_container_logs(config, params.get("target"), params.get("lines", 80), params.get("since"))
+        return tail_container_logs(config, params.get("target"), params.get("lines", 80), params.get("since"),
+                                   window=params.get("window"), instance_id=params.get("instance_id"))
     if action == "get_container_stats":
         return get_container_stats(config, params.get("target"))
     if action == "inspect_recent_changes":
