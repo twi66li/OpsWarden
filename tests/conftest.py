@@ -60,8 +60,19 @@ def enable_drill(monkeypatch):
 
 @pytest.fixture(scope="session")
 def client():
-    with TestClient(app) as c:
-        yield c
+    from app.services import managed_monitor, website_monitor
+
+    async def idle_monitor(container):
+        pass
+
+    # 共享库中有刻意保留的待处理告警。仅在启动时阻止定时扫描抢占诊断名额，
+    # 监控用例显式驱动真实调度逻辑，用户请求仍由真实后台队列处理。
+    with pytest.MonkeyPatch.context() as startup:
+        startup.setattr(managed_monitor, "run_monitor", idle_monitor)
+        startup.setattr(website_monitor, "start_worker", lambda container: None)
+        with TestClient(app) as c:
+            startup.undo()
+            yield c
 
 
 @pytest.fixture(scope="session", autouse=True)

@@ -366,7 +366,7 @@ def test_custom_model_shares_agent_workflow_and_blocks_ssrf(client, monkeypatch,
             headers=byok_headers,
             json={"session_id": conv_id, "message": "我的 InCloudSphere 6.5.1 系统是怎么监控的", "workflow": "chat", "request_id": str(uuid.uuid4())},
         ) as resp:
-            assert resp.status_code == 200
+            assert resp.status_code == 200, resp.read().decode()
             stream_text = "".join(resp.iter_text())
         assert "ICS Monitor" in stream_text
         hist = client.get(f"{ROOT}/{conv_id}", headers=user).json()

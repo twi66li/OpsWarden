@@ -163,7 +163,9 @@ def test_no_manual_personal_flow_and_evidence_feedback(client, admin_headers, mo
     updated_report = report(initial["id"])
     updated_report["verification"]["evidence_ids"] = [followup.json()["id"]]
     monkeypatch.setattr(fake, "tool_turn", lambda *args, **kwargs: {"role": "assistant", "content": json.dumps(updated_report, ensure_ascii=False)})
-    checked = client.post('/api/agent/chat', headers=user, json={"session_id": session_id, "message": "核对新结果"}).json()
+    response = client.post('/api/agent/chat', headers=user, json={"session_id": session_id, "message": "核对新结果"})
+    assert response.status_code == 200, response.text
+    checked = response.json()
     assert checked["support_report"]["verification"]["verdict"] == "sample_recovered"
     saved = client.post(f'/api/support/cases/{session_id}/save', headers=user, json={"solution": "核对并调整了连接生命周期，重试样本通过", "user_confirmed": True})
     assert saved.status_code == 200 and saved.json()["archived"] and saved.json()["status"] == "sample_recovered"
