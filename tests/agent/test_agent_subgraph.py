@@ -37,7 +37,7 @@ from app.db.models import ChatSession, Ticket
 from app.services import agent_service
 from tests.conftest import new_session
 
-AUTH = AuthUser(user_id="t74-admin", username="admin", tenant_id="default", role="admin")
+AUTH = AuthUser(user_id="t74-admin", username="admin", tenant_id="default", role="user")
 
 # 基线 b870635 的顶层 DiagState 全部 34 个键（用于校验 100% 向后兼容）
 LEGACY_DIAG_STATE_KEYS = frozenset({

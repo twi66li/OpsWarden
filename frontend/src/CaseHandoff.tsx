@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, App, Button, Collapse, Drawer, Input, Modal, Space, Tag } from 'antd';
+import { Alert, App, AutoComplete, Button, Collapse, Drawer, Input, Modal, Space, Tag } from 'antd';
 import { api, formatTime, post } from './api';
 import type { HandoffStatus, PersonalCase, ReceivedHandoff } from './types';
 
@@ -7,45 +7,134 @@ const labels: Record<HandoffStatus['status'], string> = {
   pending: '待复核', reviewed: '已复核', changes_requested: '需补充',
 };
 
-export function HandoffEditor({record, changed}: {record:PersonalCase; changed:(status?:HandoffStatus)=>void}) {
-  const {message} = App.useApp();
-  const [open,setOpen] = useState(false), [busy,setBusy] = useState(false);
-  const [recipient,setRecipient] = useState(''), [note,setNote] = useState('');
+export function HandoffEditor({
+  record,
+  changed,
+  inline = false,
+}: {
+  record: PersonalCase;
+  changed: (status?: HandoffStatus) => void;
+  inline?: boolean;
+}) {
+  const { message } = App.useApp();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [recipient, setRecipient] = useState('');
+  const [note, setNote] = useState('');
+  const [candidates, setCandidates] = useState<string[] | null>(null);
   const path = '/api/maintenance/cases/' + record.id + '/handoff';
   const current = record.handoff;
 
   async function update(revoke: boolean) {
     setBusy(true);
     try {
-      if(revoke) {
-        await api(path,{method:'DELETE'});
+      if (revoke) {
+        await api(path, { method: 'DELETE' });
         changed();
         message.success('交接已撤回');
       } else {
-        const status = await api<HandoffStatus>(path,{method:'PUT',body:JSON.stringify({recipient,note})});
-        changed(status);setOpen(false);
+        const status = await api<HandoffStatus>(path, { method: 'PUT', body: JSON.stringify({ recipient, note }) });
+        changed(status);
+        setOpen(false);
         message.success('已交给成员复核');
       }
-    } catch(error) {message.error((error as Error).message);} finally {setBusy(false);}
+    } catch (error) {
+      message.error((error as Error).message);
+    } finally {
+      setBusy(false);
+    }
   }
 
-  return <section aria-label="问题交接">
-    <Space wrap>
-      {current&&<><span>负责人 {current.recipient}</span><Tag>{labels[current.status]}</Tag></>}
-      <Button size="small" onClick={()=>{setRecipient(current?.recipient || '');setNote(current?.note || '');setOpen(true);}}>
-        {current?'重新交接':'交接复核'}
+  const controls = (
+    <Space wrap size={6}>
+      {current && (
+        <>
+          <span>负责人 {current.recipient}</span>
+          <Tag>{labels[current.status]}</Tag>
+        </>
+      )}
+      <Button
+        size="small"
+        onClick={() => {
+          setRecipient(current?.recipient || '');
+          setNote(current?.note || '');
+          setOpen(true);
+          void api<{ items: string[] }>('/api/maintenance/handoff-candidates')
+            .then(res => setCandidates(Array.isArray(res.items) ? res.items : null))
+            .catch(() => setCandidates(null));
+        }}
+      >
+        {current ? '重新交接' : '交接复核'}
       </Button>
-      {current&&<Button size="small" loading={busy} onClick={()=>void update(true)}>撤回交接</Button>}
+      {current && (
+        <Button size="small" loading={busy} onClick={() => void update(true)}>
+          撤回交接
+        </Button>
+      )}
     </Space>
-    {current?.review_note&&<p>{current.review_note}</p>}
-    <Modal open={open} title="交给团队成员复核" onCancel={()=>setOpen(false)} onOk={()=>void update(false)}
-      okText="提交交接" confirmLoading={busy} okButtonProps={{disabled:!recipient.trim()||!note.trim()}}>
+  );
+
+  const modal = (
+    <Modal
+      open={open}
+      title="交给团队成员复核"
+      onCancel={() => setOpen(false)}
+      onOk={() => void update(false)}
+      okText="提交交接"
+      confirmLoading={busy}
+      okButtonProps={{ disabled: !recipient.trim() || !note.trim() }}
+    >
       <p>对方将在问题中心看到这个问题的证据快照、当前判断和复测结论。提交前请检查证据中的敏感信息。</p>
-      <Input aria-label="复核人用户名" placeholder="同工作区成员用户名" value={recipient} maxLength={64} onChange={e=>setRecipient(e.target.value)}/>
-      <Input.TextArea className="section-gap" aria-label="交接备注" placeholder="请对方核对什么" value={note} maxLength={2000} rows={4}
-        onChange={e=>setNote(e.target.value)}/>
+      {candidates !== null && candidates.length === 0 && (
+        <Alert
+          className="section-bottom"
+          type="info"
+          title="当前工作区暂无其他协作成员，开通同工作区成员账号后可在此选择交接对象。"
+        />
+      )}
+      <AutoComplete
+        className="chat-full-select"
+        value={recipient}
+        onChange={setRecipient}
+        options={(candidates || []).map(name => ({ value: name, label: name }))}
+        filterOption={(inputValue, option) =>
+          Boolean(option?.value && String(option.value).toLowerCase().includes(inputValue.toLowerCase()))
+        }
+      >
+        <Input
+          aria-label="复核人用户名"
+          placeholder="选择或输入同工作区成员用户名"
+          maxLength={64}
+        />
+      </AutoComplete>
+      <Input.TextArea
+        className="section-gap"
+        aria-label="交接备注"
+        placeholder="请对方核对什么"
+        value={note}
+        maxLength={2000}
+        rows={4}
+        onChange={e => setNote(e.target.value)}
+      />
     </Modal>
-  </section>;
+  );
+
+  if (inline) {
+    return (
+      <>
+        {controls}
+        {modal}
+      </>
+    );
+  }
+
+  return (
+    <section aria-label="问题交接">
+      {controls}
+      {current?.review_note && <p>{current.review_note}</p>}
+      {modal}
+    </section>
+  );
 }
 
 export function ReceivedHandoffs() {

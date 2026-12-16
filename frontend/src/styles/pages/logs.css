@@ -1,0 +1,232 @@
+/* 6.9 日志查询（单行查询栏 + 无双层卡片 + 仅级别着色 + EvidenceMark 荧光高亮） */
+
+.logs-back-link {
+  font-size: 13px;
+  color: var(--accent);
+}
+
+.logs-query-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.logs-query-sources,
+.logs-query-filters,
+.logs-primary-selects,
+.logs-extra-controls,
+.logs-keyword-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.logs-more-toggle {
+  display: none;
+}
+
+.logs-select-site {
+  min-width: 156px;
+}
+
+.logs-select-source {
+  min-width: 144px;
+}
+
+.logs-select-size {
+  width: 90px;
+}
+
+.logs-keyword-input {
+  width: 220px;
+}
+
+.logs-poll-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ink-2);
+  cursor: pointer;
+  user-select: none;
+}
+
+/* 单层日志终端面板 */
+.logs-viewer {
+  border: 1px solid var(--rule);
+  border-radius: var(--r-panel);
+  background: var(--sheet);
+  overflow: hidden;
+}
+
+.logs-viewer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--paper-2);
+}
+
+.logs-viewer-title-group {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.logs-viewer-title {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.logs-viewer-count {
+  font-size: 12px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.logs-viewer-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.logs-stream {
+  padding: 10px 0;
+  background: var(--sheet);
+  font-size: 13px;
+  line-height: 1.6;
+  max-height: 68vh;
+  overflow: auto;
+}
+
+.logs-line {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  gap: 12px;
+  padding: 2px 16px;
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.logs-line:hover {
+  background: var(--sheet-2);
+}
+
+.logs-lineno {
+  text-align: right;
+  color: var(--ink-3);
+  user-select: none;
+}
+
+.logs-code {
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: inherit;
+}
+
+.logs-ts {
+  color: var(--ink-3);
+}
+
+.logs-level.is-err {
+  color: var(--err);
+  font-weight: 600;
+}
+
+.logs-level.is-warn {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.logs-empty {
+  padding: var(--space-7) var(--space-4);
+}
+
+@media (max-width: 640px) {
+  .logs-query-bar {
+    gap: var(--space-2);
+  }
+
+  .logs-query-sources,
+  .logs-query-filters {
+    width: 100%;
+    gap: var(--space-2);
+  }
+
+  /* 站点和日志源并排一行，节省垂直高度 */
+  .logs-primary-selects {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    gap: var(--space-2);
+  }
+
+  .logs-select-site,
+  .logs-select-source {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .logs-more-toggle {
+    display: inline-flex;
+    flex-shrink: 0;
+  }
+
+  /* 低频设置（行数 / 刷新 / 定时刷新）移动端默认收起 */
+  .logs-extra-controls {
+    display: none;
+    width: 100%;
+    padding-top: 2px;
+  }
+
+  .logs-extra-controls.is-open {
+    display: flex;
+  }
+
+  .logs-keyword-row {
+    width: 100%;
+    flex-wrap: nowrap;
+  }
+
+  .logs-keyword-input {
+    flex: 1;
+    min-width: 0;
+    width: auto;
+  }
+
+  /* 390px 头部明确上下两行，彻底避免标题被挤压截断 */
+  .logs-viewer-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-2);
+    padding: 8px 12px;
+  }
+
+  .logs-viewer-title-group {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .logs-viewer-actions {
+    width: 100%;
+  }
+
+  .logs-line {
+    grid-template-columns: 34px minmax(0, 1fr);
+    gap: 8px;
+    padding: 2px 12px;
+  }
+}

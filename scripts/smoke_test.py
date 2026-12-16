@@ -4,7 +4,7 @@
   python scripts/smoke_test.py                # 默认 http://127.0.0.1:8000
   BASE_URL=http://127.0.0.1:8010 python scripts/smoke_test.py
 
-前置：已执行 python -m scripts.seed。
+前置：在开发环境执行 python -m scripts.seed --demo-users。
 """
 import json
 import os

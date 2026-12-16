@@ -6,7 +6,7 @@ function colorOf(point: ProbePoint) {
   if (point.state === 'normal') return 'var(--ok)';
   if (point.timed_out) return 'var(--warn)';
   if (point.state === 'abnormal') return 'var(--err)';
-  return 'var(--text-3)';
+  return 'var(--ink-3)';
 }
 
 export default function ProbeTrendChart({ points }: { points: ProbePoint[] }) {
@@ -51,17 +51,17 @@ export default function ProbeTrendChart({ points }: { points: ProbePoint[] }) {
       >
         <defs>
           <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.28" />
-            <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.02" />
+            <stop offset="0%" stopColor="var(--chart-1)" stopOpacity="0.12" />
+            <stop offset="100%" stopColor="var(--chart-1)" stopOpacity="0.01" />
           </linearGradient>
         </defs>
-        <line x1={padX} y1={padY} x2={width - padX} y2={padY} stroke="var(--line)" strokeDasharray="3 3" />
-        <line x1={padX} y1={height / 2} x2={width - padX} y2={height / 2} stroke="var(--line)" strokeDasharray="3 3" />
-        <line x1={padX} y1={baseLine} x2={width - padX} y2={baseLine} stroke="var(--line-strong)" />
+        <line x1={padX} y1={padY} x2={width - padX} y2={padY} stroke="var(--rule)" strokeDasharray="3 3" />
+        <line x1={padX} y1={height / 2} x2={width - padX} y2={height / 2} stroke="var(--rule)" strokeDasharray="3 3" />
+        <line x1={padX} y1={baseLine} x2={width - padX} y2={baseLine} stroke="var(--rule-strong)" />
         {areaPoints && <polygon fill={`url(#${gradId})`} points={areaPoints} />}
-        {coords.length > 1 && <polyline fill="none" stroke="var(--accent)" strokeWidth="2.2" strokeLinejoin="round" points={polyline} />}
+        {coords.length > 1 && <polyline fill="none" stroke="var(--chart-1)" strokeWidth="2" strokeLinejoin="round" points={polyline} />}
         {coords.map(({ x, y, point }, index) => (
-          <circle key={`${point.collected_at}-${index}`} cx={x} cy={y} r="4" fill={colorOf(point)} stroke="var(--panel)" strokeWidth="1.5">
+          <circle key={`${point.collected_at}-${index}`} cx={x} cy={y} r="3.6" fill={colorOf(point)} stroke="var(--sheet)" strokeWidth="1.5">
             <title>
               {`${formatTime(point.collected_at)} · ${point.http_status ? `HTTP ${point.http_status}` : point.timed_out ? '超时' : point.state} · ${typeof point.elapsed_ms === 'number' ? `${point.elapsed_ms} ms` : '耗时未知'}`}
             </title>

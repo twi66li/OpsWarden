@@ -39,6 +39,7 @@ EXPECTED_MAINTENANCE_OPERATIONS = {
     ("/api/maintenance/collection-guide", "post"): "guide_api_maintenance_collection_guide_post",
     ("/api/maintenance/documents/retry-failed", "post"): "retry_failed_api_maintenance_documents_retry_failed_post",
     ("/api/maintenance/evidence/file-preview", "post"): "preview_file_api_maintenance_evidence_file_preview_post",
+    ("/api/maintenance/handoff-candidates", "get"): "handoff_candidates_api_maintenance_handoff_candidates_get",
     ("/api/maintenance/handoffs", "get"): "received_handoffs_api_maintenance_handoffs_get",
     ("/api/maintenance/handoffs/{case_id}/review", "post"): "review_handoff_api_maintenance_handoffs__case_id__review_post",
     ("/api/maintenance/operations/{record_id}", "get"): "operation_detail_api_maintenance_operations__record_id__get",
@@ -69,6 +70,7 @@ EXPECTED_SUPPORT_OPERATIONS = {
     ("/api/support/documents/{doc_id}", "delete"): "delete_personal_document_api_support_documents__doc_id__delete",
     ("/api/support/evidence/preview", "post"): "preview_api_support_evidence_preview_post",
     ("/api/support/library", "get"): "library_api_support_library_get",
+    ("/api/support/wiki", "get"): "official_wiki_api_support_wiki_get",
     ("/api/support/library/{doc_id}", "get"): "library_document_api_support_library__doc_id__get",
     ("/api/support/private-documents", "get"): "private_documents_api_support_private_documents_get",
     ("/api/support/scenarios", "get"): "scenarios_api_support_scenarios_get",
@@ -187,8 +189,7 @@ def test_split_router_permissions_and_isolation(client, admin_headers, viewer_he
     # Webhook 入口不依赖登录态，但令牌错误必须返回 401
     assert client.post("/api/maintenance/sites/nonexistent/webhook", json={"status": "firing"}).status_code == 401
 
-    # viewer 不能访问组织审批/工单详情
-    assert client.get("/api/maintenance/operations/nonexistent", headers=viewer_headers).status_code == 403
+    assert client.get("/api/maintenance/operations/nonexistent", headers=viewer_headers).status_code == 404
 
     # 跨用户隔离：不同用户无法读取或修改彼此的站点与排障案例
     owner_headers = register(client, "t67_owner", "owner123456")

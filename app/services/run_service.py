@@ -176,8 +176,8 @@ def current_run():
 
 
 @contextmanager
-def live_events():
-    token = _live.set(True)
+def live_events(writer=None):
+    token = _live.set(writer if writer is not None else True)
     try:
         yield
     finally:
@@ -194,15 +194,18 @@ def answer_stream():
 
 
 def live_model_stream():
-    return _live.get() and _agent.get() in ("main", "support")
+    return bool(_live.get()) and _agent.get() in ("main", "support")
 
 
 def push_live(event):
-    if not _live.get() or (event["type"] in ("token", "answer_reset") and _agent.get() not in ("main", "support")):
+    writer = _live.get()
+    if not writer or (event["type"] in ("token", "answer_reset") and _agent.get() not in ("main", "support")):
         return
-    from langgraph.config import get_stream_writer
+    if writer is True:
+        from langgraph.config import get_stream_writer
 
-    get_stream_writer()({**event, "agent": _agent.get()})
+        writer = get_stream_writer()
+    writer({**event, "agent": _agent.get()})
 
 
 def push_answer(delta):
@@ -324,6 +327,7 @@ class RunRecorder:
         *,
         background=False,
         queued=False,
+        byok_pending=False,
         idempotency_key=None,
         lease_owner=None,
         lease_seconds=None,
@@ -396,6 +400,7 @@ class RunRecorder:
             "question": question,
             "workflow": workflow,
             **({"background": True} if background else {}),
+            **({"byok_pending": True, "byok_required": True} if byok_pending else {}),
             "config": {k: getattr(settings, k, None) for k in config_keys},
             "source_sha256": {p: hashlib.sha256((root / p).read_bytes()).hexdigest() for p in sources},
             "backends": {
@@ -413,6 +418,20 @@ class RunRecorder:
                     db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _START_ADVISORY_LOCK_KEY})
                 elif dialect == "sqlite":
                     db.execute(text("UPDATE tenants SET name = name WHERE id = :tid"), {"tid": tenant_id})
+
+                if workflow == "chat":
+                    from app.services.managed_assist_session import has_active_assist
+
+                    # 普通聊天和站点诊断共用助手会话；SQLite 已在上方取得写锁。
+                    thread = db.query(ChatSession.id).filter_by(
+                        id=session_id, tenant_id=tenant_id, deleted_at=None,
+                    ).with_for_update().first()
+                    if not thread:
+                        _cancel_signals.pop(recorder.id, None)
+                        raise HTTPException(404, "会话不存在")
+                    if has_active_assist(db, tenant_id, session_id):
+                        _cancel_signals.pop(recorder.id, None)
+                        raise HTTPException(409, "本会话已有执行中的请求，请稍后重试")
 
                 active = (
                     db.query(AgentRun)

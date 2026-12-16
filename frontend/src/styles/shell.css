@@ -1,0 +1,859 @@
+/* 应用外壳样式：侧栏、顶栏、只读急停条、悬浮助手、命令面板与统一弹层（方案第 5 章与 6.14） */
+
+/* ---- 布局骨架 ---- */
+.shell-layout.app-layout {
+  height: 100dvh;
+  min-height: 520px;
+  background: var(--paper);
+}
+
+.shell-main.ant-layout {
+  min-width: 0;
+  background: var(--paper);
+}
+
+.shell-content.app-content {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: var(--space-5) var(--space-6) 96px;
+  background: var(--paper);
+}
+
+.shell-content.app-content > * {
+  max-width: 1440px;
+}
+
+.shell-content.support-content {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-4) var(--space-5);
+  overflow: hidden;
+  min-height: 0;
+}
+
+.operations-surface {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  background: var(--paper);
+}
+
+.operations-surface > .app-content {
+  min-width: 0;
+  min-height: 0;
+}
+
+.operations-surface > [hidden] {
+  display: none;
+}
+
+.assistant-surface {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background: var(--sheet);
+}
+
+.assistant-surface.is-full {
+  flex: 1;
+  padding: var(--space-4) var(--space-5);
+  background: var(--paper);
+}
+
+.audit-pill-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+@media (max-width: 700px) {
+  .assistant-surface.is-full {
+    padding: 0;
+  }
+}
+
+/* ---- 5.2 侧栏与移动抽屉（亮/深共走语义变量） ---- */
+.shell-sider.ant-layout-sider {
+  position: relative;
+  background: var(--paper-2);
+  border-right: 1px solid var(--rule);
+}
+
+.shell-sider > .ant-layout-sider-children {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.shell-nav-drawer .ant-drawer-content,
+.shell-nav-drawer .ant-drawer-header,
+.shell-nav-drawer .ant-drawer-body {
+  background: var(--paper-2);
+}
+
+.shell-nav-drawer .ant-drawer-header {
+  border-bottom: 1px solid var(--rule);
+}
+
+.shell-brand.brand {
+  height: 56px;
+  flex-shrink: 0;
+  padding: 0 var(--space-4);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid var(--rule);
+  color: var(--ink);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.shell-brand-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.shell-brand-name {
+  font-family: var(--font-serif);
+  font-weight: 600;
+  font-size: 18px;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  color: var(--ink);
+}
+
+.shell-brand-sub {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--ink-3);
+  font-weight: 400;
+}
+
+.shell-sider.ant-layout-sider-collapsed .shell-brand {
+  padding: 0;
+  justify-content: center;
+}
+
+.shell-sider.ant-layout-sider-collapsed .shell-brand-copy {
+  display: none;
+}
+
+.shell-menu.ant-menu {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  background: transparent;
+  border-inline-end: 0;
+  padding: var(--space-3) var(--space-2);
+}
+
+.shell-menu .ant-menu-item,
+.shell-menu .ant-menu-submenu-title {
+  height: 36px;
+  line-height: 36px;
+  margin-block: 2px;
+  border-radius: var(--r-control);
+  font-size: 14px;
+  color: var(--ink-2);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.shell-menu .ant-menu-submenu-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.shell-menu .ant-menu-item:hover,
+.shell-menu .ant-menu-submenu-title:hover {
+  background: var(--sheet);
+  color: var(--ink);
+}
+
+.shell-menu .ant-menu-sub {
+  background: transparent;
+}
+
+.shell-menu .ant-menu-item-selected {
+  position: relative;
+  background: var(--sheet);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.shell-menu .ant-menu-item-selected::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+
+.shell-menu .ant-menu-item .anticon,
+.shell-menu .ant-menu-submenu-title .anticon {
+  font-size: 16px;
+  color: var(--ink-2);
+}
+
+.shell-menu .ant-menu-item-selected .anticon,
+.shell-menu .ant-menu-item:hover .anticon {
+  color: var(--ink);
+}
+
+.shell-sider.ant-layout-sider-collapsed .ant-menu-item,
+.shell-sider.ant-layout-sider-collapsed .ant-menu-submenu-title {
+  justify-content: center;
+}
+
+/* 保留 3 处压制 antd inline Menu 行内 padding-left 的声明 */
+.main-sidebar .ant-menu-item,
+.main-sidebar .ant-menu-submenu-title,
+.navigation-drawer .ant-menu-item,
+.navigation-drawer .ant-menu-submenu-title {
+  /* antd inline Menu 会在节点上写入行内 style="padding-left: 24px"，此处覆盖以统一左侧缩进 */
+  padding-inline-start: 12px !important;
+}
+
+.main-sidebar .ant-menu-sub .ant-menu-item,
+.navigation-drawer .ant-menu-sub .ant-menu-item {
+  /* antd inline SubMenu 会写入行内 style="padding-left: 48px"，此处覆写为子项统一缩进 */
+  padding-inline-start: 28px !important;
+}
+
+.main-sidebar.ant-layout-sider-collapsed .ant-menu-item,
+.main-sidebar.ant-layout-sider-collapsed .ant-menu-submenu-title {
+  /* antd 折叠态仍可能残留行内 padding-left，强制清零以保证图标居中 */
+  padding-inline: 0 !important;
+}
+
+.shell-alert-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.shell-alert-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.shell-alert-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--err);
+  flex-shrink: 0;
+}
+
+.shell-alert-icon .shell-alert-dot {
+  position: absolute;
+  top: -2px;
+  inset-inline-end: -4px;
+}
+
+/* ---- 5.3 顶栏（三段定锚：左侧面包屑、中央固定搜索框、右侧状态与账号） ---- */
+.shell-header.ant-layout-header {
+  height: 56px;
+  line-height: normal;
+  padding: 0 var(--space-5);
+  background: var(--paper);
+  border-bottom: 1px solid var(--rule);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-3);
+  flex-shrink: 0;
+}
+
+.shell-header-left {
+  min-width: 0;
+  justify-self: start;
+}
+
+.shell-header-center {
+  justify-self: center;
+}
+
+.shell-header-right {
+  flex-shrink: 0;
+  justify-self: end;
+}
+
+.shell-header-divider {
+  display: inline-block;
+  width: 1px;
+  height: 18px;
+  background: var(--rule);
+  margin-inline: 2px;
+  vertical-align: middle;
+}
+
+.shell-icon-btn.ant-btn {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  color: var(--ink-2);
+  border-radius: var(--r-control);
+}
+
+.shell-icon-btn.ant-btn:hover {
+  background: var(--sheet);
+  color: var(--ink);
+}
+
+.shell-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 14px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shell-breadcrumb a {
+  color: var(--ink-3);
+  text-decoration: none;
+}
+
+.shell-breadcrumb a:hover {
+  color: var(--accent);
+}
+
+.shell-breadcrumb strong {
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shell-search-btn.ant-btn {
+  width: 280px;
+  height: 34px;
+  padding: 0 10px 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  background: var(--sheet);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-control);
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.shell-search-btn.ant-btn:hover {
+  border-color: var(--accent);
+  color: var(--ink);
+  background: var(--sheet);
+}
+
+.shell-search-btn .shell-search-label {
+  flex: 1;
+  text-align: left;
+}
+
+.shell-search-btn kbd {
+  padding: 1px 6px;
+  border-radius: var(--r-tag);
+  border: 1px solid var(--rule);
+  background: var(--paper-2);
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.shell-account-btn.ant-btn {
+  height: 34px;
+  padding: 2px 8px 2px 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: var(--r-control);
+  color: var(--ink);
+}
+
+.shell-account-btn.ant-btn:hover {
+  background: var(--sheet);
+}
+
+.shell-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.shell-account-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-identity {
+  font-size: 12px;
+  color: var(--ink-2);
+  font-weight: 500;
+}
+
+.todo-trigger.ant-btn {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: var(--r-control);
+  color: var(--ink-2);
+}
+
+.todo-trigger.ant-btn:hover {
+  background: var(--sheet);
+  color: var(--ink);
+}
+
+/* ---- 6.10 TodoCenter 通知浮层 ---- */
+.todo-popover {
+  width: 320px;
+  max-width: calc(100vw - 32px);
+  max-height: 400px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.todo-empty {
+  margin: 0;
+  padding: var(--space-4) var(--space-2);
+  font-size: 13px;
+  color: var(--ink-3);
+  text-align: center;
+}
+
+.todo-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.todo-group h3 {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+.todo-group.is-alert h3 {
+  color: var(--err);
+}
+
+.todo-item-link {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: var(--r-control);
+  text-decoration: none;
+  color: var(--ink);
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.todo-item-link:hover {
+  background: var(--sheet-2);
+}
+
+.todo-item-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  line-height: 1.45;
+}
+
+.todo-item-source {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.todo-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 8px 10px;
+  border-radius: var(--r-control);
+}
+
+.todo-entry:hover {
+  background: var(--sheet-2);
+}
+
+.todo-entry-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* ---- 5.4 只读急停提示条 ---- */
+.shell-readonly-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-5);
+  background: var(--warn-soft);
+  border-left: 3px solid var(--warn);
+  border-bottom: 1px solid var(--rule);
+  color: var(--warn);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+/* ---- 5.5 悬浮助手 ---- */
+.shell-fab {
+  position: fixed;
+  z-index: 950;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-overlay);
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: var(--shadow-overlay);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  cursor: pointer;
+  touch-action: none;
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.shell-fab:hover {
+  background: var(--accent-hover);
+}
+
+.shell-fab.is-dragging {
+  cursor: grabbing;
+}
+
+.shell-fab > i {
+  position: absolute;
+  right: 7px;
+  bottom: 7px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  border: 1.5px solid var(--accent);
+}
+
+.shell-fab > i.online {
+  background: var(--ok);
+}
+
+.shell-assistant-win {
+  position: fixed;
+  z-index: 960;
+  display: flex;
+  flex-direction: column;
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-overlay);
+  box-shadow: var(--shadow-overlay);
+  overflow: hidden;
+}
+
+.shell-assistant-win[hidden] {
+  display: none;
+}
+
+.shell-assistant-win.is-maximized {
+  inset: 14px;
+  width: auto;
+  height: auto;
+}
+
+.shell-assistant-win.is-mobile {
+  inset: 8px;
+  width: auto;
+  height: auto;
+}
+
+.shell-assistant-head {
+  height: 44px;
+  flex-shrink: 0;
+  padding: 0 var(--space-3);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  background: var(--sheet);
+  border-bottom: 1px solid var(--rule);
+  cursor: grab;
+  user-select: none;
+}
+
+.shell-assistant-win.is-dragging .shell-assistant-head {
+  cursor: grabbing;
+}
+
+.shell-assistant-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--ink);
+  min-width: 0;
+}
+
+.shell-win-grip {
+  color: var(--ink-3);
+  font-size: 14px;
+}
+
+.shell-win-hint {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.shell-assistant-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.shell-win-resize {
+  position: absolute;
+  z-index: 2;
+}
+.shell-win-resize-n { top: 0; left: 10px; right: 10px; height: 6px; cursor: ns-resize; }
+.shell-win-resize-s { bottom: 0; left: 10px; right: 10px; height: 6px; cursor: ns-resize; }
+.shell-win-resize-e { top: 10px; bottom: 10px; right: 0; width: 6px; cursor: ew-resize; }
+.shell-win-resize-w { top: 10px; bottom: 10px; left: 0; width: 6px; cursor: ew-resize; }
+.shell-win-resize-se { right: 0; bottom: 0; width: 14px; height: 14px; cursor: nwse-resize; }
+.shell-win-resize-sw { left: 0; bottom: 0; width: 14px; height: 14px; cursor: nesw-resize; }
+
+/* ---- 5.6 统一弹层与命令面板 ---- */
+.ant-modal .ant-modal-content {
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-overlay);
+  box-shadow: var(--shadow-overlay);
+}
+
+.ant-drawer .ant-drawer-content {
+  background: var(--sheet);
+  box-shadow: var(--shadow-overlay);
+}
+
+.ant-drawer-left .ant-drawer-content-wrapper {
+  border-radius: 0 var(--r-overlay) var(--r-overlay) 0;
+  overflow: hidden;
+}
+
+.ant-drawer-right .ant-drawer-content-wrapper {
+  border-radius: var(--r-overlay) 0 0 var(--r-overlay);
+  overflow: hidden;
+}
+
+.ant-popover .ant-popover-inner,
+.ant-dropdown .ant-dropdown-menu {
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-overlay);
+  box-shadow: var(--shadow-overlay);
+}
+
+.ant-popover .ant-popover-arrow::before {
+  background: var(--sheet);
+}
+
+.ant-modal-mask,
+.ant-drawer-mask {
+  background: rgba(22, 24, 31, .32);
+}
+
+.shell-command-modal .command-results {
+  margin-top: var(--space-3);
+  max-height: 360px;
+  overflow-y: auto;
+  display: grid;
+  gap: 2px;
+}
+
+.shell-command-modal .command-loading {
+  display: grid;
+  place-items: center;
+  padding: var(--space-5);
+}
+
+.shell-command-modal .cmd-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 9px var(--space-3);
+  border: 0;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--ink);
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.shell-command-modal .cmd-item:hover,
+.shell-command-modal .cmd-item.active {
+  background: var(--sheet-2);
+}
+
+.shell-command-modal .cmd-item-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shell-command-modal .cmd-match {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.shell-command-modal .cmd-item-kind {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+/* 弹层长表单安全滚动：避免 1440×900 与移动端窄屏下弹窗顶底被视口裁切 */
+.ant-modal .ant-modal-body {
+  max-height: calc(100vh - 210px);
+  max-height: calc(100dvh - 210px);
+  overflow-y: auto;
+}
+
+/* ---- 响应式断点 ---- */
+@media (max-width: 1180px) {
+  .shell-search-btn.ant-btn {
+    width: 190px;
+  }
+  .shell-search-btn kbd {
+    display: none;
+  }
+}
+
+@media (max-width: 991px) {
+  .shell-content.app-content {
+    padding: var(--space-4) var(--space-4) 72px;
+  }
+
+  .shell-header.ant-layout-header {
+    display: flex;
+    justify-content: space-between;
+    padding: 0 var(--space-3);
+  }
+
+  .shell-header-left {
+    flex: 1 1 auto;
+  }
+
+  .shell-header-center {
+    flex-shrink: 0;
+  }
+
+  .shell-header-divider {
+    display: none;
+  }
+
+  .shell-search-btn.ant-btn {
+    width: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .shell-search-btn > span:not(.ant-btn-icon),
+  .shell-search-btn kbd {
+    display: none;
+  }
+
+  .shell-account-name {
+    display: none;
+  }
+
+  .shell-account-btn.ant-btn {
+    padding: 2px;
+  }
+}
+
+@media (max-width: 700px) {
+  .shell-header.ant-layout-header {
+    height: 52px;
+    padding: 0 var(--space-2);
+    gap: 4px;
+  }
+
+  .shell-breadcrumb span {
+    display: none;
+  }
+
+  .sys-status-trigger {
+    padding: 0 6px;
+    gap: 5px;
+    font-size: 12px;
+  }
+
+  .shell-readonly-banner {
+    padding: var(--space-2) var(--space-3);
+    font-size: 12px;
+  }
+
+  /* 移动端隐藏右下角悬浮球，避免遮挡核心状态徽标与证据文字（可经导航或页内入口打开助手） */
+  .shell-fab {
+    display: none;
+  }
+
+  .shell-content.app-content {
+    padding-bottom: var(--space-6);
+  }
+
+  .ant-modal {
+    top: 16px;
+    max-width: calc(100vw - 24px);
+    margin: 0 auto;
+  }
+
+  .ant-modal .ant-modal-body {
+    max-height: calc(100vh - 170px);
+    max-height: calc(100dvh - 170px);
+  }
+}

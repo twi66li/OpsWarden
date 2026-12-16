@@ -1,10 +1,29 @@
 """重排序：heuristic（离线词面重合，默认）与 Cross-Encoder（可选，需安装 sentence-transformers）。"""
 import logging
+from collections import Counter
 from copy import copy
 
 from app.rag.embeddings import tokenize
 
 logger = logging.getLogger(__name__)
+
+
+def rerank_guides(reranker, query, candidates, top_k):
+    """按重排顺序每篇优先两块，来源不足时按原排名补齐。"""
+    if top_k <= 2 or len({c.doc_id for c in candidates}) <= 1:
+        return reranker.rerank(query, candidates, top_k=top_k)
+    ranked = reranker.rerank(query, candidates, top_k=len(candidates))
+    counts = Counter()
+    selected, deferred = [], []
+    for hit in ranked:
+        counts[hit.doc_id] += 1
+        if counts[hit.doc_id] <= 2:
+            selected.append(hit)
+            if len(selected) == top_k:
+                break
+        else:
+            deferred.append(hit)
+    return selected + deferred[:top_k - len(selected)]
 
 
 def _clone_scored(chunk, score: float):

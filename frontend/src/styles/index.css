@@ -1,0 +1,17 @@
+/* 唯一样式入口：已全部迁入 app 层并移除 legacy 旧样式表 */
+@import '@fontsource/noto-serif-sc/600.css';
+@import '@fontsource/jetbrains-mono/400.css';
+@import '@fontsource/jetbrains-mono/500.css';
+@import './base.css' layer(app);
+@import './shell.css' layer(app);
+@import './components.css' layer(app);
+@import './pages/auth.css' layer(app);
+@import './pages/home.css' layer(app);
+@import './pages/chat.css' layer(app);
+@import './pages/issue.css' layer(app);
+@import './pages/incident.css' layer(app);
+@import './pages/sites.css' layer(app);
+@import './pages/knowledge.css' layer(app);
+@import './pages/logs.css' layer(app);
+@import './pages/system.css' layer(app);
+@import './pages/demo.css' layer(app);

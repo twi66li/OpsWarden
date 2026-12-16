@@ -1,7 +1,9 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useId, useState, type ReactNode } from 'react';
 import { Button } from 'antd';
+import { applyCssVars } from './theme/applyCssVars';
+import { palette, type ThemeMode } from './theme/tokens';
 
-export type ThemeMode = 'light' | 'dark';
+export type { ThemeMode };
 
 const STORAGE_KEY = 'opspilot.theme';
 
@@ -17,7 +19,7 @@ function readInitialMode(): ThemeMode {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (saved === 'dark' || saved === 'light') return saved;
   } catch {
-    // 浏览器禁用存储时回退浅色模式
+    // 浏览器禁用存储时使用默认主题。
   }
   return 'light';
 }
@@ -27,14 +29,27 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', mode);
-    try {
-      localStorage.setItem(STORAGE_KEY, mode);
-    } catch {
-      // 忽略存储写入限制
+    document.documentElement.style.colorScheme = mode;
+    applyCssVars(mode);
+    let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (!meta) {
+      meta = document.createElement('meta');
+      meta.name = 'theme-color';
+      document.head.appendChild(meta);
     }
+    meta.content = palette[mode].paper;
   }, [mode]);
 
-  const toggle = () => setMode(prev => (prev === 'dark' ? 'light' : 'dark'));
+  const toggle = () =>
+    setMode(prev => {
+      const next: ThemeMode = prev === 'dark' ? 'light' : 'dark';
+      try {
+        localStorage.setItem(STORAGE_KEY, next);
+      } catch {
+        // 忽略存储写入限制
+      }
+      return next;
+    });
 
   return <ThemeContext.Provider value={{ mode, toggle }}>{children}</ThemeContext.Provider>;
 }
@@ -43,13 +58,48 @@ export function useThemeMode() {
   return useContext(ThemeContext);
 }
 
-export function BrandMark({ size = 28 }: { size?: number }) {
+export function BrandMark({ size = 28, mono = false }: { size?: number; mono?: boolean }) {
+  const { mode } = useThemeMode();
+  const maskId = `opsw-mark-${useId().replace(/:/g, '')}`;
+  const highlightColor = mode === 'dark' ? 'var(--highlight-edge)' : 'var(--highlight)';
   return (
-    <span className="brand-logo" style={{ width: size, height: size }} aria-hidden="true">
-      <svg width={Math.round(size * 0.6)} height={Math.round(size * 0.6)} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M12 2L3 7v6c0 5.5 3.8 8.7 9 10 5.2-1.3 9-4.5 9-10V7l-9-5z" />
-        <path d="M9 12l2 2 4-4" />
+    <span className={`brand-logo ${mono ? 'is-mono' : ''}`} style={{ width: size, height: size }} aria-hidden="true">
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <defs>
+          <mask id={maskId}>
+            <rect width="24" height="24" fill="white" />
+            <path d="M2.8 13.4 21.2 9.2" stroke="black" strokeWidth={mono ? 4.2 : 4.4} strokeLinecap="round" />
+          </mask>
+        </defs>
+        <path
+          d="M5.5 2.5h13a1.5 1.5 0 0 1 1.5 1.5v17.5l-8-4.6-8 4.6V4a1.5 1.5 0 0 1 1.5-1.5Z"
+          fill="currentColor"
+          mask={`url(#${maskId})`}
+        />
+        {!mono && (
+          <path d="M2.8 13.4 21.2 9.2" stroke={highlightColor} strokeWidth="3.2" strokeLinecap="round" />
+        )}
       </svg>
+    </span>
+  );
+}
+
+export function BrandWordmark({
+  size = 24,
+  subtitle,
+  mono = false,
+}: {
+  size?: number;
+  subtitle?: string;
+  mono?: boolean;
+}) {
+  return (
+    <span className="brand-wordmark">
+      <BrandMark size={size} mono={mono} />
+      <span className="brand-wordmark-text">
+        <strong className="brand-wordmark-name">OpsWarden</strong>
+        {subtitle && <span className="brand-wordmark-sub">{subtitle}</span>}
+      </span>
     </span>
   );
 }

@@ -46,6 +46,7 @@ def check_bgl_stats_offline(frozen, by_id):
     文档源直接用语料文件（租户文档与语料逐行一致，昨日终审已验），不需要 MySQL/Qdrant。
     """
     import re
+
     from app.rag.logstats import compute_range_stats
 
     corpus = {}
@@ -75,7 +76,7 @@ def check_bgl_stats_offline(frozen, by_id):
 
     # test-001：子串计数（金标口径即行内精确子串）
     s = compute_range_stats(by_id["test-001"]["question"], [], docs=docs)
-    exp = corpus_count(500, 534, lambda l: "instruction cache parity error corrected" in l)
+    exp = corpus_count(500, 534, lambda line: "instruction cache parity error corrected" in line)
     got = next(c for c in s["conditions"] if "parity" in c["value"])
     check("BGL test-001：统计计数=语料独立复算（35）", got["count"] == len(exp) == 35 and got["line_numbers"] == exp,
           f"stats={got['count']} corpus={len(exp)}")
@@ -84,7 +85,7 @@ def check_bgl_stats_offline(frozen, by_id):
 
     # test-006：子串计数
     s = compute_range_stats(by_id["test-006"]["question"], [], docs=docs)
-    exp = corpus_count(253000, 253034, lambda l: "data TLB error interrupt" in l)
+    exp = corpus_count(253000, 253034, lambda line: "data TLB error interrupt" in line)
     got = next(c for c in s["conditions"] if "data TLB" in c["value"])
     check("BGL test-006：统计计数=语料独立复算（35）", got["count"] == len(exp) == 35,
           f"stats={got['count']} corpus={len(exp)}")
@@ -92,7 +93,7 @@ def check_bgl_stats_offline(frozen, by_id):
     # reg-002：级别计数可算；"出现最多"列入 unsupported 不猜口径
     s = compute_range_stats(by_id["reg-002"]["question"], [], docs=docs)
     info = next((c for c in s["conditions"] if c["kind"] == "level" and c["value"] == "INFO"), None)
-    exp = corpus_count(14700, 14760, lambda l: len(l.split()) > 8 and l.split()[8] == "INFO")
+    exp = corpus_count(14700, 14760, lambda line: len(line.split()) > 8 and line.split()[8] == "INFO")
     check("BGL reg-002：INFO 级计数=语料独立复算", info is not None and info["count"] == len(exp),
           f"stats={info['count'] if info else None} corpus={len(exp)}")
     check("BGL reg-002：“出现最多”列入 unsupported（不猜口径）",
@@ -101,14 +102,14 @@ def check_bgl_stats_offline(frozen, by_id):
     # reg-003：FATAL 行号清单
     s = compute_range_stats(by_id["reg-003"]["question"], [], docs=docs)
     fatal = next(c for c in s["conditions"] if c["kind"] == "level" and c["value"] == "FATAL")
-    exp = corpus_count(14700, 14760, lambda l: len(l.split()) > 8 and l.split()[8] == "FATAL")
+    exp = corpus_count(14700, 14760, lambda line: len(line.split()) > 8 and line.split()[8] == "FATAL")
     check("BGL reg-003：FATAL 行号清单=语料独立复算（25）",
           fatal["count"] == len(exp) == 25 and fatal["line_numbers"] == exp,
           f"stats={fatal['count']} corpus={len(exp)}")
 
     # test-005：统计仅描述性——结果中不含任何根因/因果字段；计数与语料一致
     s = compute_range_stats(by_id["test-005"]["question"], [], docs=docs)
-    exp = corpus_count(500, 534, lambda l: "instruction cache parity" in l)
+    exp = corpus_count(500, 534, lambda line: "instruction cache parity" in line)
     got = next(c for c in s["conditions"] if "parity" in c["value"])
     check("BGL test-005：统计仅描述（无根因字段）且计数=独立复算",
           got["count"] == len(exp) and not any(k in json.dumps(s) for k in ("root_cause", "根因")),
@@ -129,12 +130,11 @@ def main():
     corpus = (BASELINE / "corpus" / "bgl_reg_L14700_L14760.txt").read_text(encoding="utf-8")
     chunks = split_into_chunks(corpus, chunk_size=2000)
     joined = "\n".join(chunks)
-    all_lines = [l for l in corpus.splitlines() if l.strip()]
     kept_lines = re.findall(r"L\d{3,8}:", joined)
     orig_lines = re.findall(r"L\d{3,8}:", corpus)
     check("chunker: 语料整行全部保留且不重复", kept_lines == orig_lines,
           f"chunks={len(chunks)} 行标记 {len(kept_lines)}/{len(orig_lines)}")
-    partial = [l for l in joined.splitlines() if l.strip() and not re.match(r"L\d{3,8}:", l.strip())]
+    partial = [line for line in joined.splitlines() if line.strip() and not re.match(r"L\d{3,8}:", line.strip())]
     check("chunker: 无残缺日志行", not partial, f"残留 {len(partial)}")
     prose = "# 标题\n" + "这是一段很长的内容。" * 200
     pchunks = split_into_chunks(prose, chunk_size=500, overlap=80)
@@ -188,7 +188,7 @@ def main():
 
         q = rr["questions"]["reg-001"]
         items, meta = None, None
-        from app.rag.evidence import assemble_evidence, parse_line_targets, strip_partial_head
+        from app.rag.evidence import assemble_evidence, parse_line_targets
 
         with SessionLocal() as db:
             items, meta = assemble_evidence(hits_of("reg-001"), q["question"], db, "n31real")
@@ -243,7 +243,7 @@ def main():
         check("全部范围题：组装行与语料原文逐字一致（无残缺行混入）", not bad_lines, f"不符题: {bad_lines}")
 
         # ---- 1b. 真实编译图：citations_indexed 跨节点与最终状态保留（终审 P1-CITATIONS） ----
-        from langgraph.graph import StateGraph, END
+        from langgraph.graph import END, StateGraph
 
         from app.agent.state import DiagState
 
@@ -272,7 +272,7 @@ def main():
         win_lines = sorted(set(int(m) for m in re.findall(r"L(\d+):", first1["text"])))
         expected = list(range(500, 535))
         check("test-001: 计数依据覆盖完整 35 行窗口（L500-L534）",
-              win_lines == expected, f"可见 {len(win_lines)}/35 行，missing={[l for l in expected if l not in win_lines]}")
+              win_lines == expected, f"可见 {len(win_lines)}/35 行，missing={[line for line in expected if line not in win_lines]}")
 
         # 23 题重排批的范围覆盖总览（供披露）
         covered = partial_cover = none = 0

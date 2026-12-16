@@ -1,17 +1,29 @@
-import type { AgentEvent, Auth, Workflow } from './types';
+import type { AgentEvent, Auth, ChatMessage, Workflow } from './types';
 
 export type PersonalModel = {endpoint: string; model: string; key?: string};
 
 const storageKey = 'opspilot.auth';
+export const visitorChatKey = 'opspilot.visitor-chat';
 let activePersonalModel: PersonalModel | null = null;
 export function setActivePersonalModel(model: PersonalModel | null) {
   activePersonalModel = model;
 }
-export const formatTime = (value: string) => new Date(/[zZ]$|[+-]\d{2}:\d{2}$/.test(value) ? value : value + 'Z').toLocaleString();
+export function parseTime(value?: string): number {
+  if (!value) return Number.NaN;
+  const normalized = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(value) && !/[zZ]$|[+-]\d{2}:?\d{2}$/.test(value)
+    ? value.replace(' ', 'T') + 'Z'
+    : value;
+  return Date.parse(normalized);
+}
+export const formatTime = (value: string) => {
+  const ts = parseTime(value);
+  return Number.isNaN(ts) ? value : new Date(ts).toLocaleString();
+};
 export function savedAuth(): Auth | null {
   try { return JSON.parse(sessionStorage.getItem(storageKey) || 'null'); } catch { return null; }
 }
 export function saveAuth(auth: Auth | null) {
+  if (savedAuth()?.access_token !== auth?.access_token) sessionStorage.removeItem(visitorChatKey);
   if (auth) sessionStorage.setItem(storageKey, JSON.stringify(auth)); else sessionStorage.removeItem(storageKey);
 }
 function headers(init?: HeadersInit, includeCustomModel = false) {
@@ -29,7 +41,8 @@ async function checked(response: Response) {
   if (response.status === 401) window.dispatchEvent(new Event('opspilot:unauthorized'));
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new Error(typeof body?.detail === 'string' ? body.detail : `请求失败（${response.status}）`);
+    const error = new Error(typeof body?.detail === 'string' ? body.detail : `请求失败（${response.status}）`);
+    throw Object.assign(error, {status: response.status});
   }
   return response;
 }
@@ -71,7 +84,7 @@ export async function copyText(text: string): Promise<void> {
   try { if (!document.execCommand('copy')) throw new Error('请手动选中并复制'); }
   finally { input.remove(); if (previous instanceof HTMLElement) previous.focus({preventScroll:true}); }
 }
-class StreamDisconnected extends Error {}
+export class StreamDisconnected extends Error {}
 
 async function readChatEvents(response: Response, onEvent: (event: AgentEvent, id: number) => void) {
   if (!response.body) throw new Error('浏览器不支持流式响应');
@@ -126,4 +139,15 @@ export function streamChat(sessionId: string, message: string, onEvent: (event: 
 
 export function followChat(runId: string, onEvent: (event: AgentEvent) => void, signal: AbortSignal) {
   return connectChat(null, onEvent, signal, runId);
+}
+
+export async function streamSiteAssist(siteId: string | undefined, question: string, sessionId: string | undefined,
+    requestId: string, onEvent: (event: AgentEvent) => void, signal: AbortSignal,
+    context: {evidence?:string; incident_id?:string; log_selection?:{source:string; lines:number[]}; mode:'auto'|'diagnose'|'interpret'; allow_actions?:boolean; preapproval?:boolean; history?:Pick<ChatMessage,'role'|'content'>[]}) {
+  const path=siteId?`/api/managed/sites/${encodeURIComponent(siteId)}/assist`:'/api/managed/assist';
+  const response = await checked(await fetch(path, {
+    method:'POST', signal, headers:headers({'Content-Type':'application/json'}, true),
+    body:JSON.stringify({question, session_id:sessionId, request_id:requestId, ...context}),
+  }));
+  await readChatEvents(response, onEvent);
 }

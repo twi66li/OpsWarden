@@ -169,7 +169,7 @@ def make_tool_executor(container, tenant_id, user_id=None, *, evaluation_time=No
 
             settings = container.settings
             api = getattr(active_llm(container), "_api", None) or ChatAPI(
-                settings.openai_api_key, settings.openai_base_url, settings.chat_model
+                *settings.chat_api_credentials, settings.chat_model
             )
             return number_hits(run_retrieval_agent(args["query"], api, retrieve, top_k=args["top_k"], timeout=settings.tool_timeout_seconds))
         if name in DRILL_TOOLS and not container.settings.drill_enabled:

@@ -46,7 +46,6 @@ def load_out():
 
 
 def judge_once(api, payload_json):
-    import time
 
     attempts, verdict, n0 = [], None, len(api.calls)
     for attempt in (1, 2):

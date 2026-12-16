@@ -26,7 +26,8 @@ def verify_password(password: str, stored: str) -> bool:
     return hmac.compare_digest(calc, digest)
 
 
-def create_access_token(user_id: str, username: str, tenant_id: str, role: str, *, session_id: str = "", purpose="access") -> str:
+def create_access_token(user_id: str, username: str, tenant_id: str, role: str, *, session_id: str = "",
+                        purpose="access", session_mode="full") -> str:
     settings = get_settings()
     payload = {
         "sub": user_id,
@@ -35,6 +36,7 @@ def create_access_token(user_id: str, username: str, tenant_id: str, role: str, 
         "role": role,
         "jti": session_id,
         "token_use": purpose,
+        "session_mode": session_mode,
         "exp": datetime.now(timezone.utc) + timedelta(minutes=1 if purpose == "mcp" else settings.access_token_expire_minutes),
         "iat": datetime.now(timezone.utc),
     }

@@ -12,7 +12,6 @@
 """
 import json
 import os
-import subprocess
 import sys
 import time
 from collections import defaultdict
@@ -27,7 +26,7 @@ RUN.mkdir(parents=True, exist_ok=True)
 
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT))
-from quality_budget import TOTAL_CAP, apply_env, p1_shares, usage_now  # noqa: E402
+from quality_budget import TOTAL_CAP, apply_env, usage_now  # noqa: E402
 
 apply_env()
 os.environ["DATABASE_URL"] = "mysql+pymysql://aiops:aiops123@127.0.0.1:13306/aiops?charset=utf8mb4"
@@ -366,7 +365,7 @@ def main():
                 qid = sc["id"]
                 if records["questions"].get(qid, {}).get("status") == "answered":
                     continue
-                ok, allow_rerank, info = preflight(sc["question"], judges)
+                ok, allow_rerank, info = preflight(sc["question"], judge_slots[0])
                 if not ok:
                     records["not_run"][qid] = {"reason": "budget_preflight_refused", **info}
                     save(records)

@@ -201,7 +201,6 @@ def main():
 
         from app.config import get_settings
         settings = get_settings()
-        from app.services.model_api import ChatAPI
 
         # 仅补判题：既有答案与证据来自上一批（保留旧记录，不重新生成）
         prev = json.loads((PREV_RUN / "results.json").read_text(encoding="utf-8")) \
@@ -396,7 +395,7 @@ def run_judges(records, qid, corrected_points, note, settings):
 
 
 def summarize(records):
-    rows = [json.loads(l) for l in LEDGER.read_text(encoding="utf-8").splitlines() if l.strip()] if LEDGER.exists() else []
+    rows = [json.loads(line) for line in LEDGER.read_text(encoding="utf-8").splitlines() if line.strip()] if LEDGER.exists() else []
     settled = {r["id"] for r in rows if r["type"] in ("committed", "committed_unknown")}
     ledger_by_model = defaultdict(lambda: {"actual": 0, "unknown": 0, "in_flight": 0})
     for r in rows:

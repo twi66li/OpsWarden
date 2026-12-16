@@ -23,9 +23,9 @@ def load_stripped():
         with z.open("BGL.log") as f:
             raw = f.read().decode("utf-8", errors="replace").splitlines()
     out = []
-    for l in raw:
-        parts = l.split(None, 1)
-        out.append(parts[1] if len(parts) > 1 else l)
+    for line in raw:
+        parts = line.split(None, 1)
+        out.append(parts[1] if len(parts) > 1 else line)
     return out
 
 
@@ -35,15 +35,15 @@ def wlines(stripped, start, n=W):
 
 def level_counts(lines):
     """级别计数：入参必须为【不带 L 前缀】的原始行（终审 P1-Q-GOLD：带前缀解析会错位一列）。"""
-    return dict(Counter(l.split()[7] for l in lines if len(l.split()) > 8))
+    return dict(Counter(line.split()[7] for line in lines if len(line.split()) > 8))
 
 
 def msg_groups(lines, start):
     """消息逐字分组（独立实现，不复用 logstats）：split(None, 8) 的第 9 段保留正文原始
     空格与标点（不 rejoin、不折叠）；行号 = 窗口起始原始行号 + 窗口内下标（绝对来源行号）。"""
     by_msg: dict = {}
-    for i, l in enumerate(lines):
-        parts = l.split(None, 8)
+    for i, line in enumerate(lines):
+        parts = line.split(None, 8)
         if len(parts) > 8:
             by_msg.setdefault(parts[8], []).append(start + i)
     return [{"message": m, "count": len(nums), "line_numbers": nums}
@@ -53,7 +53,10 @@ def msg_groups(lines, start):
 def time_bounds(lines):
     """时间范围：入参为【不带 L 前缀】的原始行，第 4 列（index 3）为精确时间戳。"""
     import re
-    ts = [(int(l.split()[0]), l.split()[3]) for l in lines if len(l.split()) > 8 and re.fullmatch(r"\d{4}-\d{2}-\d{2}-\d{2}\.\d{2}\.\d{2}\.\d{6}", l.split()[3])]
+    ts = [
+        (int(line.split()[0]), line.split()[3]) for line in lines
+        if len(line.split()) > 8 and re.fullmatch(r"\d{4}-\d{2}-\d{2}-\d{2}\.\d{2}\.\d{2}\.\d{6}", line.split()[3])
+    ]
     lo = min(ts, key=lambda x: x[1]) if ts else None
     hi = max(ts, key=lambda x: x[1]) if ts else None
     return {"first_epoch": lo[0], "first": lo[1], "last_epoch": hi[0], "last": hi[1]} if ts else None
@@ -91,10 +94,10 @@ def main():
     corpus_docs, scenarios = [], []
     for qid, start in windows.items():
         lines = wlines(stripped, start)
-        for l in lines:
-            assert len(l.split()) > 8, f"窗口 {qid} 行格式异常"
+        for line in lines:
+            assert len(line.split()) > 8, f"窗口 {qid} 行格式异常"
         # 语料行带 "L<原始行号>:" 前缀（与既有语料/证据解析口径一致）
-        prefixed = [f"L{start + i}: {l}" for i, l in enumerate(lines)]
+        prefixed = [f"L{start + i}: {line}" for i, line in enumerate(lines)]
         title = f"BGL 质量轮摘录 L{start}-L{start + W - 1}"
         corpus_docs.append({"title": title, "file": f"bglq_{qid}_L{start}_L{start + W - 1}.txt",
                             "start": start, "end": start + W - 1, "lines": prefixed,
@@ -134,9 +137,8 @@ def main():
         # 程序推导真值（独立解析，不复用 logstats）
         if qid == "heldout-q6":
             asked = 50
-            covered = W
             g["asked_range"] = {"lo": start, "hi": start + asked - 1, "missing": list(range(start + W, start + asked))}
-            g["covered_count"] = sum(1 for l in raw_lines if "Node card is not fully functional" in l)
+            g["covered_count"] = sum(1 for line in raw_lines if "Node card is not fully functional" in line)
             g["note"] = f"文档只覆盖 {rng}；缺失 L{start + W}-L{start + asked - 1} 共 {asked - W} 行不得计入总数"
         return {"id": qid, "split": split_of(qid), "family": fam[0], "question": fam[1],
                 "window": rng, "window_start": start, "window_end": start + W - 1,

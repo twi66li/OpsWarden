@@ -297,7 +297,7 @@ def main():
     ledger_by_model = defaultdict(lambda: {"actual": 0, "unknown": 0, "in_flight": 0})
     lp = RUN / "ledger.jsonl"
     if lp.exists():
-        rows = [json.loads(l) for l in lp.read_text(encoding="utf-8").splitlines() if l.strip()]
+        rows = [json.loads(line) for line in lp.read_text(encoding="utf-8").splitlines() if line.strip()]
         settled = {r["id"] for r in rows if r["type"] in ("committed", "committed_unknown")}
         for r in rows:
             m = r.get("model", "?")

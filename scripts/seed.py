@@ -36,11 +36,10 @@ KNOWLEDGE_DOCS = [
 ]
 
 USERS = [
-    # (tenant, username, password, role)
-    ("default", "admin", "admin123", "admin"),
-    ("default", "dev01", "dev123456", "engineer"),
-    ("default", "viewer01", "view123456", "viewer"),
-    ("acme", "acme_admin", "acme123456", "admin"),
+    ("default", "admin", "admin123"),
+    ("default", "dev01", "dev123456"),
+    ("default", "viewer01", "view123456"),
+    ("acme", "acme_admin", "acme123456"),
 ]
 
 FAULT_RECORDS = [
@@ -56,6 +55,8 @@ FAULT_RECORDS = [
 
 
 def seed_all(db, container, demo_users: bool = False) -> dict:
+    if demo_users and get_settings().app_env != "development":
+        raise ValueError("固定演示账号仅可在开发环境播种")
     created = {"tenants": 0, "users": 0, "docs": 0, "faults": 0}
 
     for tenant_id, name in (("default", "默认租户"), ("acme", "Acme 公司")):
@@ -64,31 +65,23 @@ def seed_all(db, container, demo_users: bool = False) -> dict:
             created["tenants"] += 1
     db.commit()
 
-    settings = get_settings()
-    users = USERS if demo_users else [("default", settings.admin_username, settings.admin_password, "admin")]
     user_ids: dict[str, str] = {}
-    for tenant_id, username, password, role in users:
-        if tenant_id == "default" and username == settings.admin_username:
-            password = settings.admin_password
-        if not db.query(User).filter(User.username == username).first():
-            user = User(tenant_id=tenant_id, username=username, password_hash=hash_password(password), role=role)
+    for tenant_id, username, password in USERS if demo_users else ():
+        user = db.query(User).filter(User.username == username).first()
+        if user is None:
+            user = User(tenant_id=tenant_id, username=username, password_hash=hash_password(password), role="user")
             db.add(user)
             db.commit()
             created["users"] += 1
-        user_ids[username] = db.query(User).filter(User.username == username).first().id
-    if not db.query(User).filter(User.username == settings.admin_username).first():
-        user = User(tenant_id="default", username=settings.admin_username, password_hash=hash_password(settings.admin_password), role="admin")
-        db.add(user)
-        db.commit()
-        user_ids[settings.admin_username] = user.id
+        user_ids[username] = user.id
 
-    admin_id = user_ids.get(settings.admin_username, user_ids.get("admin", ""))
     for filename, title in KNOWLEDGE_DOCS:
         exists = db.query(Document).filter(Document.tenant_id == "default", Document.title == title).first()
         if exists:
             continue
         content = (KNOWLEDGE_DIR / filename).read_text(encoding="utf-8")
-        doc = Document(tenant_id="default", title=title, content=content, source=f"knowledge/{filename}", created_by=admin_id)
+        doc = Document(tenant_id="default", title=title, content=content, source=f"knowledge/{filename}",
+                       created_by=user_ids.get("admin", ""))
         kb_service.ingest_document(db, container, doc)
         created["docs"] += 1
 
@@ -141,7 +134,6 @@ def main() -> None:
         result["docs"],
         result["faults"],
     )
-    logger.info("管理员遵循ADMIN_USERNAME/ADMIN_PASSWORD配置；额外演示账号：%s", args.demo_users)
 
 
 if __name__ == "__main__":

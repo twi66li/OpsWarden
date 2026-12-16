@@ -49,7 +49,7 @@ def test_compose_proto_is_isolated_from_default_milvus():
     assert "127.0.0.1:29091:9091" in service["ports"]
     assert not any(":19530:" in p or ":19531:" in p for p in service["ports"])
     assert "milvus_bm25_proto_data" in proto["volumes"]
-    assert default["services"]["milvus"]["image"] == "milvusdb/milvus:v2.4.15"
+    assert default["services"]["milvus"]["image"] == "milvusdb/milvus:v2.5.10"
 
 
 def test_bm25_schema_and_indexes_define_native_function():

@@ -7,7 +7,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, func, text
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -37,7 +37,7 @@ class User(Base):
     tenant_id: Mapped[str] = mapped_column(String(64), ForeignKey("tenants.id"), index=True)
     username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(256))
-    role: Mapped[str] = mapped_column(String(16), default="viewer")  # admin | engineer | viewer
+    role: Mapped[str] = mapped_column(String(16), default="user")  # user | guest，旧角色由鉴权层规范化
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
 
@@ -313,6 +313,15 @@ class RemediationRequest(Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
+class TenantSettings(Base):
+    __tablename__ = "tenant_settings"
+
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), primary_key=True)
+    global_readonly: Mapped[bool] = mapped_column(Boolean, default=False)
+    daily_token_limit: Mapped[int] = mapped_column(Integer, default=0)
+    max_diagnosis_rounds: Mapped[int] = mapped_column(Integer, default=5)
+
+
 class WebsiteProfile(Base):
     __tablename__ = "website_profiles"
 
@@ -322,6 +331,145 @@ class WebsiteProfile(Base):
     data: Mapped[dict] = mapped_column(JSON, default=dict)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    agent_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    agent_status: Mapped[str] = mapped_column(String(16), default="offline", server_default="offline")
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class EncryptedCredential(Base):
+    __tablename__ = "encrypted_credentials"
+
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(24), primary_key=True)
+    scope: Mapped[str] = mapped_column(String(64), primary_key=True, default="")
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary)
+    nonce: Mapped[bytes] = mapped_column(LargeBinary)
+    wrapped_key: Mapped[bytes] = mapped_column(LargeBinary)
+    key_version: Mapped[int] = mapped_column(Integer, default=1)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
+
+
+class SiteTopology(Base):
+    __tablename__ = "site_topologies"
+
+    site_id: Mapped[str] = mapped_column(ForeignKey("website_profiles.id", ondelete="CASCADE"), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), index=True)
+    state_hash: Mapped[str] = mapped_column(String(80), default="")
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
+
+
+class Incident(Base):
+    __tablename__ = "incidents"
+    __table_args__ = (Index("ix_incidents_site_status", "tenant_id", "site_id", "status"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_uuid)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"))
+    site_id: Mapped[str] = mapped_column(ForeignKey("website_profiles.id"))
+    case_id: Mapped[str | None] = mapped_column(ForeignKey("support_cases.session_id"), nullable=True)
+    fingerprint: Mapped[str] = mapped_column(String(96))
+    kind: Mapped[str] = mapped_column(String(32))
+    severity: Mapped[str] = mapped_column(String(8))
+    status: Mapped[str] = mapped_column(String(24), default="open")
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    opened_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class ApprovalTicket(Base):
+    __tablename__ = "approval_tickets"
+    __table_args__ = (Index("ix_approval_tickets_tenant_incident", "tenant_id", "incident_id", unique=True),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_uuid)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"))
+    incident_id: Mapped[str] = mapped_column(ForeignKey("incidents.id"))
+    thread_id: Mapped[str] = mapped_column(String(64), unique=True)
+    action: Mapped[str] = mapped_column(String(32))
+    params: Mapped[dict] = mapped_column(JSON, default=dict)
+    expected_state_hash: Mapped[str] = mapped_column(String(80))
+    status: Mapped[str] = mapped_column(String(24), default="pending")
+    decided_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    result: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class IncidentNotification(Base):
+    __tablename__ = "incident_notifications"
+    __table_args__ = (Index("ix_incident_notifications_due", "status", "next_at"),)
+
+    incident_id: Mapped[str] = mapped_column(ForeignKey("incidents.id", ondelete="CASCADE"), primary_key=True)
+    phase: Mapped[str] = mapped_column(String(16), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    next_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    error: Mapped[str] = mapped_column(String(80), default="")
+    body: Mapped[str] = mapped_column(Text, default="")
+
+
+class IncidentEvidence(Base):
+    __tablename__ = "incident_evidence"
+
+    incident_id: Mapped[str] = mapped_column(ForeignKey("incidents.id", ondelete="CASCADE"), primary_key=True)
+    data: Mapped[dict] = mapped_column(JSON)
+
+
+class SiteObservation(Base):
+    __tablename__ = "site_observations"
+    __table_args__ = (
+        Index("ix_site_observations_time", "site_id", "kind", "at"),
+        Index("ix_site_observations_route", "site_id", "path", "at"),
+    )
+
+    site_id: Mapped[str] = mapped_column(ForeignKey("website_profiles.id", ondelete="CASCADE"), primary_key=True)
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(12))
+    source: Mapped[str] = mapped_column(String(128))
+    at: Mapped[datetime] = mapped_column(DateTime)
+    path: Mapped[str] = mapped_column(String(512), default="")
+    status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    elapsed_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    text: Mapped[str] = mapped_column(Text, default="")
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class SiteAlertRule(Base):
+    __tablename__ = "site_alert_rules"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_uuid)
+    site_id: Mapped[str] = mapped_column(ForeignKey("website_profiles.id", ondelete="CASCADE"), index=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    last_evaluated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class SiteSchedule(Base):
+    __tablename__ = "site_schedules"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_uuid)
+    site_id: Mapped[str] = mapped_column(ForeignKey("website_profiles.id", ondelete="CASCADE"), index=True)
+    next_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class SiteOperationRun(Base):
+    __tablename__ = "site_operation_runs"
+    __table_args__ = (
+        Index("ix_site_operation_runs_due", "status", "scheduled_at"),
+        Index("ix_site_operation_runs_site", "site_id", "scheduled_at"),
+        Index("ix_site_operation_runs_occurrence", "schedule_id", "scheduled_at", unique=True),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_uuid)
+    site_id: Mapped[str] = mapped_column(ForeignKey("website_profiles.id", ondelete="CASCADE"))
+    schedule_id: Mapped[str | None] = mapped_column(ForeignKey("site_schedules.id"), nullable=True)
+    scheduled_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="queued")
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    result: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
 class SupportCase(Base):

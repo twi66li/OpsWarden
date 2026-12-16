@@ -41,7 +41,7 @@ def main():
     args = parser.parse_args()
     settings, report = get_settings(), {}
     with httpx.Client(base_url=args.base_url, timeout=180, trust_env=False) as client:
-        login_acceptance(client, engineer=True)
+        login_acceptance(client)
         pdf = demo_pdf()
         response = client.post("/api/kb/documents/upload", data={"title": "OpsPilot演练修复手册"},
                                files={"file": ("opspilot-demo-guide.pdf", pdf, "application/pdf")})

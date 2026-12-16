@@ -9,7 +9,8 @@ from typing import Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, model_validator
 
-from app.db.models import ChatSession, Document, SupportCase, WebsiteProfile
+from app.db.models import ChatSession, Document, Incident, IncidentEvidence, SupportCase, WebsiteProfile
+from app.services.evidence_checks import current_check_results
 from app.services.knowledge_access import personal_namespace
 from app.services.maintenance_timeline import recent_site_changes
 
@@ -147,17 +148,33 @@ def validate_private_docs(db, user, ids):
         raise HTTPException(400, "仅能关联本人上传的私人手册")
 
 
+def alert_case_profile(profile):
+    return {key: profile[key] for key in ("name", "environment", "doc_ids") if key in profile}
+
+
 def context_for_session(db, session_id, tenant_id, user_id):
     case = db.query(SupportCase).filter_by(session_id=session_id, tenant_id=tenant_id, user_id=user_id).first()
-    return (
-        {
-            "site_id": case.site_id,
-            **case.data,
-            "recent_changes": recent_site_changes(db, tenant_id, user_id, case.site_id),
-        }
-        if case
-        else None
-    )
+    if not case:
+        return None
+    context = {"site_id": case.site_id, **case.data}
+    if case.site_id:
+        linked = (db.query(Incident, IncidentEvidence).join(IncidentEvidence, IncidentEvidence.incident_id == Incident.id)
+                  .filter(Incident.case_id == session_id, Incident.tenant_id == tenant_id, Incident.site_id == case.site_id)
+                  .order_by(Incident.opened_at.desc()).first())
+        if linked:
+            from app.services.incident_evidence import case_evidence, snapshot_view
+
+            incident, evidence = linked
+            snapshot = snapshot_view(evidence.data, incident.data, kind=incident.kind)
+            if scope := snapshot.get("http_evidence"):
+                items = case_evidence(snapshot)
+                if plan := context.get("plan"):
+                    items.extend(current_check_results(context.get("evidence", []), plan))
+                return {**context, "http_evidence": scope, "evidence": items,
+                        "profile": alert_case_profile(context.get("profile", {})), "recent_changes": [],
+                        "problem": {**context.get("problem", {}), "endpoint": scope["path"],
+                                    "started_at": scope["window"]["from"]}}
+    return {**context, "recent_changes": recent_site_changes(db, tenant_id, user_id, case.site_id)}
 
 
 def new_evidence(body):
