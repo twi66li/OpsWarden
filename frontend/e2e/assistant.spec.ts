@@ -189,7 +189,7 @@ test('在同一聊天内粘贴日志触发诊断卡片、确认方案并完成�
   await page.getByRole('button', {name: '作为证据诊断', exact: true}).click();
 
   await expect(page).toHaveURL(/\/support\/chat\/[a-f0-9-]+$/);
-  const card = page.locator('.chat-diagnosis-card');
+  const card = page.getByRole('region', {name: '诊断报告', exact: true});
   await expect(card).toContainText('数据库连接池等待超时导致 /orders 返回 502。');
   await expect(card).toContainText('已自动遮蔽 1 处敏感信息');
 
@@ -203,5 +203,5 @@ test('在同一聊天内粘贴日志触发诊断卡片、确认方案并完成�
   await expect(card).toContainText('看起来已恢复');
   await expect(card.getByRole('button', {name: '确认已解决', exact: true})).toBeVisible();
   await page.reload();
-  await expect(page.locator('.chat-diagnosis-card')).toContainText('看起来已恢复');
+  await expect(card).toContainText('看起来已恢复');
 });

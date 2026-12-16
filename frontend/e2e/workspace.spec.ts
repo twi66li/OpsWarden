@@ -25,7 +25,7 @@ test('预开通账号登录、问题深链接和日志预览',async({page,reques
   await sidebar.getByText('问题中心',{exact:true}).click();
   await page.getByRole('button',{name:'新建问题'}).click();
   await page.getByLabel('问题标题').fill('浏览器验收样例');
-  await page.getByRole('button',{name:/确\s*定/}).click();
+  await page.getByRole('dialog',{name:'新建问题记录'}).getByRole('button',{name:'新建问题',exact:true}).click();
   await page.getByRole('button',{name:'继续处理'}).first().click();
   await expect(page).toHaveURL(/\/issues\/[a-f0-9]+/);
   await page.reload();

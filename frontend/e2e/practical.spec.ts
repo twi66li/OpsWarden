@@ -36,10 +36,13 @@ for(const width of [1440,1024,390]){
   const streamed=page.waitForRequest(r=>r.url().endsWith('/api/managed/sites/'+siteId+'/assist'));
   await side.getByRole('button',{name:'发送',exact:true}).click();
   const body=(await streamed).postDataJSON();
-  await expect(side.getByText('已完成',{exact:true})).toBeVisible({timeout:15000});
   expect(body.question).toBe(query);
+  const offline=process.env.OPSPILOT_TEST_OFFLINE==='1';
+  const trace=side.getByRole('region',{name:'排查过程'});
+  await expect(trace.getByText(offline?'未完成':'已完成',{exact:true})).toBeVisible({timeout:15000});
+  if(offline) await expect(side).toContainText('当前模型不可用，仍可查看已采集证据。');
   const audit=await (await request.get('/api/managed/audit',{headers,params:{site_id:siteId}})).json();
-  expect(audit.items).toContainEqual(expect.objectContaining({mode:'site_assist',status:'completed'}));
+  expect(audit.items).toContainEqual(expect.objectContaining({mode:'site_assist',status:offline?'failed':'completed'}));
   await expect(page).toHaveURL('/websites/'+siteId+'?tab=config');
   await side.getByRole('button',{name:/查看排查过程/}).click();
   await page.screenshot({path:info.outputPath('side-assistant.png'),fullPage:true,animations:'disabled'});

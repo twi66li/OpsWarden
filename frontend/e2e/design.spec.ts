@@ -1034,14 +1034,22 @@ test('待办接口失败与空态有明确区分',async({page})=>{
 });
 
 test('场景与官方指南带上下文进入助手且不自动发送',async({page})=>{
-  await fixture(page);let submitted=0;page.on('request',r=>{if(r.url().includes('/chat/stream'))submitted++;});
+  await fixture(page);
+  const submitted:string[]=[];
+  page.on('request',r=>{
+    const path=new URL(r.url()).pathname;
+    if(r.method()==='POST' && (path.endsWith('/chat/stream') || path.endsWith('/assist'))) submitted.push(path);
+  });
+  const input=page.getByRole('complementary',{name:'OpsWarden 运维助手'}).getByLabel('给维护助手发消息');
   await page.goto('/knowledge');
   await page.locator('.kb-toolbar').getByText('按场景查找').click();
   await page.getByRole('button',{name:'按此场景提问',exact:true}).first().click();
-  await expect(page).toHaveURL(/workflow=diagnose/);
-  await expect(page.getByLabel('网站排障问题')).toHaveValue(/尚未提交自己网站的日志/);
+  await expect(input).toHaveValue(/尚未提交自己网站的日志/);
+  await expect(page).toHaveURL(/knowledge\?tab=scenarios/);
   await page.goto('/knowledge?tab=official');await page.getByRole('button',{name:'就这份资料提问',exact:true}).click();
-  await expect(page.getByLabel('网站排障问题')).toHaveValue(/连接等待超时指南.*2.x/);expect(submitted).toBe(0);
+  await expect(input).toHaveValue(/连接等待超时指南.*2\.x/);
+  await expect(page).toHaveURL(/knowledge\?tab=official/);
+  expect(submitted).toEqual([]);
 });
 
 test('已有问题的中断提问保留网站和证据且不自动发送',async({page})=>{

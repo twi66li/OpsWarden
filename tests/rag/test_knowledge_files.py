@@ -11,6 +11,7 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from app.container import get_container
+from app.services.cache import InMemoryCache
 from app.services.ingestion_service import process_version
 from tests.conftest import seed_tenant_admin
 
@@ -34,6 +35,8 @@ def text_pdf(*texts):
 @pytest.fixture(autouse=True)
 def serial_ingestion(monkeypatch, tmp_path):
     container = get_container()
+    # 管理员账号在整个会话共享，上传次数只应在同一用例内累积。
+    monkeypatch.setattr(container, "cache", InMemoryCache())
     monkeypatch.setattr(container.settings, "kb_storage_path", str(tmp_path))
     monkeypatch.setattr(container.settings, "mineru_api_key", SecretStr(""))
     monkeypatch.setattr(container.settings, "pdf_parser_mode", "auto")

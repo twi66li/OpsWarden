@@ -13,7 +13,8 @@ test('故障 Wiki 关联原文和三路召回',async({page})=>{
   await page.getByLabel('知识关联图').getByRole('button',{name:/发布后读写排队/}).click();
   await expect(topic).toContainText('锁等待');
   await page.setViewportSize({width:390,height:844});
-  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+  await expect(page.getByRole('button',{name:'打开功能导航'})).toBeVisible();
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth)).toBe(390);
   await topic.getByRole('button',{name:/发布迁移/}).click();
   await expect(page.getByRole('article',{name:'指南阅读区'}).getByRole('heading').first()).toContainText('发布迁移');
   await page.setViewportSize({width:1440,height:900});
@@ -266,18 +267,16 @@ for(const width of [1440,1024,390]){
       await pending.getByRole('button',{name:'查看',exact:true}).click();
       await expect(page.getByRole('link',{name:'查看关联问题'})).toBeVisible();
       await expect(page.getByLabel('本次审批意见')).toHaveCount(0);
-      await page.goto('/evaluation?run=visitor-eval-2026-12');
-      await expect(page.getByText('三站业务案例复核（模拟）',{exact:true})).toBeVisible();
-      await expect(page.getByRole('cell',{name:/门店导出 218 行账单/})).toBeVisible();
     }
     if(width===390){
       await page.goto('/operations');
       await expect(page.getByText('示例审批记录 · 3',{exact:true})).toBeVisible();
       expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
-      await page.goto('/evaluation');
-      await expect(page.getByText('3 条逐题记录',{exact:true})).toBeVisible();
-      expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
     }
+    await page.goto(width===1440?'/evaluation?run=visitor-eval-2026-12':'/evaluation');
+    await expect(page.getByRole('heading',{name:'三站业务案例复核（模拟） · 3 条逐题记录',exact:true})).toBeVisible();
+    await expect(page.getByRole('cell',{name:/门店导出 218 行账单/})).toBeVisible();
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
     await expect(page.getByRole('button',{name:/^账号：/})).toBeVisible();
     await page.getByRole('button',{name:/^账号：/}).click();
     await page.getByRole('menuitem',{name:/退出访客$/}).click();
@@ -296,9 +295,10 @@ test('访客从产品演示播放视频和回放案例，兼容旧链接',async(
   const item=page.getByRole('navigation',{name:'案例列表'}).getByRole('link',{name:/晚高峰结算等待数据库连接/});
   const href=await item.getAttribute('href');
   await item.click();
-  const record=page.locator('.product-demo-transcript');
+  const record=page.getByRole('article',{name:'晚高峰结算等待数据库连接',exact:true});
   await expect(record).toContainText('取连接 P95 达到 1860ms');
-  await expect(record.locator('time')).toHaveCount(6);
+  await expect(record.getByRole('article')).toHaveCount(6);
+  await expect(record.locator('.demo-byline time')).toHaveCount(6);
   await expect(record).toContainText('未出现重复订单');
   await expect(page.getByLabel('给维护助手发消息')).toHaveCount(0);
   await page.goto('/aiops/chat');
