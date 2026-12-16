@@ -230,6 +230,8 @@ def test_visitor_has_examples_and_seeding_is_idempotent(client):
 def test_demo_source_password_and_guest_share_workspace_without_write_access(client, monkeypatch):
     from pydantic import SecretStr
 
+    from app.services.managed_monitor import _sites_with_work
+
     secret = "demo-test-private-credential"
     monkeypatch.setattr(get_settings(), "demo_source_password", SecretStr(secret))
     with SessionLocal() as db:
@@ -250,8 +252,9 @@ def test_demo_source_password_and_guest_share_workspace_without_write_access(cli
         assert client.request(method, path, headers=guest, json=body).status_code == 403
 
     with SessionLocal() as db:
+        # 已有审批结果的测试告警无需后台诊断，否则会占用其他用例的分析名额。
         incident = Incident(tenant_id=VISITOR_TENANT, site_id=site['id'], fingerprint='demo-mode-test',
-                            kind='application', severity='P1')
+                            kind='application', severity='P1', data={'analysis_complete': True})
         db.add(incident)
         db.flush()
         ticket = ApprovalTicket(tenant_id=VISITOR_TENANT, incident_id=incident.id, action='restart_container',
@@ -265,9 +268,11 @@ def test_demo_source_password_and_guest_share_workspace_without_write_access(cli
     assert client.post(outcome, headers=full, json={'approved': False}).status_code == 200
     assert client.post(outcome, headers=full, json={'approved': True}).status_code == 409
     with SessionLocal() as db:
-        db.get(Incident, incident_id).data = {'demo': True}
+        row = db.get(Incident, incident_id)
+        row.data = {**row.data, 'demo': True}
         db.commit()
     assert client.post(outcome, headers=full, json={'approved': True}).status_code == 403
+    assert incident_id not in {item[0] for item in _sites_with_work()}
 
 
 @pytest.mark.parametrize('method,path,body', [
