@@ -7,7 +7,7 @@ P1 = {"qwen3.8-max": 302500, "qwen3.8-27b": 192500, "deepseek-v4-pro-0813": 1375
 
 total: dict[str, dict] = {}
 for p in sorted(Path(__file__).parents[2].rglob("ledger*.jsonl")):
-    rows = [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
+    rows = [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
     reserved_ids = {r["id"] for r in rows if r["type"] == "reserved"}
     settled = {r["id"] for r in rows if r["type"] in ("committed", "committed_unknown")}
     unsettled = reserved_ids - settled

@@ -1,0 +1,562 @@
+/* 6.8 知识库（左侧 280px 目录 + 右侧 72ch 宋体阅读区 + 检索调试） */
+
+.kb-tabs .ant-tabs-ink-bar {
+  height: 2px;
+  background: var(--accent);
+}
+
+.kb-guides-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.kb-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.kb-toolbar-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.kb-mobile-controls {
+  display: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.kb-filters {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.kb-search-input {
+  width: 240px;
+}
+
+.kb-filter-select {
+  min-width: 128px;
+}
+
+.kb-count {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+/* 左侧 300px 目录 + 右侧阅读区，收拢桌面右侧大面积空旷感 */
+.kb-split {
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  gap: var(--space-7);
+  align-items: start;
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--rule);
+}
+
+.kb-dir {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  border-right: 1px solid var(--rule);
+  padding-right: var(--space-4);
+  min-width: 0;
+}
+
+.kb-dir-tools {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.kb-dir-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+.kb-dir-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.kb-dir-check-row .ant-checkbox-wrapper {
+  margin-top: 10px;
+}
+
+.kb-dir-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 12px;
+  border: none;
+  border-left: 2px solid transparent;
+  border-radius: 0 var(--r-control) var(--r-control) 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.kb-dir-item:hover {
+  background: var(--sheet-2);
+}
+
+.kb-dir-item.is-selected {
+  background: var(--sheet);
+  border-left-color: var(--accent);
+}
+
+.kb-dir-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.kb-dir-meta {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-dir-pager {
+  display: flex;
+  justify-content: center;
+  padding-top: var(--space-2);
+}
+
+/* 右侧阅读区：最大 76ch，h2 宋体标题 + body-lg 正文 */
+.kb-reader {
+  min-width: 0;
+  max-width: 76ch;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.kb-reader-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--rule);
+}
+
+.kb-reader-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.kb-reader-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink);
+}
+
+.kb-reader-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.kb-ext-link {
+  color: var(--accent);
+}
+
+.kb-reader-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+.kb-reader-body {
+  font-size: 16px;
+  line-height: 1.75;
+  color: var(--ink);
+}
+
+.kb-reader-body .assistant-markdown h3 {
+  font-size: 16px;
+  margin-top: var(--space-5);
+}
+
+.kb-empty {
+  padding: var(--space-7) 0;
+  border-top: 1px solid var(--rule);
+}
+
+/* 我的手册次级头部与版本区 */
+.kb-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.kb-subhead-copy {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.kb-subhead-copy h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.kb-version-select {
+  min-width: 220px;
+}
+
+.kb-version-meta {
+  font-size: 12px;
+}
+
+.kb-preview-scroll {
+  max-height: 460px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.kb-preview-page h4 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  color: var(--ink-3);
+}
+
+.kb-source-pre {
+  margin: 0;
+  padding: 12px;
+  border-radius: var(--r-control);
+  background: var(--paper-2);
+  border: 1px solid var(--rule);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* SourceDrawer */
+.kb-source-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.kb-source-sec {
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--rule);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.kb-source-sec-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.kb-source-hit {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.7;
+  color: var(--ink);
+}
+
+/* 检索测试与混合检索调试 */
+.kb-retrieval-hint {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.kb-hit-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--rule);
+}
+
+.kb-hit-row {
+  padding: var(--space-4) 0;
+  border-bottom: 1px solid var(--rule);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.kb-hit-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.kb-hit-title {
+  font-size: 15px;
+  color: var(--ink);
+}
+
+.kb-hit-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.kb-debug-fold {
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--rule);
+}
+
+.kb-debug-fold > summary {
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.kb-debug-fold-body {
+  margin-top: var(--space-4);
+}
+
+.kb-debug-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.kb-debug-toolbar .ant-input-search {
+  flex: 1 1 280px;
+}
+
+.kb-debug-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: 12px;
+}
+
+.kb-wiki-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: var(--space-7);
+  line-height: 1.75;
+}
+.kb-wiki > .ant-select { width: min(100%, 420px); }
+.kb-wiki .kb-dir-item { width: 100%; }
+.kb-wiki-root { display: block; padding: 10px 14px; background: var(--wash); border: 1px solid var(--rule); border-radius: 8px; }
+.kb-wiki aside ul { list-style: none; margin: 0 0 0 16px; padding: 0; }
+.kb-wiki aside li { position: relative; padding-left: 18px; border-left: 1px solid var(--rule); }
+.kb-wiki aside li::before { content: ''; position: absolute; top: 50%; left: 0; width: 16px; border-top: 1px solid var(--rule); }
+.kb-wiki aside li:last-child { border-color: transparent; }
+.kb-wiki aside li:last-child::before { top: 0; left: -1px; height: 50%; border: solid var(--rule); border-width: 0 0 1px 1px; }
+@media (max-width: 800px) { .kb-wiki-grid { grid-template-columns: minmax(0, 1fr); } }
+
+.kb-debug-cols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: var(--space-4);
+}
+
+.kb-debug-col {
+  border-top: 1px solid var(--rule);
+  padding-top: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.kb-debug-col-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.kb-debug-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.kb-debug-hit {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.kb-debug-hit-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.kb-debug-score {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.kb-debug-snippet {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.kb-debug-snippet pre {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--r-control);
+  background: var(--paper-2);
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.kb-debug-guide-item {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--rule);
+}
+
+.kb-debug-guide-item p {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+@media (max-width: 900px) {
+  .kb-guides-wrap {
+    gap: var(--space-3);
+  }
+
+  .kb-tabs .ant-tabs-nav {
+    margin-bottom: var(--space-3);
+  }
+
+  .kb-toolbar-main {
+    width: 100%;
+  }
+
+  .kb-mobile-controls {
+    display: inline-flex;
+  }
+
+  .kb-filters {
+    display: none;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    gap: var(--space-2);
+    padding-top: var(--space-2);
+    border-top: 1px solid var(--rule);
+  }
+
+  .kb-filters.is-open {
+    display: grid;
+  }
+
+  .kb-search-input {
+    grid-column: span 2;
+    width: 100%;
+  }
+
+  .kb-filter-select {
+    width: 100%;
+  }
+
+  .kb-count {
+    grid-column: span 2;
+  }
+
+  .kb-split {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+    padding-top: var(--space-3);
+  }
+
+  /* 移动端默认折叠指南目录，让首屏直接展示当前指南正文 */
+  .kb-dir {
+    display: none;
+    border-right: none;
+    border-bottom: 1px solid var(--rule);
+    padding-right: 0;
+    padding-bottom: var(--space-3);
+  }
+
+  .kb-dir.is-open {
+    display: flex;
+  }
+
+  .kb-dir-list {
+    max-height: 240px;
+  }
+
+  .kb-dir-item {
+    padding: 8px 10px;
+  }
+
+  .kb-dir-title {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .kb-reader {
+    gap: var(--space-3);
+  }
+
+  .kb-reader-head {
+    padding-bottom: var(--space-3);
+  }
+
+  .kb-reader-title {
+    font-size: 20px;
+  }
+
+  .kb-debug-cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

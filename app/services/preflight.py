@@ -6,10 +6,10 @@
   在开启 strict_four_eyes=True 时升级为 fail 强制双人复核（四眼原则）。
 """
 
+from app.auth.deps import USER_ROLE
 from app.config import get_settings
 from app.services import remediation_service
 
-_ALLOWED_ROLES = {"admin", "engineer"}
 _ALLOWED_SEVERITIES = {"P1", "P2", "P3"}
 
 
@@ -69,8 +69,8 @@ def evaluate_ticket_preflight(
             _item(
                 "approver_role",
                 "审批人角色权限",
-                "pass" if approver_role in _ALLOWED_ROLES else "fail",
-                f"当前角色 {approver_role} 具备审批权限" if approver_role in _ALLOWED_ROLES else f"角色 {approver_role} 无权审批",
+                "pass" if approver_role == USER_ROLE else "fail",
+                "普通用户可审批本租户工单" if approver_role == USER_ROLE else "当前身份无权审批",
             )
         )
 
@@ -142,8 +142,8 @@ def evaluate_remediation_preflight(
             _item(
                 "approver_role",
                 "审批人角色权限",
-                "pass" if approver_role in _ALLOWED_ROLES else "fail",
-                f"当前角色 {approver_role} 具备审批权限" if approver_role in _ALLOWED_ROLES else f"角色 {approver_role} 无权审批",
+                "pass" if approver_role == USER_ROLE else "fail",
+                "普通用户可审批本租户演练" if approver_role == USER_ROLE else "当前身份无权审批",
             )
         )
 

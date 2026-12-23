@@ -1,5 +1,6 @@
 """会话与消息持久化。"""
 from fastapi import HTTPException
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.db.models import AgentRun, ApprovalRequest, ChatSession, Message, RemediationRequest, _now
@@ -34,6 +35,12 @@ def delete_sessions(db: Session, tenant_id: str, user_id: str, ids: list[str]) -
         raise HTTPException(404, "部分会话不存在或不属于当前账号")
     for row in rows:
         row.deleted_at = _now()
+    # SessionLocal 禁用了 autoflush，先写入会话，再终止在途诊断，保留已提交的工单和审计。
+    db.flush()
+    db.query(AgentRun).filter(
+        AgentRun.session_id.in_(ids), AgentRun.tenant_id == tenant_id,
+        AgentRun.mode == "site_assist", AgentRun.status == "streaming",
+    ).update({"status": "cancelled", "updated_at": _now()}, synchronize_session=False)
     db.query(ApprovalRequest).filter(ApprovalRequest.session_id.in_(ids), ApprovalRequest.tenant_id == tenant_id,
         ApprovalRequest.status == "pending").update({"status":"cancelled", "comment":"会话已由所有者删除，取消待审批动作",
             "decided_at":_now()}, synchronize_session=False)
@@ -52,12 +59,16 @@ def add_message(db: Session, tenant_id: str, session_id: str, role: str, content
     return msg
 
 
-def get_history(db: Session, session_id: str, limit: int = 10) -> list[dict]:
-    rows = (
-        db.query(Message)
-        .filter(Message.session_id == session_id, Message.role.in_(["user", "assistant"]))
-        .order_by(Message.id.desc())
-        .limit(limit)
-        .all()
-    )
+def get_history(db: Session, session_id: str, limit: int = 10, *, managed_site_id: str | None = None,
+                generic_chat: bool = False) -> list[dict]:
+    query = db.query(Message).filter(Message.session_id == session_id, Message.role.in_(["user", "assistant"]))
+    if managed_site_id is not None:
+        query = query.filter(Message.meta["managed_site_id"].as_string() == managed_site_id)
+    elif generic_chat:
+        # 旧站点回复只记录 run_id。无站点附件问答也走 site_assist，需保留其回答。
+        query = query.outerjoin(AgentRun, AgentRun.id == Message.meta["run_id"].as_string()).filter(
+            Message.meta["managed_site_id"].as_string().is_(None),
+            or_(AgentRun.mode != "site_assist", AgentRun.data["managed_site_id"].as_string().is_(None)),
+        )
+    rows = query.order_by(Message.id.desc()).limit(limit).all()
     return [{"role": r.role, "content": r.content} for r in reversed(rows)]

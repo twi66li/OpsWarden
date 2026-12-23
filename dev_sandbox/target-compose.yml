@@ -1,0 +1,11 @@
+services:
+  target-app:
+    image: opspilot-v2-target:stable
+    container_name: opspilot-v2-target-app
+    command: [uvicorn, dev_sandbox.target:app, --host, 0.0.0.0, --port, '8000']
+    volumes: [target_state:/app/data]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 5s
+volumes:
+  target_state:

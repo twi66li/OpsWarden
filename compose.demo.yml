@@ -29,7 +29,6 @@ services:
     env_file: .env
     environment:
       APP_ENV: production
-      REGISTRATION_ENABLED: ${REGISTRATION_ENABLED:-false}
       DATABASE_URL: postgresql+psycopg://opspilot:${POSTGRES_PASSWORD}@postgres:5432/opspilot
       REDIS_URL: redis://redis:6379/0
       VECTOR_STORE_BACKEND: milvus

@@ -119,7 +119,7 @@ def todo_items(db, user):
         }
         for r in finished
     )
-    if user.role in ("admin", "engineer"):
+    if not user.is_guest:
         approvals = db.query(ApprovalRequest).filter_by(tenant_id=user.tenant_id, status="pending").limit(20).all()
         items.extend(
             {

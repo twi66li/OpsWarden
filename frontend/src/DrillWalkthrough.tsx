@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, Tag } from 'antd';
+import { Button } from 'antd';
 import {
   CaretRightOutlined,
   CheckCircleFilled,
@@ -10,6 +10,8 @@ import {
   SafetyCertificateOutlined,
   UpOutlined,
 } from '@ant-design/icons';
+import StatusTag, { type StatusTone } from './StatusTag';
+import CaseThread, { type CaseThreadItem } from './ui/CaseThread';
 
 const STORAGE_KEY = 'opspilot.drill-demo-collapsed';
 const VIDEO_SRC = '/media/drill-demo.mp4';
@@ -21,8 +23,10 @@ interface Stage {
   start: number;
   end: number;
   shortLabel: string;
+  title: string;
   tag: string;
-  tagColor: string;
+  tone: StatusTone;
+  summary: string;
   subtitle: string;
 }
 
@@ -32,8 +36,10 @@ const STAGES: Stage[] = [
     start: 0,
     end: 5,
     shortLabel: '1. 异常告警',
+    title: '异常告警',
     tag: '发现异常',
-    tagColor: 'error',
+    tone: 'err',
+    summary: '演练服务 order-service 连续返回 HTTP 500，P95 上升至 1190ms。',
     subtitle: '“咦？演练服务异常啦，我马上查查！”',
   },
   {
@@ -41,8 +47,10 @@ const STAGES: Stage[] = [
     start: 5,
     end: 12,
     shortLabel: '2. 证据核对',
+    title: '只读取证',
     tag: '只读取证',
-    tagColor: 'processing',
+    tone: 'info',
+    summary: '拉取指标、ERR_5003 日志与连接池超时手册交叉印证。',
     subtitle: '“指标、日志、运维手册全部翻出来核对，找到啦！”',
   },
   {
@@ -50,8 +58,10 @@ const STAGES: Stage[] = [
     start: 12,
     end: 18,
     shortLabel: '3. 等待审批',
+    title: '人工审批门禁',
     tag: '人工审批门禁',
-    tagColor: 'warning',
+    tone: 'warn',
+    summary: '提交固定恢复预案 reset_demo_fault，批准前不执行写操作。',
     subtitle: '“方案递给右侧审批，批准前我乖乖不动手哦。”',
   },
   {
@@ -59,8 +69,10 @@ const STAGES: Stage[] = [
     start: 18,
     end: 24,
     shortLabel: '4. 批准恢复',
+    title: '执行固定预案',
     tag: '执行固定预案',
-    tagColor: 'cyan',
+    tone: 'info',
+    summary: '人工批准后关闭演练故障注入（fault_injection: ON → OFF）。',
     subtitle: '“耶，审批通过！立刻按固定预案执行恢复！”',
   },
   {
@@ -68,8 +80,10 @@ const STAGES: Stage[] = [
     start: 24,
     end: 30,
     shortLabel: '5. 复测通过',
+    title: '样本验证闭环',
     tag: '样本验证闭环',
-    tagColor: 'success',
+    tone: 'ok',
+    summary: '连续 3 次探针返回 200 OK（76 / 81 / 69ms），告警恢复关闭。',
     subtitle: '“再连测三次请求，全部正常，验证通过啦！”',
   },
 ];
@@ -87,7 +101,6 @@ function readCollapsedPreference(guest: boolean): boolean {
   } catch {
     // 浏览器禁用存储时使用默认展开策略
   }
-  // 访客与首次进入空工作区默认展开演示
   return !guest && false;
 }
 
@@ -116,13 +129,10 @@ export default function DrillWalkthrough({ guest, hasActiveChat }: { guest: bool
   const [muted, setMuted] = useState(true);
   const [videoError, setVideoError] = useState(false);
 
-  // 进入真实会话后自动收起演示，避免挤压对话区；用户手动点展开则尊重手动状态
   const isCollapsed = collapsed || (hasActiveChat && !manualToggle);
-
   const stageIndex = getStageIndex(currentTime);
   const stage = STAGES[stageIndex];
 
-  // 与 30s 视频帧保持细腻同步（100ms 采样足够平滑且低开销）
   useEffect(() => {
     if (isCollapsed || videoError) return;
     const timer = window.setInterval(() => {
@@ -176,7 +186,6 @@ export default function DrillWalkthrough({ guest, hasActiveChat }: { guest: bool
     }
   }
 
-  // 根据时间轴派生各代码模块状态（与 test.py 30 秒分镜严格对齐）
   const serviceRecovered = currentTime >= 24;
   const serviceRecovering = currentTime >= 18.8 && currentTime < 24;
   const metricsVisible = currentTime >= 5.2;
@@ -185,7 +194,6 @@ export default function DrillWalkthrough({ guest, hasActiveChat }: { guest: bool
   const approvalPending = currentTime >= 12 && currentTime < 18;
   const approvalApproved = currentTime >= 18;
   const faultTurnedOff = currentTime >= 19.2;
-  // 24–30s 对应小鲸鱼娘数三下，三颗复测 200 状态码依次亮绿
   const probeCount = currentTime < 24 ? 0 : Math.min(3, Math.floor((currentTime - 24) / 1.15) + 1);
   const verifiedDone = currentTime >= 27.2;
 
@@ -208,13 +216,22 @@ export default function DrillWalkthrough({ guest, hasActiveChat }: { guest: bool
   const rightStatusClass = verifiedDone ? 'ok' : approvalApproved ? 'accent' : approvalPending ? 'warn' : 'idle';
   const progressPct = Math.min(100, Math.max(0, (currentTime / VIDEO_DURATION) * 100));
 
+  // 方案 6.13：演练步骤统一用 CaseThread 展示
+  const threadItems: CaseThreadItem[] = STAGES.map((item, idx) => ({
+    key: String(item.id),
+    label: item.shortLabel,
+    status: idx < stageIndex || (idx === STAGES.length - 1 && verifiedDone) ? 'done' : idx === stageIndex ? 'active' : 'pending',
+    time: `${item.start}s–${item.end}s`,
+    summary: item.summary,
+  }));
+
   return (
     <section className="drill-demo-shell" aria-label="故障演练流程演示">
       <header className="drill-demo-topbar">
         <div className="drill-demo-title">
           <ExperimentOutlined className="drill-demo-icon" />
           <strong>故障演练闭环演示</strong>
-          <Tag color={stage.tagColor}>{stage.tag}</Tag>
+          <StatusTag status={stage.tone} tone={stage.tone} label={stage.tag} />
         </div>
         <nav className="drill-demo-steps" aria-label="演练阶段切换">
           {STAGES.map((item, idx) => (
@@ -256,15 +273,14 @@ export default function DrillWalkthrough({ guest, hasActiveChat }: { guest: bool
       </header>
 
       <div className="drill-demo-stage">
-        {/* 左栏：独立测试环境与只读证据链 */}
         <div className="drill-col drill-col-left">
           <div className="drill-col-head">
             <span className={`drill-dot ${leftStatusClass}`} />
             <span>独立测试环境</span>
           </div>
 
-          <div className={`drill-card ${stageIndex === 0 || approvalPending ? 'highlight-err' : serviceRecovered ? 'highlight-ok' : ''}`}>
-            <div className="drill-card-head">
+          <div className={`drill-panel ${stageIndex === 0 || approvalPending ? 'highlight-err' : serviceRecovered ? 'highlight-ok' : ''}`}>
+            <div className="drill-panel-head">
               <ExperimentOutlined />
               <div>
                 <strong>测试服务状态</strong>
@@ -274,7 +290,7 @@ export default function DrillWalkthrough({ guest, hasActiveChat }: { guest: bool
                 {serviceRecovered ? '200 OK' : serviceRecovering ? '恢复中' : '500 ERR'}
               </span>
             </div>
-            <div className="drill-code-block">
+            <div className="drill-code-block mono">
               <div className="drill-code-row">
                 <span className="k">GET</span>
                 <code>/api/orders</code>
@@ -284,7 +300,7 @@ export default function DrillWalkthrough({ guest, hasActiveChat }: { guest: bool
               </div>
               <div className="drill-code-row">
                 <span className={`drill-pill ${serviceRecovered ? 'ok' : 'err'}`}>
-                  {serviceRecovered ? 'pool_wait: 18ms' : 'ERR_5003: db_pool_wait_timeout'}
+                  {serviceRecovered ? '3 次复测: 76 / 81 / 69ms' : 'P95: 1190ms · ERR_5003'}
                 </span>
               </div>
               <div className="drill-code-row">
@@ -295,22 +311,22 @@ export default function DrillWalkthrough({ guest, hasActiveChat }: { guest: bool
             </div>
           </div>
 
-          <div className={`drill-card ${stageIndex === 1 ? 'highlight-accent' : ''}`}>
-            <div className="drill-card-head">
+          <div className={`drill-panel ${stageIndex === 1 ? 'highlight-accent' : ''}`}>
+            <div className="drill-panel-head">
               <FileSearchOutlined />
               <div>
                 <strong>只读工具证据链</strong>
                 <small>只查证不修改 · 证据可追溯</small>
               </div>
             </div>
-            <ul className="drill-tool-list">
+            <ul className="drill-tool-list mono">
               <li className={metricsVisible ? 'visible' : ''}>
                 <code>query_service_metrics()</code>
-                <span className="drill-pill info">err_rate: 42%</span>
+                <span className="drill-pill info">5xx: 9 / 27 · 33%</span>
               </li>
               <li className={logsVisible ? 'visible' : ''}>
                 <code>query_logs()</code>
-                <span className="drill-pill err">ERR_5003 × 18</span>
+                <span className="drill-pill err">ERR_5003</span>
               </li>
               <li className={runbookVisible ? 'visible' : ''}>
                 <code>search_runbook()</code>
@@ -320,7 +336,6 @@ export default function DrillWalkthrough({ guest, hasActiveChat }: { guest: bool
           </div>
         </div>
 
-        {/* 中栏：纯白底 Q 版鲸鱼娘同步舞台 */}
         <div className="drill-col-center">
           <div className="drill-video-frame">
             {videoError ? (
@@ -353,20 +368,18 @@ export default function DrillWalkthrough({ guest, hasActiveChat }: { guest: bool
           </div>
         </div>
 
-        {/* 安全边界竖线（借鉴 Magpie 的边界表达） */}
         <div className={`drill-boundary ${approvalPending ? 'pending' : approvalApproved ? 'approved' : ''}`} aria-hidden="true">
           <span>审批边界</span>
         </div>
 
-        {/* 右栏：人工审批门禁与样本复测闭环 */}
         <div className="drill-col drill-col-right">
           <div className="drill-col-head">
             <span className={`drill-dot ${rightStatusClass}`} />
             <span>审批与恢复</span>
           </div>
 
-          <div className={`drill-card ${approvalPending ? 'highlight-warn' : approvalApproved ? 'highlight-ok' : 'dimmed'}`}>
-            <div className="drill-card-head">
+          <div className={`drill-panel ${approvalPending ? 'highlight-warn' : approvalApproved ? 'highlight-ok' : 'dimmed'}`}>
+            <div className="drill-panel-head">
               <SafetyCertificateOutlined />
               <div>
                 <strong>修复申请单</strong>
@@ -380,7 +393,7 @@ export default function DrillWalkthrough({ guest, hasActiveChat }: { guest: bool
                 <span className="drill-http-badge idle">待提交</span>
               )}
             </div>
-            <div className="drill-code-block">
+            <div className="drill-code-block mono">
               <div className="drill-code-row">
                 <span className="k">action:</span>
                 <span className="drill-pill accent">&quot;reset_demo_fault&quot;</span>
@@ -407,15 +420,15 @@ export default function DrillWalkthrough({ guest, hasActiveChat }: { guest: bool
             </div>
           </div>
 
-          <div className={`drill-card ${stageIndex >= 3 ? 'highlight-ok' : 'dimmed'}`}>
-            <div className="drill-card-head">
+          <div className={`drill-panel ${stageIndex >= 3 ? 'highlight-ok' : 'dimmed'}`}>
+            <div className="drill-panel-head">
               <CheckCircleFilled />
               <div>
                 <strong>执行与样本复测</strong>
                 <small>关闭故障注入并核对响应</small>
               </div>
             </div>
-            <div className="drill-code-block">
+            <div className="drill-code-block mono">
               <div className="drill-code-row">
                 <span className="k">fault_injection:</span>
                 <span className={`drill-pill ${faultTurnedOff ? 'ok' : 'idle'}`}>
@@ -426,20 +439,20 @@ export default function DrillWalkthrough({ guest, hasActiveChat }: { guest: bool
                 <div className="drill-probe-row">
                   <span className="k">恢复前</span>
                   <div className="drill-probe-codes">
+                    <span className="probe-code err">9 / 27</span>
                     <span className="probe-code err">500</span>
-                    <span className="probe-code err">500</span>
-                    <span className="probe-code err">500</span>
+                    <span className="probe-code err">P95 1.19s</span>
                   </div>
                 </div>
                 <div className="drill-probe-row">
                   <span className="k">恢复后</span>
                   <div className="drill-probe-codes">
-                    {[0, 1, 2].map(index => (
+                    {[76, 81, 69].map((elapsed, index) => (
                       <span
-                        key={index}
+                        key={elapsed}
                         className={`probe-code ${index < probeCount ? 'ok active' : 'idle'}`}
                       >
-                        {index < probeCount ? '200' : '···'}
+                        {index < probeCount ? `200 · ${elapsed}ms` : '···'}
                       </span>
                     ))}
                   </div>
@@ -452,6 +465,11 @@ export default function DrillWalkthrough({ guest, hasActiveChat }: { guest: bool
             </div>
           </div>
         </div>
+      </div>
+
+      {/* 演练步骤脉络（CaseThread） */}
+      <div className="drill-thread-foot">
+        <CaseThread items={threadItems} size="mini" />
       </div>
     </section>
   );

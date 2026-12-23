@@ -18,6 +18,18 @@ def report(evidence_id=None):
                                                 "reason": "提交的结果显示成功"}}
 
 
+def test_repair_proposal_requires_visible_rule_and_runtime_evidence():
+    data = {"summary": "上游容器退出", "repair_proposal": {
+        "action": "restart_container", "target": "orders", "reason": "当前路由的容器已退出",
+        "evidence": ["route-runtime,1,1", "rule-window,1,1"]}}
+    context = {"evidence": [{"id": name, "kind": "initial", "text": value}
+                            for name, value in [("route-runtime", "status=exited"), ("rule-window", "HTTP 503")]]}
+    checked = validate_report(SupportReport.model_validate(data), context, [])
+    assert checked["repair_proposal"]["evidence"][0]["quote"] == "status=exited"
+    data["repair_proposal"]["evidence"][0] = "route-runtime,1,2"
+    assert "repair_proposal" not in validate_report(SupportReport.model_validate(data), context, [])
+
+
 def test_redaction_preserves_error_and_line_numbers():
     text = ('Authorization: Bearer real-token\n{"password": "complex secret"}\n'
             'postgresql://app:realpass@db/site\napi_key=real-key\nuser@mail.com\nQueuePool timeout')
@@ -151,7 +163,9 @@ def test_no_manual_personal_flow_and_evidence_feedback(client, admin_headers, mo
     updated_report = report(initial["id"])
     updated_report["verification"]["evidence_ids"] = [followup.json()["id"]]
     monkeypatch.setattr(fake, "tool_turn", lambda *args, **kwargs: {"role": "assistant", "content": json.dumps(updated_report, ensure_ascii=False)})
-    checked = client.post('/api/agent/chat', headers=user, json={"session_id": session_id, "message": "核对新结果"}).json()
+    response = client.post('/api/agent/chat', headers=user, json={"session_id": session_id, "message": "核对新结果"})
+    assert response.status_code == 200, response.text
+    checked = response.json()
     assert checked["support_report"]["verification"]["verdict"] == "sample_recovered"
     saved = client.post(f'/api/support/cases/{session_id}/save', headers=user, json={"solution": "核对并调整了连接生命周期，重试样本通过", "user_confirmed": True})
     assert saved.status_code == 200 and saved.json()["archived"] and saved.json()["status"] == "sample_recovered"

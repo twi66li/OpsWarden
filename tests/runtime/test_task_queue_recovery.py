@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import os
 import sqlite3
 import threading
@@ -15,15 +17,17 @@ from types import SimpleNamespace
 import pytest
 from alembic import command
 from alembic.config import Config
+from fastapi import HTTPException
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
+from pydantic import SecretStr
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from app.agent.state import DiagState
 from app.auth.deps import AuthUser
-from app.config import Settings
+from app.config import Settings, get_settings
 from app.container import get_container
 from app.db.base import _make_engine, run_with_sqlite_retry
 from app.db.models import (
@@ -44,11 +48,13 @@ from app.db.models import (
 from app.rag.bm25 import BM25Retriever
 from app.rag.embeddings import MockEmbedding
 from app.rag.vector_store import InMemoryVectorStore
-from app.services import agent_service, background_runs, ingestion_service
+from app.services import agent_service, background_runs, custom_model, ingestion_service
+from app.services.cache import InMemoryCache
 from app.services.run_service import (
     LeaseLostError,
     RunRecorder,
     capture_run,
+    current_run,
     make_message_idempotency_key,
 )
 from app.services.ticket_service import create_ticket, get_or_create_approval
@@ -787,6 +793,206 @@ def test_heartbeat_keeps_lease_alive_for_investigation_and_ingestion(tmp_path):
             assert ver.lease_owner == "worker-hb-ingest"
     finally:
         ckpt_conn.close()
+        eng.dispose()
+
+
+def test_byok_background_run_restores_config_across_workers_and_cleans_terminal_cache(
+    tmp_path, monkeypatch, caplog
+):
+    """用共享内存缓存模拟跨 worker：密文不泄钥、pending 门闩、接管恢复、失租保留、终态清理。"""
+    eng, factory = _make_isolated_db("sqlite:///" + str(tmp_path / "byok_recovery.db"))
+    container = _make_isolated_container(factory, lease_seconds=5.0)
+    container.cache = InMemoryCache()
+    monkeypatch.setattr(get_settings(), "opspilot_master_key", SecretStr(base64.b64encode(b"B" * 32).decode()))
+    secret = "sk-temporary-background-secret"
+    config = custom_model.CustomModelConfig("https://models.example.com/v1", "tenant-model", secret)
+    calls = []
+
+    def fake_stream(*args, **kwargs):
+        llm = custom_model.active_llm(container)
+        calls.append(llm._api._client_options)
+        yield {"type": "final", "status": "answered"}
+        recorder = current_run()
+        recorder.finish({"status": "answered", "answer": "ok", "end_reason": "answered"})
+
+    def unexpected_tenant_model(*args, **kwargs):
+        raise AssertionError("临时 BYOK 不得回退租户模型")
+
+    monkeypatch.setattr(agent_service, "_chat_stream", fake_stream)
+    monkeypatch.setattr(custom_model, "load_tenant_model", unexpected_tenant_model)
+    monkeypatch.setattr(background_runs, "load_tenant_model", unexpected_tenant_model, raising=False)
+    try:
+        tenant_id, user_id, _, session_id = _seed_tenant_user_session(factory)
+        run_id = RunRecorder.start(
+            container, tenant_id, session_id, "排查 BYOK 后台故障", "byok-req",
+            background=True, queued=True, byok_pending=True, session_factory=factory,
+        ).id
+        assert background_runs.claim_run_by_id(run_id, "worker-a", session_factory=factory) is None
+        custom_model.bind_run_custom_model(container, run_id, config)
+        cached = container.cache.get(f"byok:run:{run_id}")
+        assert cached and secret not in cached
+        raw = base64.b64decode(cached, validate=True)
+        assert secret.encode() not in raw
+
+        with factory() as db:
+            run = db.get(AgentRun, run_id)
+            run.data = {**run.data, "byok_pending": False}
+            db.commit()
+        lease_a = background_runs.claim_run_by_id(run_id, "worker-a", lease_seconds=1.0, now=_now(), session_factory=factory)
+        assert lease_a is not None
+        lease_b = background_runs.claim_run_by_id(
+            run_id, "worker-b", lease_seconds=5.0,
+            now=lease_a.expires_at + timedelta(seconds=1), session_factory=factory,
+        )
+        assert lease_b is not None and lease_b.attempt == 2
+        assert background_runs.execute(container, run_id, lease=lease_a, session_factory=factory) is False
+        assert container.cache.get(f"byok:run:{run_id}") == cached
+
+        assert background_runs.execute(container, run_id, lease=lease_b, session_factory=factory) is True
+        assert calls == [{"api_key": secret, "base_url": config.endpoint, "timeout": 60, "max_retries": 0}]
+        with factory() as db:
+            run = db.get(AgentRun, run_id)
+            assert run.status == "answered"
+            assert run.lease_owner == "worker-b"
+            assert secret not in json.dumps(run.data, ensure_ascii=False)
+            assert secret not in json.dumps([m.content for m in db.query(Message).all()], ensure_ascii=False)
+        assert container.cache.get(f"byok:run:{run_id}") is None
+
+        cleanup_run_id = RunRecorder.start(
+            container, tenant_id, session_id, "终态缓存清理异常", "byok-cleanup-fail",
+            background=True, queued=True, session_factory=factory,
+        ).id
+        with factory() as db:
+            run = db.get(AgentRun, cleanup_run_id)
+            run.data = {**run.data, "byok_required": True}
+            db.commit()
+        custom_model.bind_run_custom_model(container, cleanup_run_id, config)
+
+        def fail_cleanup(*args, **kwargs):
+            raise HTTPException(503, "cache unavailable")
+
+        monkeypatch.setattr(custom_model, "clear_run_custom_model", fail_cleanup)
+        with caplog.at_level("WARNING"):
+            assert background_runs.run_once(
+                container, run_id=cleanup_run_id, worker_id="worker-cleanup", session_factory=factory,
+            ) == cleanup_run_id
+        with factory() as db:
+            assert db.get(AgentRun, cleanup_run_id).status == "answered"
+        assert any(
+            "byok_run_cache_cleanup_failed" in record.message and "HTTPException" in record.message
+            for record in caplog.records
+        )
+    finally:
+        eng.dispose()
+
+
+def test_byok_background_run_unrecoverable_config_fails_closed(tmp_path, monkeypatch):
+    """配置缺失或主密钥错误都终止运行，不调用 Agent 流、租户模型或平台模型。"""
+    eng, factory = _make_isolated_db("sqlite:///" + str(tmp_path / "byok_fail_closed.db"))
+    container = _make_isolated_container(factory)
+    container.cache = InMemoryCache()
+    monkeypatch.setattr(get_settings(), "opspilot_master_key", SecretStr(base64.b64encode(b"C" * 32).decode()))
+    config = custom_model.CustomModelConfig("https://models.example.com/v1", "model", "sk-do-not-log")
+    calls = []
+
+    def forbidden(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("BYOK 恢复失败后不得调用模型")
+
+    monkeypatch.setattr(agent_service, "_chat_stream", forbidden)
+    monkeypatch.setattr(custom_model, "load_tenant_model", forbidden)
+    monkeypatch.setattr(background_runs, "load_tenant_model", forbidden, raising=False)
+    try:
+        tenant_id, _, _, session_id = _seed_tenant_user_session(factory)
+        run_ids = []
+        for request_id in ("byok-missing", "byok-wrong-key"):
+            _, _, _, failure_session_id = _seed_tenant_user_session(
+                factory, user_id=f"u-{request_id}", username=f"u_{request_id}",
+            )
+            run_id = RunRecorder.start(
+                container, tenant_id, failure_session_id, "BYOK 配置恢复失败", request_id,
+                background=True, queued=True, session_factory=factory,
+            ).id
+            with factory() as db:
+                run = db.get(AgentRun, run_id)
+                run.data = {**run.data, "byok_required": True}
+                db.commit()
+            run_ids.append(run_id)
+        custom_model.bind_run_custom_model(container, run_ids[1], config)
+        assert background_runs.run_once(
+            container, run_id=run_ids[0], worker_id="worker-missing", session_factory=factory,
+        ) == run_ids[0]
+        monkeypatch.setattr(get_settings(), "opspilot_master_key", SecretStr(base64.b64encode(b"D" * 32).decode()))
+        assert background_runs.run_once(
+            container, run_id=run_ids[1], worker_id="worker-wrong-key", session_factory=factory,
+        ) == run_ids[1]
+        assert not calls
+        with factory() as db:
+            for run_id in run_ids:
+                run = db.get(AgentRun, run_id)
+                assert run.status == "failed"
+                assert run.data["result"] == {
+                    "status": "failed", "error_type": "HTTPException", "custom_model": True,
+                }
+            assert "sk-do-not-log" not in json.dumps([r.data for r in db.query(AgentRun).all()])
+        assert container.cache.get(f"byok:run:{run_ids[0]}") is None
+        assert container.cache.get(f"byok:run:{run_ids[1]}") is None
+    finally:
+        eng.dispose()
+
+
+def test_byok_enqueue_recovers_pending_and_rejects_model_semantic_changes(tmp_path, monkeypatch):
+    """幂等重试补绑 pending；ready 不重复绑定；普通任务不受门闩影响；模型语义冲突返回 409。"""
+    eng, factory = _make_isolated_db("sqlite:///" + str(tmp_path / "byok_enqueue.db"))
+    container = _make_isolated_container(factory)
+    container.cache = InMemoryCache()
+    monkeypatch.setattr(get_settings(), "opspilot_master_key", SecretStr(base64.b64encode(b"E" * 32).decode()))
+    monkeypatch.setattr(background_runs, "_worker", SimpleNamespace(submit=lambda *args, **kwargs: None))
+    monkeypatch.setattr(background_runs, "_current_runtime", lambda: None)
+    monkeypatch.setattr(background_runs, "_resolve_session_factory", lambda session_factory=None: factory)
+    config = custom_model.CustomModelConfig("https://models.example.com/v1", "model", "sk-enqueue")
+    bind_calls = []
+    original_bind = custom_model.bind_run_custom_model
+
+    def record_bind(*args, **kwargs):
+        bind_calls.append(args[1])
+        return original_bind(*args, **kwargs)
+
+    monkeypatch.setattr(custom_model, "bind_run_custom_model", record_bind)
+    try:
+        tenant_id, user_id, username, session_id = _seed_tenant_user_session(factory)
+        user = AuthUser(user_id=user_id, tenant_id=tenant_id, username=username, role="admin")
+        body = SimpleNamespace(
+            session_id=session_id, message="排查后台 BYOK", request_id="byok-enqueue-req",
+            workflow="auto", background=True,
+        )
+        run_id = RunRecorder.start(
+            container, tenant_id, session_id, body.message, body.request_id,
+            background=True, queued=True, byok_pending=True, session_factory=factory,
+        ).id
+        assert background_runs.enqueue(container, user, body, custom_model=config) == run_id
+        assert background_runs.enqueue(container, user, body, custom_model=config) == run_id
+        assert bind_calls == [run_id]
+        with factory() as db:
+            assert db.get(AgentRun, run_id).data["byok_pending"] is False
+
+        _, _, _, ordinary_session_id = _seed_tenant_user_session(
+            factory, user_id=user_id, username=username,
+        )
+        without_byok = SimpleNamespace(
+            **{**vars(body), "session_id": ordinary_session_id, "request_id": "ordinary-run"}
+        )
+        ordinary_id = background_runs.enqueue(container, user, without_byok)
+        assert ordinary_id != run_id
+        assert background_runs.claim_run_by_id(ordinary_id, "ordinary-worker", session_factory=factory) is not None
+
+        with pytest.raises(HTTPException) as exc_info:
+            background_runs.enqueue(container, user, body)
+        assert exc_info.value.status_code == 409
+        with pytest.raises(HTTPException) as exc_info:
+            background_runs.enqueue(container, user, without_byok, custom_model=config)
+        assert exc_info.value.status_code == 409
+    finally:
         eng.dispose()
 
 

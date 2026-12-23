@@ -14,7 +14,7 @@ def test_frontend_index_served():
         assert r.status_code == 503 and "npm run build" in r.text
         return
     assert r.status_code == 200
-    assert "OpsPilot 诊断工作台" in r.text
+    assert "OpsWarden 诊断工作台" in r.text
     asset = re.search(r'src="([^"]+\.js)"', r.text)
     assert asset and client.get(asset[1]).status_code == 200
 

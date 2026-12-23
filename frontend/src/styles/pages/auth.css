@@ -1,0 +1,227 @@
+/* 登录页样式（方案 6.1：左 7/12 --paper + 静态案卷样例，右 5/12 --sheet + 左 1px --rule） */
+
+.auth-shell {
+  position: relative;
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.auth-theme-corner {
+  position: absolute;
+  top: var(--space-4);
+  right: var(--space-5);
+  z-index: 2;
+}
+
+.auth-story-pane {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-7) var(--space-6);
+  background: var(--paper);
+  min-width: 0;
+}
+
+.auth-story-inner {
+  width: 100%;
+  max-width: 560px;
+  display: grid;
+  gap: var(--space-4);
+}
+
+.auth-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.auth-brand-name {
+  font-family: var(--font-serif);
+  font-weight: 600;
+  font-size: 18px;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  color: var(--ink);
+}
+
+.auth-title {
+  margin: var(--space-2) 0 0;
+  font-family: var(--font-serif);
+  font-weight: 600;
+  font-size: 34px;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  color: var(--ink);
+}
+
+.auth-subtitle {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.7;
+  color: var(--ink-2);
+  max-width: 44ch;
+}
+
+.auth-visitor-notice {
+  margin-top: var(--space-1);
+}
+
+.auth-sample {
+  margin: var(--space-3) 0 0;
+  padding: var(--space-4) var(--space-5);
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-panel);
+  display: grid;
+  gap: var(--space-3);
+}
+
+.auth-sample-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--rule);
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.auth-sample-meta {
+  font-family: var(--font-mono);
+  color: var(--ink-3);
+}
+
+.auth-sample-code {
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.auth-form-pane {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-7) var(--space-6);
+  background: var(--sheet);
+  border-left: 1px solid var(--rule);
+  min-width: 0;
+}
+
+.auth-form-box {
+  width: 100%;
+  max-width: 360px;
+}
+
+.auth-form-head {
+  margin-bottom: var(--space-5);
+}
+
+.auth-form-head h2 {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-weight: 600;
+  font-size: 20px;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+  color: var(--ink);
+}
+
+.auth-form-head p {
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--ink-2);
+}
+
+.auth-form-body .ant-form-item {
+  margin-bottom: var(--space-4);
+}
+
+.auth-form-body .ant-form-item-label > label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.visitor-login {
+  margin-top: var(--space-2);
+}
+
+.visitor-login .ant-divider {
+  margin: var(--space-3) 0;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.visitor-enter-btn {
+  border-color: var(--rule-strong);
+  color: var(--ink);
+  background: var(--sheet);
+  font-weight: 500;
+}
+
+.visitor-enter-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* <= 900px 改为上下排列：Logo + 标题，然后表单；案卷样例隐藏 */
+@media (max-width: 900px) {
+  .auth-shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    align-content: start;
+  }
+
+  .auth-theme-corner {
+    top: var(--space-3);
+    right: var(--space-4);
+  }
+
+  .auth-story-pane {
+    padding: var(--space-5) var(--space-4) var(--space-4);
+    justify-content: flex-start;
+  }
+
+  .auth-story-inner {
+    max-width: none;
+    gap: var(--space-2);
+  }
+
+  .auth-title {
+    font-size: 24px;
+    margin-top: var(--space-2);
+  }
+
+  .auth-subtitle {
+    font-size: 14px;
+    line-height: 1.6;
+  }
+
+  .auth-visitor-notice {
+    margin-top: var(--space-2);
+  }
+
+  .auth-sample {
+    display: none;
+  }
+
+  .auth-form-pane {
+    padding: var(--space-5) var(--space-4) var(--space-6);
+    border-left: 0;
+    border-top: 1px solid var(--rule);
+    align-items: flex-start;
+  }
+
+  .auth-form-box {
+    max-width: 420px;
+  }
+
+  .auth-form-head {
+    margin-bottom: var(--space-4);
+  }
+}

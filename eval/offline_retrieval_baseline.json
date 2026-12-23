@@ -45,5 +45,11 @@
     "v1/test/hybrid/ERR_5003": 1.0,
     "v1/test/hybrid/order-service": 1.0,
     "v2/test/bm25/keywords@5": 0.766667
+  },
+  "context_budget": {
+    "samples": 64,
+    "full_document_tokens": 86908,
+    "retrieved_chunk_tokens": 33316,
+    "reduction_percent": 61.67
   }
 }

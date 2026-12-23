@@ -105,8 +105,9 @@ def test_retrieval_routes_share_user_allowance(client, monkeypatch):
 
 
 def test_organization_records_and_platform_evaluation_have_distinct_permissions(client, viewer_headers):
-    for path in ("/api/tickets", "/api/tickets/missing", "/api/remediations"):
-        assert client.get(path, headers=viewer_headers).status_code == 403
+    assert client.get("/api/tickets", headers=viewer_headers).status_code == 200
+    assert client.get("/api/tickets/missing", headers=viewer_headers).status_code == 404
+    assert client.get("/api/remediations", headers=viewer_headers).status_code == 404
     org_admin = seed_tenant_admin(client, "audit_eval_org", "audit_eval_access", "evalpass12345")
     for path in ("runs", "results", "compare?baseline=x&candidate=y"):
         assert client.get(f"/api/eval/{path}", headers=org_admin).status_code == 403

@@ -4,6 +4,12 @@ const reactPackages = /node_modules[\\/](react|react-dom|react-router|react-rout
 const iconPackages = /node_modules[\\/]@ant-design[\\/]icons[\\/]/;
 
 export default defineConfig({
+  resolve: {
+    dedupe: ['react', 'react-dom', '@ant-design/cssinjs'],
+  },
+  optimizeDeps: {
+    include: ['react', 'react-dom', 'react-dom/client', 'react-router-dom', 'antd', '@ant-design/cssinjs', '@ant-design/icons'],
+  },
   server: { proxy: { '/api': 'http://127.0.0.1:8000', '/auth': 'http://127.0.0.1:8000', '/health': 'http://127.0.0.1:8000', '/ready': 'http://127.0.0.1:8000', '/live': 'http://127.0.0.1:8000' } },
   build: {
     rolldownOptions: {

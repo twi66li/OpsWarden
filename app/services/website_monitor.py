@@ -8,9 +8,9 @@ from urllib.parse import urlsplit, urlunsplit
 
 from app.config import get_settings
 from app.db.base import SessionLocal, postgres_lock
-from app.db.models import WebsiteMonitor, WebsiteProfile, _now, _uuid
-from app.services.case_service import create_case_record
+from app.db.models import SupportCase, WebsiteMonitor, WebsiteProfile, _now, _uuid
 from app.services.http_probe import probe_url, validate_probe_url
+from app.services.incident_service import dispatch_pending_diagnoses, lock_site, record_incident
 from app.services.maintenance_service import record_event
 
 logger = logging.getLogger(__name__)
@@ -78,10 +78,10 @@ def save_result(db, site, monitor, target, result):
         if len(failures) == FAILURE_THRESHOLD and not case_id:
             endpoint = urlsplit(target).path
             symptom = f"巡检位置连续 {FAILURE_THRESHOLD} 次请求收到异常响应或超时。"
-            case = create_case_record(
-                db, site.tenant_id, site.user_id, f"{site.data['name']} · HTTP 巡检异常",
-                {"symptom": symptom, "endpoint": endpoint, "started_at": failures[0]["collected_at"]},
-                actor="定时巡检", site=site, evidence=[incident_evidence(failures, endpoint)],
+            status = result.get("http_status") or "timeout"
+            case, _, _ = record_incident(
+                db, site, f"http:{status}", incident_evidence(failures, endpoint),
+                title=f"{site.data['name']} · HTTP 巡检异常", symptom=symptom, actor="定时巡检", severity="P2",
             )
             case_id = case.session_id
             record_event(db, site.tenant_id, site.user_id, "site", site.id, "http_incident",
@@ -89,6 +89,9 @@ def save_result(db, site, monitor, target, result):
     else:
         failures = []
         if result["state"] == "normal" and case_id:
+            case = db.get(SupportCase, case_id, with_for_update=True)
+            if case and case.data.get("incident_open"):
+                case.data = {**case.data, "incident_open": False}
             record_event(db, site.tenant_id, site.user_id, "site", site.id, "http_probe_normal",
                          {"title": "巡检收到正常响应，问题仍可人工复核", "case_id": case_id})
             case_id = None
@@ -132,7 +135,7 @@ def _check_site(site_id, due_at):
         result = {"state": "unknown", "collected_at": _now().isoformat() + "Z",
                   "note": "巡检无法取得有效响应，请核对公开网址和 DNS。"}
     with SessionLocal() as db:
-        site = db.get(WebsiteProfile, site_id)
+        site = lock_site(db, site_id)
         monitor = db.get(WebsiteMonitor, site_id, with_for_update=True)
         if site and not site.deleted_at and site.data.get("url") == saved_url and monitor and monitor.enabled and monitor.next_check_at == due_at:
             save_result(db, site, monitor, target, result)
@@ -152,12 +155,16 @@ def run_due_checks(stop=None):
         check_site(site_id, due_at)
 
 
-def start_worker():
+def start_worker(container):
     global _worker
     _stop.clear()
 
     def loop():
         while not _stop.wait(30):
+            try:
+                dispatch_pending_diagnoses(container)
+            except Exception as exc:
+                logger.warning("incident_diagnosis_dispatch_failed error_type=%s", type(exc).__name__)
             try:
                 run_due_checks(_stop)
             except Exception as exc:

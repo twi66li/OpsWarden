@@ -5,11 +5,12 @@ from dataclasses import replace
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
-from app.auth.deps import AuthUser, get_current_user
+from app.auth.deps import AuthUser, authenticated_user, get_current_user
 from app.db.base import get_db
 from app.db.models import Document
-from app.services.knowledge_access import personal_namespace
+from app.services.knowledge_access import personal_namespace, personal_read_namespaces
 from app.services.official_library import BY_ID, SCENARIOS, catalog
+from app.services.official_wiki import current_sources, topics
 
 router = APIRouter()
 
@@ -17,6 +18,12 @@ router = APIRouter()
 @router.get("/library")
 def library(user: AuthUser = Depends(get_current_user)):
     return catalog()
+
+
+@router.get("/wiki")
+def official_wiki(user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    valid = current_sources(db, list(BY_ID))
+    return [page for page in topics() if valid.issuperset(page.sources)]
 
 
 @router.get("/scenarios")
@@ -42,10 +49,10 @@ def library_document(doc_id: str, user: AuthUser = Depends(get_current_user)):
 
 
 @router.get("/private-documents")
-def private_documents(user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+def private_documents(user: AuthUser = Depends(authenticated_user), db: Session = Depends(get_db)):
     docs = (
         db.query(Document)
-        .filter_by(tenant_id=personal_namespace(user.user_id), created_by=user.user_id, deleted_at=None)
+        .filter(Document.tenant_id.in_(personal_read_namespaces(user)), Document.deleted_at.is_(None))
         .all()
     )
     return [
@@ -55,6 +62,7 @@ def private_documents(user: AuthUser = Depends(get_current_user), db: Session = 
             "source": d.source,
             "chunk_count": d.chunk_count,
             "active_version_id": d.active_version_id,
+            "owned": d.created_by == user.user_id,
         }
         for d in docs
     ]
@@ -66,7 +74,7 @@ def upload_personal(
     title: str = Form(""),
     doc_id: str = Form(""),
     parsed_file: UploadFile | None = File(None),
-    user: AuthUser = Depends(get_current_user),
+    user: AuthUser = Depends(authenticated_user),
     db: Session = Depends(get_db),
 ):
     from app.api.router_kb import store_upload
@@ -76,7 +84,7 @@ def upload_personal(
 
 
 @router.delete("/documents/{doc_id}")
-def delete_personal_document(doc_id: str, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
+def delete_personal_document(doc_id: str, user: AuthUser = Depends(authenticated_user), db: Session = Depends(get_db)):
     from app.container import get_container
     from app.services import kb_service
 

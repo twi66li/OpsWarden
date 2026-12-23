@@ -14,7 +14,7 @@ ROOT = Path(__file__).parents[2]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT))
 
-from quality_budget import apply_env, reserve_for  # noqa: E402
+from quality_budget import apply_env  # noqa: E402
 
 apply_env()
 

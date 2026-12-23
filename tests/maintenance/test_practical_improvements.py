@@ -77,7 +77,7 @@ def test_new_site_functions_keep_user_isolation_and_visitor_read_only(client, ad
     assert client.post(path, headers=admin_headers, json={'change_kind': 'config', 'title': '越权', 'occurred_at': '2026-11-01T00:00:00Z'}).status_code == 404
     assert client.get(f'/api/maintenance/sites/{site["id"]}/timeline', headers=admin_headers).status_code == 404
     assert not client.get('/api/workspace/sites?group=私人业务组', headers=admin_headers).json()['items']
-    visitor = client.post('/auth/login', json=client.get('/auth/options').json()['visitor']).json()
+    visitor = client.post('/auth/guest').json()
     guest = {'Authorization': 'Bearer '+visitor['access_token']}
     assert client.post('/api/maintenance/sites/visitor-example-site/changes', headers=guest,
                        json={'change_kind': 'config', 'title': '禁止修改', 'occurred_at': '2026-11-01T00:00:00Z'}).status_code == 403

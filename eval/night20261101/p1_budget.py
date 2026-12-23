@@ -60,7 +60,7 @@ def ledger_usage(path: str | Path) -> dict[str, dict[str, int]]:
     if not fp.exists():
         return usage
     settled: set[str] = set()
-    rows = [json.loads(l) for l in fp.read_text(encoding="utf-8").splitlines() if l.strip()]
+    rows = [json.loads(line) for line in fp.read_text(encoding="utf-8").splitlines() if line.strip()]
     for r in rows:
         if r.get("type") in ("committed", "committed_unknown"):
             settled.add(r.get("id", ""))

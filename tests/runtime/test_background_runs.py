@@ -17,6 +17,30 @@ def read_frames(response):
     return [json.loads(line.removeprefix("data: ")) for line in response.text.splitlines() if line.startswith("data: ")]
 
 
+def test_managed_diagnosis_heartbeat_cannot_keep_stalled_run_alive(client, admin_headers):
+    from datetime import timedelta
+
+    from app.db.models import AgentRun, AgentRunEvent, _now
+
+    container = get_container()
+    session = new_session(client, admin_headers)
+    now = _now()
+    with container.db_session() as db:
+        run = AgentRun(id="stalled-run", session_id=session, tenant_id="default", mode="background", data={},
+                       request_id="managed-incident-diagnosis", status="running", lease_token="lease",
+                       lease_owner="worker", lease_expires_at=now + timedelta(seconds=30),
+                       created_at=now - timedelta(minutes=6), heartbeat_at=now, event_seq=1)
+        db.add(run)
+        db.flush()
+        db.add(AgentRunEvent(run_id=run.id, tenant_id="default", seq=1, kind="diagnosis_progress",
+                             detail={"tool":"list_containers"}, created_at=now - timedelta(minutes=4)))
+        db.commit()
+    assert not background_runs.renew_run_lease("stalled-run", "worker", "lease", now=now)
+    with container.db_session() as db:
+        assert db.get(AgentRun, "stalled-run").data["result"]["end_reason"] == "diagnosis_stalled"
+        assert db.query(AgentRunEvent).filter_by(run_id="stalled-run").count() == 2
+
+
 def test_readiness_cannot_roll_back_a_pending_message(client, admin_headers):
     session_id = new_session(client, admin_headers)
     container = get_container()

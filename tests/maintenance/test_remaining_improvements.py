@@ -123,7 +123,7 @@ def test_failed_document_todo_uses_latest_version_and_retry_clears_it(client, mo
         session = client.post('/api/sessions', headers=headers, json={'title': '定位本人'}).json()
         owner = db.get(ChatSession, session['id']).user_id
         namespace = personal_namespace(owner)
-        assert user['role'] == 'viewer'
+        assert user['role'] == 'user'
         db.add(Document(id='remaining-doc', tenant_id=namespace, created_by=owner, title='待重试手册', content='原文'))
         db.flush()
         for number, state in [(1, 'failed'), (2, 'ready')]:
