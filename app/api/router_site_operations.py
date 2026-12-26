@@ -208,6 +208,13 @@ def save_rule(body: RuleIn, rule_id: str | None = None, site=Depends(_owner_site
         row = db.get(SiteAlertRule, rule_id)
         if not row or row.site_id != site.id:
             raise HTTPException(404, "规则不存在")
+        condition = {key: getattr(body, key) for key in site_rules.CONDITION_FIELDS}
+        if any(row.data.get(key) != value for key, value in condition.items()):
+            active = db.query(Incident.data).filter_by(
+                tenant_id=site.tenant_id, site_id=site.id, fingerprint="rule:" + rule_id, resolved_at=None,
+            ).first()
+            if active and condition != active.data.get("rule_condition"):
+                raise HTTPException(409, "告警尚未恢复，只能还原告警触发时的指标、路径、阈值和采样条件")
     else:
         if db.query(SiteAlertRule.id).filter_by(site_id=site.id).count() >= 40:
             raise HTTPException(409, "每站最多 40 条规则")

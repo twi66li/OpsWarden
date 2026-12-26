@@ -326,6 +326,8 @@ def assistant_diagnose(session_id: str, body: AssistantDiagnoseIn, user: AuthUse
             case = None
             if body.case_id:
                 case = owned_case(db, user, body.case_id)
+                if "site_id" in body.model_fields_set and body.site_id != case.site_id:
+                    raise HTTPException(409, "诊断记录与所选站点不一致，请核对后再提交")
                 assert_editable(case)
             else:
                 for msg in reversed(prior_msgs):
@@ -333,7 +335,7 @@ def assistant_diagnose(session_id: str, body: AssistantDiagnoseIn, user: AuthUse
                     if cid:
                         candidate = (
                             db.query(SupportCase)
-                            .filter_by(session_id=cid, tenant_id=user.tenant_id, user_id=user.user_id)
+                            .filter_by(session_id=cid, tenant_id=user.tenant_id, user_id=user.user_id, site_id=body.site_id)
                             .first()
                         )
                         if candidate and not is_archived(candidate) and case_status(candidate) != "user_resolved":
@@ -345,6 +347,8 @@ def assistant_diagnose(session_id: str, body: AssistantDiagnoseIn, user: AuthUse
                     f"{m.role}: {m.content[:400]}"
                     for m in prior_msgs[-6:]
                     if not (isinstance(m.meta, dict) and m.meta.get("case_id"))
+                    # 既有诊断的用户补充说明没有 case_id，不能作为新问题的聊天上下文。
+                    and not (m.idempotency_key or "").startswith("diagnose:")
                 ]
                 if body.question.strip():
                     context_lines.append(body.question.strip())

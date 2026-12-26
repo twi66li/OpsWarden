@@ -125,10 +125,13 @@ def parse_alert_payload(payload: dict) -> dict:
         hb_status = hb.get("status")
         status = "resolved" if hb_status == 1 else "firing"
         name = str(mon.get("name") or mon.get("url") or "Uptime Kuma 监控")[:100]
+        identity = f"id:{mon['id']}" if mon.get("id") not in (None, "") else f"name:{mon.get('name') or name}"
         msg = str(payload.get("msg") or hb.get("msg") or "状态变化")[:500]
         at = str(hb.get("time") or now_iso)
         return {
             "format": "uptime_kuma",
+            "monitor_key": hashlib.sha256(identity.encode()).hexdigest(),
+            "monitor_has_time": bool(hb.get("time")),
             "status": status,
             "title": f"{name} · {'恢复通知' if status == 'resolved' else '可用性告警'}"[:120],
             "severity": "P2" if status == "resolved" else "P1",
@@ -184,8 +187,9 @@ def _normalize_for_site(site, payload):
 
 def preview_webhook_alert(db, site, payload):
     parsed, _lines, title, endpoint, signal = _normalize_for_site(site, payload)
-    _key, case = open_incident_case(db, site, endpoint, signal)
     recovery = parsed["status"].strip().lower() == "resolved"
+    _key, case = open_incident_case(db, site, endpoint, signal,
+                                    monitor_key=parsed.get("monitor_key"), recovered=recovery)
     return {"site_id": site.id, "site_name": site.data.get("name", "站点"), "format": parsed["format"],
             "severity": parsed["severity"], "title": title, "endpoint": endpoint, "signal": signal,
             "status": "resolved" if recovery else "firing", "case_id": case.session_id if case else None,
@@ -210,7 +214,8 @@ def ingest_webhook_alert(db, site: WebsiteProfile, payload: dict) -> dict:
     case, created, added = record_incident(
         db, site, signal, evidence_item, title=f"{site.data.get('name', '网站')} · {redacted_title}"[:120],
         symptom=redacted_title, actor="Webhook 告警", severity=parsed["severity"],
-        recovered=parsed["status"].strip().lower() == "resolved",
+        recovered=parsed["status"].strip().lower() == "resolved", monitor_key=parsed.get("monitor_key"),
+        monitor_has_time=parsed.get("monitor_has_time", False),
     )
     case_id = case.session_id if case else None
 

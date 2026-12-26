@@ -172,7 +172,10 @@ class WSSAgentExecutor(NodeExecutor):
         try:
             async with asyncio.timeout(self._action_timeout(action)):
                 async with node.send_lock:
-                    if approval is not None:
+                    if approval is not None and action == "cleanup_temp_logs":
+                        # 预检或转发期间可能撤销自动清理，持有发送锁后再核对。
+                        await asyncio.to_thread(check_dispatch, tenant_id, site_id, approval["ticket_id"])
+                    elif approval is not None:
                         await asyncio.to_thread(check_dispatch, tenant_id, site_id)
                     await node.socket.send_text(json.dumps(frame))
                 frame = await future

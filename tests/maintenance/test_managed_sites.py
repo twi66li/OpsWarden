@@ -346,6 +346,55 @@ def test_cross_signal_threshold_and_fresh_cycle_after_recovery(client):
     assert records == {"application": "P1", "agent_offline": "P2", "unreachable": "P0"}
 
 
+@pytest.mark.parametrize(("status", "expected"), [
+    ("pending", "stale"), ("pending", "expired"), ("queued", "queued"), ("running", "running"),
+])
+def test_http_recovery_retires_only_pending_approval(client, monkeypatch, status, expected):
+    from app.api.router_node import online_key
+    from app.container import get_container
+
+    monkeypatch.setattr(managed_approval, "_pending", lambda: [])
+    owner = register(client, f"monitor-recovery-{expected}", "synthetic-password")
+    site_id = client.post("/api/support/sites", headers=owner, json={"name": "恢复复发测试"}).json()["id"]
+    with SessionLocal() as db:
+        db.get(WebsiteProfile, site_id).agent_token_hash = "fixture"
+        db.commit()
+    container = get_container()
+    container.cache.set(online_key(site_id), "{}", ttl=30)
+
+    def trigger_failure():
+        for _ in range(3):
+            managed_monitor.observe(container, site_id, {"state": "abnormal", "http_status": 503})
+
+    trigger_failure()
+    with SessionLocal() as db:
+        incident = db.query(Incident).filter_by(site_id=site_id).one()
+        incident_id = incident.id
+        incident.status = "awaiting_approval"
+        db.add(ApprovalTicket(tenant_id=incident.tenant_id, incident_id=incident_id, thread_id=incident_id,
+                              action="restart_container", params={"target": "app"}, expected_state_hash="before",
+                              status=status, expires_at=_now() + timedelta(hours=-1 if expected == "expired" else 1)))
+        db.commit()
+
+    managed_monitor.observe(container, site_id, {"state": "normal", "http_status": 200})
+    root = "/api/managed/incidents"
+    original = client.get(f"{root}/{incident_id}", headers=owner).json()
+    assert original["ticket"]["status"] == expected
+    phases = {notice["phase"] for notice in original["notices"]}
+    if status != "pending":
+        assert original["status"] == "awaiting_approval" and phases == {"initial"}
+        return
+    assert original["status"] == "resolved" and original["resolved_at"]
+    assert phases == {"initial", "recovery"}
+
+    trigger_failure()
+    incidents = client.get(root, headers=owner, params={"site_id": site_id}).json()
+    (new,) = [row for row in incidents if row["id"] != incident_id]
+    assert new["kind"] == "application" and new["status"] == "open"
+    detail = client.get(f"{root}/{new['id']}", headers=owner).json()
+    assert [notice["phase"] for notice in detail["notices"]] == ["initial"]
+
+
 def test_remediation_drift_and_failed_retest_rollback(monkeypatch):
     state_hash = "sha256:" + "a" * 64
     after_hash = "sha256:" + "b" * 64

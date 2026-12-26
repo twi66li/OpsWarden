@@ -1,12 +1,19 @@
+import asyncio
+import json
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from zipfile import ZipFile
 
+import pytest
 from alembic import command
 from alembic.config import Config
+from fastapi import HTTPException
 from sqlalchemy import create_engine, inspect
 
 from app.config import get_settings
+from app.container import get_container
 from app.db.base import SessionLocal
 from app.db.models import (
     Incident,
@@ -18,7 +25,8 @@ from app.db.models import (
     WebsiteProfile,
     _now,
 )
-from app.services import backup_connectors, site_automation, site_backup, site_rules
+from app.executor.wss import NodeConnection, WSSAgentExecutor
+from app.services import backup_connectors, managed_approval, site_automation, site_backup, site_rules
 from app.services.site_cron import next_occurrence
 from tests.conftest import login_guest, register
 from tests.maintenance.test_managed_sites import master_key
@@ -124,6 +132,141 @@ def test_log_ingest_and_rule_shared_evaluation(client, monkeypatch):
         db.commit()
         assert fault.status == "resolved"
         assert db.get(IncidentNotification, (fault.id, "recovery"))
+
+
+def test_rule_condition_is_locked_until_original_route_recovers(client, monkeypatch):
+    master_key(monkeypatch)
+    site_id, root, owner, node = _site(client, "rule-edit")
+    assert client.post(root + "/history/ingest", headers=node, json={
+        "source": "nginx_access", "batch": "first", "lines": ["GET /orders HTTP/1.1 503", "GET /health HTTP/1.1 200"],
+    }).is_success
+    rule = {"name": "订单 5xx", "metric": "http_5xx", "path": "/orders", "threshold": 50,
+            "recover_below": 10, "min_samples": 1, "window_minutes": 2}
+    rule_id = client.post(root + "/rules", headers=owner, json=rule).json()["id"]
+    path = root + "/rules/" + rule_id
+    site_rules.run_due_rules()
+    for change in ({"path": "/health"}, {"metric": "latency_p95"}, {"threshold": 80},
+                   {"recover_below": 15}, {"min_samples": 3}, {"window_minutes": 1}):
+        assert client.put(path, headers=owner, json={**rule, **change}).status_code == 409
+    assert client.put(path, headers=owner, json={**rule, "name": "订单", "enabled": False,
+                                                "muted_until": "2030-01-01T00:00:00Z"}).is_success
+    assert client.put(path, headers=owner, json=rule).is_success
+    with SessionLocal() as db:
+        row = db.get(SiteAlertRule, rule_id)
+        incident = db.query(Incident).filter_by(site_id=site_id, kind="rule").one()
+        assert row.data["path"] == "/orders" and incident.status == "open"
+        now = _now() + timedelta(minutes=3)
+        db.add(SiteObservation(site_id=site_id, id="healthy", kind="log", source="nginx_access",
+                               at=now - timedelta(seconds=1), path="/orders", status=200))
+        db.flush()
+        site_rules._advance_rule(db, db.get(WebsiteProfile, site_id), row, now)
+        db.commit()
+        assert incident.status == "resolved"
+    assert client.put(path, headers=owner, json={**rule, "path": "/health"}).is_success
+
+
+@pytest.mark.parametrize("awaiting_metric", [False, True])
+def test_legacy_rule_drift_allows_only_original_condition(client, monkeypatch, awaiting_metric):
+    from app.db.models import ApprovalTicket
+
+    master_key(monkeypatch)
+    site_id, root, owner, _ = _site(client, f"legacy-rule-{int(awaiting_metric)}")
+    original = {"name": "订单延迟", "metric": "latency_p95", "path": "/orders", "threshold": 500,
+                "recover_below": 200, "min_samples": 1, "window_minutes": 2}
+    rule_id = client.post(root + "/rules", headers=owner, json=original).json()["id"]
+    path = root + "/rules/" + rule_id
+    now = _now()
+    with SessionLocal() as db:
+        site, rule = db.get(WebsiteProfile, site_id), db.get(SiteAlertRule, rule_id)
+        for route, elapsed in (("/orders", 900), ("/health", 10)):
+            db.add(SiteObservation(site_id=site_id, id=route, kind="log", source="nginx_access",
+                                   at=now - timedelta(seconds=1), path=route, elapsed_ms=elapsed))
+        db.flush()
+        site_rules._advance_rule(db, site, rule, now)
+        incident = db.query(Incident).filter_by(site_id=site_id, kind="rule").one()
+        incident_id = incident.id
+        if awaiting_metric:
+            incident.status = "needs_review"
+            db.add(ApprovalTicket(tenant_id=site.tenant_id, incident_id=incident_id, thread_id=incident_id,
+                                  action="restart_container", expected_state_hash="before", status="awaiting_metric",
+                                  expires_at=now + timedelta(hours=1),
+                                  result={"trace": [{"phase": "execution", "at": now.isoformat() + "Z"}]}))
+        # 模拟旧版允许在故障未恢复时修改告警路径。
+        rule.data = {**rule.data, "path": "/health"}
+        db.flush()
+        site_rules._advance_rule(db, site, rule, now)
+        db.commit()
+        assert incident.resolved_at is None
+        assert not db.get(IncidentNotification, (incident_id, "recovery"))
+
+    assert client.put(path, headers=owner, json={**original, "path": "/health", "name": "改名"}).is_success
+    assert client.put(path, headers=owner, json={**original, "threshold": 600}).status_code == 409
+    assert client.put(path, headers=owner, json=original).is_success
+    with SessionLocal() as db:
+        later = now + timedelta(minutes=3)
+        db.add(SiteObservation(site_id=site_id, id="recovered", kind="log", source="nginx_access",
+                               at=later - timedelta(seconds=1), path="/orders", elapsed_ms=50))
+        db.flush()
+        site_rules._advance_rule(db, db.get(WebsiteProfile, site_id), db.get(SiteAlertRule, rule_id), later)
+        db.commit()
+        assert db.get(Incident, incident_id).status == "resolved"
+        if awaiting_metric:
+            assert db.query(ApprovalTicket).filter_by(incident_id=incident_id).one().status == "succeeded"
+
+
+@pytest.mark.parametrize("change", ["during_diagnosis", "queued", "skill_removed", "after_claim", "unchanged"])
+def test_automatic_cleanup_requires_current_rule(client, monkeypatch, change):
+    master_key(monkeypatch)
+    monkeypatch.setattr(managed_approval, "_pending", lambda: [])
+    monkeypatch.setattr(managed_approval.executor, "execute_readonly", AsyncMock(return_value={"state_hash": "same"}))
+    site_id, root, owner, node = _site(client, "cleanup-" + change)
+    assert client.put(f"/api/managed/sites/{site_id}/guardrails", headers=owner, json={"autonomy_level": "L3"}).is_success
+    assert client.post(root + "/history/ingest", headers=node, json={
+        "source": "nginx_access", "batch": "error", "lines": ["GET /orders HTTP/1.1 503"],
+    }).is_success
+    rule = {"name": "订单 5xx", "metric": "http_5xx", "path": "/orders", "threshold": 50,
+            "recover_below": 10, "min_samples": 1, "skill": "cleanup_temp_logs"}
+    rule_id = client.post(root + "/rules", headers=owner, json=rule).json()["id"]
+    path = root + "/rules/" + rule_id
+    site_rules.run_due_rules()
+    with SessionLocal() as db:
+        incident = db.query(Incident).filter_by(site_id=site_id, kind="rule").one()
+    if change == "during_diagnosis":
+        assert client.put(path, headers=owner, json={**rule, "enabled": False}).is_success
+    ticket = asyncio.run(site_automation.run_rule_skill(
+        get_container(), incident.id, incident.tenant_id, site_id, incident.data,
+    ))
+    if change == "during_diagnosis":
+        assert ticket is None
+        return
+    assert ticket["status"] == "queued"
+    if change in ("unchanged", "after_claim"):
+        claimed = managed_approval._claim(ticket["id"])
+        assert claimed["action"] == "cleanup_temp_logs"
+        if change == "after_claim":
+            assert client.put(path, headers=owner, json={**rule, "enabled": False}).is_success
+
+        async def dispatch():
+            async def send(frame):
+                connection.received({"req_id": json.loads(frame)["req_id"], "ok": True, "data": {"sent": True}})
+
+            executor = WSSAgentExecutor()
+            connection = NodeConnection(SimpleNamespace(send_text=send))
+            executor.attach((incident.tenant_id, site_id), connection)
+            return await executor.execute_remediation(incident.tenant_id, site_id, claimed["action"], {},
+                                                      {"ticket_id": ticket["id"]})
+
+        if change == "after_claim":
+            with pytest.raises(HTTPException) as blocked:
+                asyncio.run(dispatch())
+            assert blocked.value.status_code == 423
+        else:
+            assert asyncio.run(dispatch()) == {"sent": True}
+        return
+    update = {"enabled": False} if change == "queued" else {"skill": None}
+    assert client.put(path, headers=owner, json={**rule, **update}).is_success
+    assert managed_approval._claim(ticket["id"]) is None
+    assert managed_approval._find(incident.id)["status"] == "blocked"
 
 
 def test_cron_single_occurrence_and_site_backup_restore(client, tmp_path, monkeypatch):

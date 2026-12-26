@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from sqlalchemy import select, update
 
 from app.db.base import SessionLocal
-from app.db.models import Tenant, TenantSettings, WebsiteProfile, _now
+from app.db.models import ApprovalTicket, Incident, Tenant, TenantSettings, WebsiteProfile, _now
 from app.services.maintenance_timeline import _utc_event_time
 
 READONLY_REASON = "租户已开启全局只读急停，站点变更已锁定"
@@ -72,9 +72,19 @@ def require_writes(db, tenant_id):
         raise HTTPException(423, READONLY_REASON)
 
 
-def check_dispatch(tenant_id, site_id):
+def check_dispatch(tenant_id, site_id, cleanup_ticket_id=None):
     with SessionLocal() as db:
         site = db.get(WebsiteProfile, site_id)
         if not site or site.tenant_id != tenant_id or site.deleted_at:
             raise HTTPException(404, "站点不存在")
         require_writes(db, tenant_id)
+        if cleanup_ticket_id is not None:
+            from app.services.managed_approval import require_automatic_policy
+
+            ticket = db.get(ApprovalTicket, cleanup_ticket_id)
+            if not ticket or ticket.tenant_id != tenant_id or ticket.status != "running":
+                raise HTTPException(423, "清理工单已失效")
+            incident = db.get(Incident, ticket.incident_id)
+            if not incident or incident.site_id != site_id:
+                raise HTTPException(423, "清理工单与站点不匹配")
+            require_automatic_policy(db, ticket, incident, site)

@@ -75,7 +75,7 @@ def _find(incident_id):
         return ticket_dict(ticket) if ticket else None
 
 
-def _proposal_allowed(db, incident, site):
+def _proposal_allowed(db, incident, site, *, skill=None, target=None):
     from app.services.site_history import _stamp
 
     rule = db.get(SiteAlertRule, incident.data.get("rule_id"))
@@ -83,8 +83,19 @@ def _proposal_allowed(db, incident, site):
         return False
     muted_until = _stamp(rule.data.get("muted_until"))
     return (automatic_policy(site) in ("L2", "L3") and not (muted_until and muted_until > _now())
-            and not rule.data.get("skill") and all(rule.data.get(k) == v for k, v in
-                                                   incident.data.get("rule_condition", {}).items()))
+            and rule.data.get("skill") == skill and rule.data.get("target") == target
+            and all(rule.data.get(k) == v for k, v in incident.data.get("rule_condition", {}).items()))
+
+
+def require_automatic_policy(db, ticket, incident, site):
+    if not ticket.result.get("automatic"):
+        return
+    if automatic_policy(site) != "L3":
+        raise HTTPException(423, "站点已静默或自动处置权限已变更")
+    if incident.kind == "rule" and not _proposal_allowed(
+        db, incident, site, skill=ticket.action, target=ticket.params.get("target"),
+    ):
+        raise HTTPException(423, "告警规则已停用、静默或变更，自动处置已停止")
 
 
 def lock_assist_run(db, run_id):
@@ -153,6 +164,10 @@ def _create(container, incident_id, action, params, state_hash, *, automatic=Fal
         if proposal and not _proposal_allowed(db, incident, site):
             return None
         if automatic and policy not in ("L2", "L3"):
+            return None
+        if automatic and incident.kind == "rule" and not _proposal_allowed(
+            db, incident, site, skill=action, target=params.get("target"),
+        ):
             return None
         ticket_id = _uuid()
         thread_id = "managed-" + ticket_id
@@ -401,8 +416,7 @@ def _claim(ticket_id):
             require_writes(db, ticket.tenant_id)
             if ticket.result.get("proposal") and not _proposal_allowed(db, incident, site):
                 raise HTTPException(423, "站点策略或告警规则已变更，请重新核对提案")
-            if ticket.result.get("automatic") and automatic_policy(site) != "L3":
-                raise HTTPException(423, "站点已静默或自动处置权限已变更")
+            require_automatic_policy(db, ticket, incident, site)
         except HTTPException as exc:
             ticket.status = "blocked"
             ticket.result = {**ticket.result, "trace": [

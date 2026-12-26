@@ -16,6 +16,7 @@ from app.auth.deps import USER_ROLE, AuthUser
 from app.db.base import SessionLocal
 from app.db.models import (
     AgentRun,
+    ApprovalTicket,
     Incident,
     IncidentEvidence,
     IncidentNotification,
@@ -80,11 +81,26 @@ def observe(container, site_id, result):
         ).with_for_update().all()
         for row in rows:
             recovered = online if row.kind == "agent_offline" else success
-            if recovered and row.status in ("open", "needs_review"):
-                row.status = "resolved"
-                row.resolved_at = _now()
-                if db.get(IncidentNotification, (row.id, "initial")) or row.data.get("email_sent"):
-                    enqueue(db, row, "recovery", f"{CLASSIFICATIONS[row.kind]}\n观测已恢复。")
+            if not recovered:
+                continue
+            now = _now()
+            if row.status == "awaiting_approval":
+                if row.kind != "application":
+                    continue
+                # 审批事务先锁工单再更新故障，遇到正在决策的工单留待下一轮探测。
+                ticket = db.query(ApprovalTicket).filter_by(
+                    tenant_id=row.tenant_id, incident_id=row.id, status="pending",
+                ).with_for_update(skip_locked=True).first()
+                if ticket is None:
+                    continue
+                ticket.status = "expired" if ticket.expires_at <= now else "stale"
+                ticket.result = {**ticket.result, "trace": [*ticket.result.get("trace", []), {
+                    "phase": ticket.status, "at": now.isoformat() + "Z", "message": "HTTP 探针已恢复，原待审批方案失效",
+                }]}
+            row.status = "resolved"
+            row.resolved_at = now
+            if db.get(IncidentNotification, (row.id, "initial")) or row.data.get("email_sent"):
+                enqueue(db, row, "recovery", f"{CLASSIFICATIONS[row.kind]}\n观测已恢复。")
         kind = classify(success, consecutive, online, site.last_heartbeat_at is not None)
         if kind:
             current = next((row for row in rows if row.kind == kind and row.status != "resolved"), None)

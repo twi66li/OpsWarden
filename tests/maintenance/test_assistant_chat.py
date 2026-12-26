@@ -160,6 +160,54 @@ def test_case_draft_tracks_explicitly_and_retrieval_budget_returns_429(client, m
     assert response.status_code == 429 and "额度不足" in response.json()["detail"]
 
 
+def test_chat_diagnosis_resumes_only_the_selected_site(client):
+    user = register(client, "assistant_diag_sites", "quota-pass-123")
+    conv = new_chat(client, user)
+    site_a, site_b = [
+        client.post("/api/support/sites", headers=user, json={"name": name}).json()["id"]
+        for name in ("甲站", "乙站")
+    ]
+
+    def diagnose(site_id, text, question=""):
+        response = client.post(f"{ROOT}/{conv}/diagnose", headers=user, json={
+            "request_id": str(uuid.uuid4()), "site_id": site_id, "text": text, "question": question,
+        })
+        assert response.status_code == 200, response.text
+        return response.json()["case"]
+
+    first = diagnose(site_a, "甲站 502", "甲站订单数据库死锁")
+    second = diagnose(site_b, "乙站 503", "乙站网关无响应")
+    assert second["id"] != first["id"] and second["site_id"] == site_b
+    assert [item["text"] for item in second["evidence"]] == ["乙站 503"]
+    assert second["problem"]["symptom"] == "乙站网关无响应"
+    assert diagnose(None, "未绑定站点")["site_id"] is None
+    resumed = diagnose(site_a, "甲站补充日志")
+    assert resumed["id"] == first["id"]
+    assert [item["text"] for item in resumed["evidence"]] == ["甲站 502", "甲站补充日志"]
+
+
+def test_chat_diagnosis_rejects_conflicting_site_for_explicit_case(client):
+    user = register(client, "assistant_diag_conflict", "quota-pass-123")
+    conv = new_chat(client, user)
+    site = client.post("/api/support/sites", headers=user, json={"name": "甲站"}).json()["id"]
+    other = client.post("/api/support/sites", headers=user, json={"name": "乙站"}).json()["id"]
+    path = f"{ROOT}/{conv}/diagnose"
+    case_id = client.post(path, headers=user, json={
+        "request_id": str(uuid.uuid4()), "site_id": site, "text": "甲站 502",
+    }).json()["case"]["id"]
+    conflict = client.post(path, headers=user, json={
+        "request_id": str(uuid.uuid4()), "case_id": case_id, "site_id": other, "text": "乙站 503",
+    })
+    assert conflict.status_code == 409
+    resumed = client.post(path, headers=user, json={
+        "request_id": str(uuid.uuid4()), "case_id": case_id, "text": "甲站补充日志",
+    })
+    assert resumed.status_code == 200, resumed.text
+    case = resumed.json()["case"]
+    assert case["id"] == case_id and case["site_id"] == site
+    assert [item["text"] for item in case["evidence"]] == ["甲站 502", "甲站补充日志"]
+
+
 def test_in_chat_evidence_diagnosis_and_review_loop(client):
     user = register(client, "assistant_in_chat_diag", "quota-pass-123")
     conv = new_chat(client, user)

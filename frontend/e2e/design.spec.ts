@@ -316,6 +316,27 @@ test('助手切换绑定站点时同步隐藏原告警审批和快照',async({pa
   await expect(dialog).toContainText(ticket.params.target);
 });
 
+test('助手切换站点后粘贴日志不会写入原站点的问题',async({page})=>{
+  await fixture(page,{role:'user'});
+  const second={...site,id:'second-site',name:'备用网站'};
+  await page.route('**/api/support/sites',route=>route.fulfill({json:[site,second]}));
+  await page.route('**/api/assistant/conversations/switch',route=>route.fulfill({json:{
+    messages:[{role:'assistant',content:'原站点诊断',meta:{case_id:record.id,workflow:'diagnose'}}],
+    cases:{[record.id]:record},
+  }}));
+  const diagnose='**/api/assistant/conversations/switch/diagnose';
+  await page.route(diagnose,route=>route.fulfill({status:409,json:{detail:'仅检查提交内容'}}));
+  await page.goto('/aiops/chat/switch');
+  const select=page.locator('.chat-site-select');
+  await expect(select).toContainText(site.name);
+  await select.click();
+  await page.locator('.ant-select-dropdown:visible').getByText(second.name,{exact:true}).click();
+  await page.getByRole('textbox',{name:'给维护助手发消息'}).fill('ERROR\nGET /payments\nHTTP 503');
+  const sent=page.waitForRequest(diagnose);
+  await page.getByRole('button',{name:'作为证据诊断'}).click();
+  expect((await sent).postDataJSON()).toMatchObject({site_id:second.id,case_id:null});
+});
+
 test('助手失去执行权时显示中止且不再读取已删除会话',async({page})=>{
   await fixture(page,{role:'user'});
   let reads=0;

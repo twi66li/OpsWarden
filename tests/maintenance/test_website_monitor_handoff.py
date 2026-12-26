@@ -13,6 +13,90 @@ from app.services import background_runs, incident_service, website_monitor
 from tests.conftest import admin_create_user, register
 
 
+def _kuma_webhook(client, admin_headers):
+    site = client.post("/api/support/sites", headers=admin_headers,
+                       json={"name": "商城监控", "url": "https://shop.example.test/health"}).json()
+    base = f"/api/maintenance/sites/{site['id']}"
+    preview = f"/api/managed/sites/{site['id']}/webhook-preview"
+    token = client.post(base + "/webhook-token", headers=admin_headers).json()["token"]
+
+    def notify(monitor, recovered=False, action="create", case_id=None, **heartbeat):
+        payload = {"monitor": monitor, "heartbeat": {
+            "status": int(recovered), "msg": "200 OK" if recovered else "502 Bad Gateway", **heartbeat,
+        }}
+        plan = client.post(preview, headers=admin_headers, json=payload).json()
+        assert (plan["action"], plan["case_id"]) == (action, case_id)
+        result = client.post(base + "/webhook", headers={"X-OpsPilot-Webhook-Token": token}, json=payload).json()
+        assert result["created_case"] == (action == "create")
+        if action != "create":
+            assert result["case_id"] == case_id
+        return result["case_id"]
+
+    return notify
+
+
+def test_kuma_recovery_matches_monitor_and_endpoint_before_reopening(client, admin_headers):
+    notify = _kuma_webhook(client, admin_headers)
+    monitor = {"id": 7, "name": "结账", "url": "https://shop.example.test/checkout"}
+    first = notify(monitor)
+    notify({**monitor, "id": 8}, True, "no_active_case")
+    notify({**monitor, "url": "https://shop.example.test/cart"}, True, "no_active_case")
+    notify({**monitor, "name": "结账新版"}, True, "recover", first)
+    assert notify(monitor) != first
+
+    named = {"name": "购物车", "url": "https://shop.example.test/cart"}
+    cart = notify(named)
+    backup = {**named, "name": "购物车备用"}
+    notify(backup, True, "no_active_case")
+    notify(backup, False, "merge", cart)
+    notify(named, True, "recover", cart)
+    notify(named, True, "no_active_case")
+    notify(backup, True, "recover", cart)
+
+
+def test_kuma_changed_failure_code_keeps_the_same_monitor_case(client, admin_headers):
+    notify = _kuma_webhook(client, admin_headers)
+    monitor = {"id": 7, "url": "https://shop.example.test/checkout"}
+    backup = {**monitor, "id": 8}
+    first = notify(monitor)
+    other = notify(backup, msg="503 Service Unavailable")
+    notify(monitor, False, "merge", first, msg="503 Service Unavailable")
+    notify(monitor, True, "recover", first)
+    notify(backup, True, "recover", other)
+    assert notify(monitor) != first
+
+
+def test_kuma_repeated_payload_after_recovery_updates_monitor_membership(client, admin_headers):
+    notify = _kuma_webhook(client, admin_headers)
+    monitor = {"id": 7, "url": "https://shop.example.test/cart"}
+    backup = {**monitor, "id": 8}
+    case_id = notify(monitor)
+    notify(backup, False, "merge", case_id)
+    notify(monitor, True, "recover", case_id)
+    notify(monitor, False, "merge", case_id)
+    notify(monitor, False, "merge", case_id)
+    notify(backup, True, "recover", case_id)
+    notify(monitor, True, "recover", case_id)
+    case = client.get(f"/api/support/cases/{case_id}", headers=admin_headers).json()
+    assert not case["incident_open"]
+    assert len(case["evidence"]) == len({item["id"] for item in case["evidence"]}) == 4
+
+
+def test_kuma_replayed_timestamped_heartbeat_does_not_revert_state(client, admin_headers):
+    notify = _kuma_webhook(client, admin_headers)
+    monitor = {"id": 7, "url": "https://shop.example.test/cart"}
+    backup = {**monitor, "id": 8}
+    case_id = notify(monitor, time="2026-12-20 01:00:00")
+    notify(backup, False, "merge", case_id)
+    notify(monitor, True, "recover", case_id, time="2026-12-20 01:01:00")
+    notify(monitor, False, "merge", case_id, time="2026-12-20 01:00:00")
+    notify(monitor, True, "no_active_case")
+    notify(monitor, False, "merge", case_id, time="2026-12-20 01:02:00")
+    notify(monitor, True, "recover", case_id, time="2026-12-20 01:01:00")
+    notify(backup, True, "recover", case_id)
+    notify(monitor, True, "recover", case_id, time="2026-12-20 01:03:00")
+
+
 def test_probe_and_webhook_share_one_automatic_diagnosis(client, admin_headers, monkeypatch):
     site = client.post("/api/support/sites", headers=admin_headers,
                        json={"name": "自动诊断站点", "url": "https://alerts.example.test/checkout"}).json()

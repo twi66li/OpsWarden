@@ -345,7 +345,8 @@ export default function AssistantChat({
     setMessages(result.messages);
     if (resume && !guest) {
       const last = result.messages.at(-1)?.meta;
-      setBoundSite(last?.managed_site_id || (!result.messages.length && fullScreen ? contextSite : undefined));
+      const lastSite = last?.case_id ? result.cases?.[last.case_id]?.site_id : last?.managed_site_id;
+      setBoundSite(lastSite || (!result.messages.length && fullScreen ? contextSite : undefined));
       setAnalyzeOnly(last?.allow_actions === false);
     }
     setReadOnly(!!result.read_only);
@@ -404,7 +405,7 @@ export default function AssistantChat({
         text,
         label: target?.plan ? '复测结果' : '粘贴的日志片段',
         caseId: target?.id,
-        siteId: target?.site_id ?? selectedSite,
+        siteId: selectedSite,
         clearComposer: true,
       });
       return;
@@ -609,7 +610,7 @@ export default function AssistantChat({
     for (let i = messages.length - 1; i >= 0; i--) {
       const cid = messages[i].meta?.case_id;
       const item = cid ? cases[cid] : undefined;
-      if (item && !item.archived && item.status !== 'user_resolved') return item;
+      if (item && (item.site_id ?? undefined) === selectedSite && !item.archived && item.status !== 'user_resolved') return item;
     }
     return undefined;
   }
@@ -618,7 +619,7 @@ export default function AssistantChat({
     const existing = caseId ? cases[caseId] : activeCaseInThread();
     setTargetCaseId(existing?.id);
     setStepIndex(step);
-    setSiteId(existing?.site_id ?? selectedSite);
+    setSiteId(existing ? existing.site_id : selectedSite);
     setEvLabel(existing?.plan ? '复测结果' : '日志片段');
     setEvText(prefillText);
     setEvNote('');
@@ -1274,7 +1275,7 @@ export default function AssistantChat({
                       text: question,
                       label: activeCaseInThread()?.plan ? '复测结果' : '粘贴的日志片段',
                       caseId: activeCaseInThread()?.id,
-                      siteId: activeCaseInThread()?.site_id ?? selectedSite,
+                      siteId: selectedSite,
                       clearComposer: true,
                     })
                   }

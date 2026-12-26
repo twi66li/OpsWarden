@@ -21,6 +21,7 @@ from app.services.maintenance_timeline import event_at
 from app.services.site_history import _stamp, query
 
 ROUTE_METRICS = ("http_5xx", "latency_p95")
+CONDITION_FIELDS = ("metric", "path", "window_minutes", "min_samples", "threshold", "recover_below")
 INTERVAL = timedelta(seconds=30)
 
 
@@ -67,6 +68,10 @@ def _advance_rule(db, site, rule, now):
         previously_silenced = bool(current.data.get("stream_silenced"))
         if previously_silenced != silenced:
             current.data = {**current.data, "stream_silenced": silenced}
+        # 旧版允许在告警期间改规则，其他条件下的观测不能推进原告警。
+        expected = current.data.get("rule_condition") or {}
+        if any(rule.data.get(key) != value for key, value in expected.items()):
+            return result
         if previously_silenced and not silenced and result["status"] == "firing":
             enqueue(db, current, "initial", f"{current.severity} · {current.data['rule_name']}")
         if result["metric"] == "mem_pct":
@@ -91,9 +96,6 @@ def _advance_rule(db, site, rule, now):
         awaiting = db.query(ApprovalTicket).filter_by(tenant_id=site.tenant_id, incident_id=current.id,
                                                      status="awaiting_metric").first()
         if awaiting:
-            expected = current.data.get("rule_condition") or {}
-            if any(rule.data.get(key) != value for key, value in expected.items()):
-                return result
             executed = next((_stamp(step.get("at")) for step in awaiting.result.get("trace", [])
                              if step.get("phase") == "execution"), None)
             if not executed or _stamp(result["from"]) < executed:
@@ -112,7 +114,7 @@ def _advance_rule(db, site, rule, now):
     row = Incident(tenant_id=site.tenant_id, site_id=site.id, fingerprint="rule:" + rule.id,
                    kind="rule", severity="P1", data={
                        "rule_id": rule.id, "rule_name": name, "rule_result": result,
-                       "rule_condition": {key:rule.data.get(key) for key in ("metric","path","window_minutes","min_samples","threshold","recover_below")},
+                       "rule_condition": {key: rule.data.get(key) for key in CONDITION_FIELDS},
                        "endpoint": rule.data.get("path") or "", "stream_silenced": silenced,
                        "skill": rule.data.get("skill"), "target": rule.data.get("target"),
                    })
